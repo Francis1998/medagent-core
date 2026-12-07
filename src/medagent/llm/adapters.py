@@ -27,7 +27,7 @@ _NO_SAMPLING_PROVIDERS = frozenset({"anthropic"})
 # GPT-5+/o-series reasoning models (the adapter never sends reasoning effort
 # "none", the only setting that allows sampling parameters; GPT-6.2 Astra and Sol
 # reject "none" outright, so they never accept them), Gemini 3+ including Gemini 4
-# Carbon, Argon, Neon and Hydrogen (sampling parameters ignored; Google says to
+# Neon, Carbon, Hydrogen and the deprecated Argon (sampling parameters ignored; Google says to
 # remove them), and Kimi K2.6/K2.7/K3 (fixed at 1.0, other values return an error).
 _FIXED_SAMPLING_MODELS: dict[str, re.Pattern[str]] = {
     "openai": re.compile(r"^(gpt-[5-9]|o\d)"),
@@ -456,12 +456,49 @@ class GoogleAdapter(BaseLLMAdapter):
             logger.error("google_api_error", **exception_fields(exc))
             raise LLMAdapterError(f"Google API error ({describe_exception(exc)})") from exc
 
-        text = getattr(response, "text", "") or ""
-        return LLMResponse(
-            content=text,
-            model=self._model,
-            finish_reason="stop",
-        )
+        return _gemini_llm_response(response, self._model)
+
+
+def _gemini_llm_response(response: Any, requested_model: str) -> LLMResponse:
+    """Map a Gemini ``generate_content`` result onto an LLMResponse.
+
+    ``model`` is the version Gemini reports as having served the request (``modelVersion``),
+    which can differ from the requested id: Google serves deprecated models with their
+    replacements (``gemini-4-argon`` with ``gemini-4-carbon`` from 2026-12-15), so the router's
+    ``model_used`` audit field names the model that answered. Completion tokens include
+    thinking tokens, which Gemini bills as output, and the finish reason is Gemini's own,
+    lower-cased (``max_tokens`` for an answer cut off by the budget). A field the response
+    does not report falls back to the requested model, zero tokens or ``stop``.
+
+    Args:
+        response: ``google.genai.types.GenerateContentResponse``.
+        requested_model: Configured model, used if the response names none.
+
+    Returns:
+        LLMResponse with the answer text, serving model, token usage and finish reason.
+    """
+    served_model = getattr(response, "model_version", None)
+    usage = getattr(response, "usage_metadata", None)
+    candidates = getattr(response, "candidates", None)
+    first = candidates[0] if isinstance(candidates, list) and candidates else None
+    reason = getattr(first, "finish_reason", None)
+    reason = getattr(reason, "value", reason)
+    return LLMResponse(
+        content=getattr(response, "text", "") or "",
+        model=served_model if isinstance(served_model, str) and served_model else requested_model,
+        prompt_tokens=_token_count(usage, "prompt_token_count"),
+        completion_tokens=(
+            _token_count(usage, "candidates_token_count")
+            + _token_count(usage, "thoughts_token_count")
+        ),
+        finish_reason=reason.lower() if isinstance(reason, str) and reason else "stop",
+    )
+
+
+def _token_count(usage: Any, field: str) -> int:
+    """Return the ``field`` token count from Gemini usage metadata, or 0 if not reported."""
+    count = getattr(usage, field, None)
+    return count if isinstance(count, int) else 0
 
 
 # ---------------------------------------------------------------------------

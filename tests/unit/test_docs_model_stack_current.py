@@ -3,7 +3,9 @@
 Guides, SVG demos, docstrings, and runtime finding messages used to recommend
 "GPT-5.5 / Claude Sonnet 4.6 / Gemini 3.x / Kimi K2" long after the configured
 defaults moved to GPT-6.1 Sol, Claude Opus 5.5, Gemini 4 Argon, and Kimi K3.1 Pro.
-Claude Fable 5.1 is superseded by Claude Fable 5.2 (verified 2026-11-12).
+Claude Fable 5.1 is superseded by Claude Fable 5.2 (verified 2026-11-12). Gemini 4 Argon,
+deprecated on 2026-12-01 and served by Gemini 4 Carbon from 2026-12-15, may be named only where
+the text says it is deprecated (verified 2026-12-06).
 CONFIGURATION.md keeps a deliberate legacy-model behaviour table, and historical
 records (CHANGELOG, daily logs, release notes, ADRs) are exempt; tests are not
 scanned. The default models in README.md, CONFIGURATION.md and .env.example must
@@ -36,6 +38,11 @@ RETIRED_PROSE = re.compile(
     r"|\bSonnet\s+4\.6\b|\bKimi\s+K2\b(?!\.\d)|\bGemini\s+2\.5\b"
     r"|\bFable\s+5\.1\b|\bclaude-fable-5-1\b"
 )
+
+# Deprecated models: named across quotes or line breaks (split string literals included), they
+# must be marked deprecated on the lines they span.
+DEPRECATED_PROSE = re.compile(r"Gemini[\s\"']*4[\s\"']*Argon\b")
+DEPRECATION_NOTE = re.compile(r"deprecat", re.IGNORECASE)
 
 # A relative markdown link with a fragment: ``[text](path/to/file.md#anchor)``.
 MARKDOWN_ANCHOR_LINK = re.compile(r"\]\(([^)\s#]+\.md)#([^)\s]+)\)")
@@ -80,6 +87,22 @@ def test_no_retired_model_stack_in_prose() -> None:
     ]
 
     assert offenders == [], "retired model names in prose:\n" + "\n".join(offenders[:40])
+
+
+def test_deprecated_models_are_named_only_as_deprecated() -> None:
+    """Gemini 4 Argon is never presented as a current model, even across split literals."""
+    offenders = []
+    for path in _prose_files():
+        text = path.read_text(encoding="utf-8")
+        for match in DEPRECATED_PROSE.finditer(text):
+            first = text.rfind("\n", 0, match.start()) + 1
+            last = text.find("\n", match.end())
+            lines = text[first : last if last != -1 else len(text)]
+            if not DEPRECATION_NOTE.search(lines):
+                lineno = text.count("\n", 0, match.start()) + 1
+                offenders.append(f"{path.relative_to(ROOT)}:{lineno}: {lines.strip()[:120]}")
+
+    assert offenders == [], "deprecated models presented as current:\n" + "\n".join(offenders[:40])
 
 
 def _github_anchor(heading: str) -> str:

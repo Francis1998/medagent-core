@@ -138,7 +138,7 @@ class LithiumCreatinineTrendBridge:
                     "distinct from LithiumAceiChecker / LithiumNsaidChecker / "
                     "LithiumThiazideChecker and drug-agnostic LabTrendAlertBridge. "
                     "Never modifies medications. Confirm with a qualified "
-                    "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon "
+                    "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon "
                     "/ Kimi K3.1 Pro."
                 ),
             )
@@ -155,7 +155,7 @@ class LithiumCreatinineTrendBridge:
                     "LithiumAceiChecker / LithiumNsaidChecker / "
                     "LithiumThiazideChecker and drug-agnostic LabTrendAlertBridge. "
                     "Never modifies medications. Confirm with a qualified "
-                    "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon "
+                    "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon "
                     "/ Kimi K3.1 Pro."
                 ),
             )
@@ -171,8 +171,8 @@ class LithiumCreatinineTrendBridge:
                     + "). Distinct from LithiumAceiChecker / LithiumNsaidChecker "
                     "/ LithiumThiazideChecker and LabTrendAlertBridge without "
                     "lithium context. Never modifies medications. Confirm with "
-                    "a qualified clinician; prefer GPT-6 Astra / Claude Opus 5.5 / "
-                    "Gemini 4 Argon / Kimi K3.1 Pro."
+                    "a qualified clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / "
+                    "Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 

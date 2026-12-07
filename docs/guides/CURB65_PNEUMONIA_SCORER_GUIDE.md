@@ -4,7 +4,7 @@
 
 Research-only advisory clinical score. Never modifies medications.
 
-Prefer **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro** for narratives.
+Prefer **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro** for narratives.
 
 Distinct from `ChildPughLiverSeverityScorer / VitalsTriageChecker`.
 
