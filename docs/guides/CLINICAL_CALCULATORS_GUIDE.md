@@ -40,6 +40,7 @@ its transcript is [`clinical_calculators_demo_transcript.txt`](clinical_calculat
 - [Limitations and roadmap](#limitations-and-roadmap)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
+- [Reproduce the demo](#reproduce-the-demo)
 
 ## Why: the gap and how popular projects solve it
 
@@ -593,3 +594,35 @@ health-AI engineers, carrying the mandatory disclaimer.
 **How do I add a calculator?** Define its inputs, bands, citations, limitations and an
 `evaluate` function in `src/medagent/calculators/`, wrap an audited scorer where one
 exists, register it in `registry.py`, and add worked-example and boundary tests.
+
+## Reproduce the demo
+
+[`clinical_calculators_demo_transcript.txt`](clinical_calculators_demo_transcript.txt) holds
+unedited output of a live API (the API listened on another port, passed in `MEDAGENT_URL`):
+
+```bash
+PII_HASH_SALT=demo-only-salt .venv/bin/medagent --port 8000 &   # from the repository root
+PATH="$PWD/.venv/bin:$PATH" PII_HASH_SALT=demo-only-salt \
+  bash scripts/clinical_calculators_demo.sh > docs/guides/clinical_calculators_demo_transcript.txt
+```
+
+Rendered with [`scripts/render_transcript_gif.py`](../../scripts/render_transcript_gif.py)
+(Pillow); these parameters reproduce the GIF byte for byte from its transcript:
+
+```bash
+uv run --with pillow python - <<'EOF'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
+from render_transcript_gif import render_transcript
+
+lines = Path("docs/guides/clinical_calculators_demo_transcript.txt").read_text(encoding="utf-8").splitlines()
+render_transcript(
+    lines, Path("assets/clinical_calculators_demo.gif"),
+    title="medagent: clinical calculators (HTTP + MCP, research use only)",
+    cols=108, rows=48, font_size=14, type_steps=6, line_ms=110, final_hold_ms=6000,
+    block_output=True, fixed_palette=True,
+)
+EOF
+```
