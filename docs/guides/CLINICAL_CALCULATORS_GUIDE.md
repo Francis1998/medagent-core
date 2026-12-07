@@ -410,9 +410,14 @@ MELD-Na 27: 3-month mortality 19.6% (Wiesner 2003).
   creatinine 1.9 -> 1.9 (bounded 1.0-4.0): 0.957 x ln(creatinine) = 0.614
   bilirubin 2.5 -> 2.5 (floor 1.0): 0.378 x ln(bilirubin) = 0.346
   inr 1.8 -> 1.8 (floor 1.0): 1.120 x ln(INR) = 0.658
-  0.614 + 0.346 + 0.658 + 0.643 = 2.262 -> 2.3 x 10 = MELD(i) 23
+  0.614 + 0.346 + 0.658 + 0.643 = 2.261 -> 2.3 x 10 = MELD(i) 23
   sodium 129 -> 129 (bounded 125-137): 1.32 x 8 - 0.033 x 23 x 8 = 4.488
 ```
+
+The MELD(i) line adds the rounded terms it lists, so every step can be checked by hand. Above
+40 it states the OPTN cap (`... = 5.059 -> 5.1 x 10 = 51 -> MELD(i) 40 (capped at 40)`), and
+when the rounded terms add up across a rounding boundary it also shows the unrounded sum that
+was rounded (`0.107 + 0.643 = 0.750 (0.7497 from the unrounded terms) -> 0.7`).
 
 **CKD-EPI 2021** (creatinine 1.3 mg/dL, 67-year-old woman; the band uses the unrounded
 value, `details.egfr_rounded` is what a laboratory would report):
