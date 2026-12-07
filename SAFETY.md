@@ -3592,16 +3592,27 @@ reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enf
   records `intentional` (a non-blank documented reason is required), `unintentional` (an action
   `resume`, `adjust` or `stop` is required, and only then) or `needs_clarification`. The
   reconciliation is `incomplete` until every discrepancy is intentional or unintentional;
-  inconsistent or repeated decisions are rejected (HTTP 422, MCP `isError`), and decisions whose
-  id no longer matches are reported and change nothing.
+  inconsistent, repeated, unsupported (e.g. `stop` for an omission or a duplication) or
+  conflicting decisions (stopping and resuming one entry) are rejected (HTTP 422, MCP
+  `isError`), and decisions whose id no longer matches are reported and change nothing.
+  Discrepancy ids are bound to the transition and the patient, so a decision recorded for one
+  patient never completes another's reconciliation.
 - **Never guessed.** Ambiguous abbreviations (`OD`), conflicting frequencies, routes, release or
   dosage forms, numbers without units, split or tapering FHIR regimens and code-only FHIR
-  medications are reported in `issues`; a dose or frequency recorded on one side only, or doses in
-  incompatible units, become `unverifiable` discrepancies that also need a decision. A
-  substitution is proposed only when exactly one omitted and one new medication share a class.
+  medications are reported in `issues`; a dose, frequency or route that was given but cannot be
+  read is `unreadable` and never replaced by a guess (not even one unit of the strength). A dose
+  or frequency recorded on one side only, an unreadable attribute on either side, or doses in
+  incompatible units, become `unverifiable` discrepancies that also need a decision; leading-zero
+  decimal commas (`0,125 mg`), unsupported FHIR timing (days of week, clock times, frequency
+  ranges) and mixed-unit dose ranges are never simplified. Combination strengths stay paired with
+  their ingredients. A substitution is proposed only when exactly one omitted and one new
+  medication share a class.
 - **Safety screen of the proposed list.** Orders, plus omitted history medications whose decision
-  is open (they may be resumed), are screened with the unchanged `screen_medications` checks;
-  `escalation_recommended` is copied to the top level. High-alert medications (a small ISMP
+  is open (they may be resumed), are screened with the unchanged `screen_medications` checks, and
+  recorded actions apply (`resume` screens the history regimen, `stop` removes the order). An
+  undecided substitution is also screened the other way (`alternative_screen`, the history
+  medication instead of its substitute), so neither alternative's interactions are missed;
+  `escalation_recommended` is true when either screen recommends escalation. High-alert medications (a small ISMP
   subset) raise severity hints to at least HIGH, and a tenfold dose difference is CRITICAL.
 - **FHIR conventions.** Bundles go through `parse_fhir_bundle` (one patient, scope enforcement,
   hashed id). History is MedicationStatement `active` / `on-hold`; orders are MedicationRequest
@@ -3615,7 +3626,8 @@ reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enf
   MCP server screens tool results the same way.
 - **PII (§3.5) and scope (§3.6).** Every caller string (entries, decision reasons, allergies) is
   checked by the scope enforcer and de-identified before it is read or echoed; for FHIR the
-  Patient's own names and identifiers are redacted too. `patient_ref` and `clinician_ref` are
+  Patient's own names and identifiers are redacted too, including from caller-supplied allergies,
+  and every string read from the medication resources (drafts included) is scope-checked. `patient_ref` and `clinician_ref` are
   HMAC-SHA256 hashed and never echoed. Discrepancy ids are HMAC-derived from entry content.
   Logs carry counts and status codes only, error messages name paths but never echo values, and
   responses are `Cache-Control: no-store`.
@@ -3623,7 +3635,8 @@ reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enf
   discrepancy to `medication_reconciliation_audit` (hashes, ids, types, decisions, actions,
   counts; never a medication name, dose or reason) in a tracked background task drained at
   shutdown; MCP calls use the JSONL audit log (§9).
-- **Bounded input.** HTTP bodies are limited to 8 MiB, lists to 100 entries, decisions to 400 and
-  bundles to 5000 entries; malformed JSON (including `NaN`) is a 400, never a 500.
+- **Bounded input.** HTTP bodies are limited to 8 MiB, lists to 100 entries (also the current
+  FHIR entries per list), decisions to 1000 and bundles to 5000 entries; malformed JSON (including
+  `NaN`) is a 400, never a 500.
 
 See `docs/guides/MEDICATION_RECONCILIATION_GUIDE.md`.

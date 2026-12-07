@@ -40,4 +40,5 @@ $ jq -c '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "reconcile
   note: excluded MedicationRequest doNotPerform true: 1
   note: excluded MedicationRequest intent proposal: 1
   note: included 1 draft MedicationRequest order(s) as proposed orders
+  note: 2 undecided substitution(s): alternative_screen screens the list with the history medication(s) instead of the substitute(s).
 status incomplete: omission 2, new_medication 2, dose_change 2, frequency_change 1, formulation_change 1, therapeutic_duplication 1, therapeutic_substitution 2

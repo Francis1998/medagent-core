@@ -486,7 +486,8 @@ Compares two medication lists and returns `status` (`incomplete` until every dis
 normalised `history` and `orders`, `matched` pairs, `discrepancies[]` (`id`, `type`,
 `severity_hint`, `status`, `entries`, `explanation`, `details`, `decision`),
 `unmatched_decisions`, the `proposed_list`, its `safety_screen` (the `screen_medications`
-result) with `finding_count` / `highest_severity` / `escalation_recommended` copied to the top
+result) and, while a substitution is undecided, an `alternative_screen` with the history
+medication instead, `finding_count` / `highest_severity` / `escalation_recommended` at the top
 level, `notes`, `coverage_note` and the `disclaimer`. Decisions are sent back with the same lists
 (the tool is stateless and read-only); inconsistent decisions return `isError: true`. FHIR input
 follows `parse_fhir_bundle`'s status and `doNotPerform` policy and keeps only order intents.

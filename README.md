@@ -582,7 +582,8 @@ Send `history` + `orders` (strings or objects with `name`, `dose`, `strength`, `
 `patient` context, `transition` and `patient_ref`. The response lists the normalised entries,
 matched pairs, every discrepancy (`id`, `type`, `severity_hint`, `status`, `entries`,
 `explanation`, `decision`), the reconciliation `status` (`incomplete` until every discrepancy is
-intentional or unintentional), the proposed list and its `safety_screen`. Malformed JSON is
+intentional or unintentional), the proposed list and its `safety_screen` (plus an
+`alternative_screen` while a substitution is undecided). Malformed JSON is
 `400`, a body over 8 MiB `413`, and invalid arguments, inconsistent decisions, rejected FHIR or
 out-of-scope text `422` without echoing caller values. Each call is audited with hashes, ids and
 codes only. The MCP tool `reconcile_medications` returns the same object. Never an order set.

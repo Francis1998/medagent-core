@@ -152,20 +152,25 @@ clinician decided; the result becomes `complete` only when every discrepancy is
      `DR`, `24 HR`, … → `extended` / `delayed` / `immediate`) and dosage form (tablet, capsule,
      liquid, injection, patch, inhaler, …);
    - **strength and dose** with exact decimal unit conversion (`1 g` = `1000 mg`,
-     `100 mcg` = `0.1 mg`, `1,000 mg`), count × strength (`2 tablets` of `500 mg` = `1000 mg`),
-     volume × concentration (`10 mL` of `250 mg/5 mL` = `500 mg`) and combination strengths
-     (`5/325 mg`, compared as a set);
+     `100 mcg` = `0.1 mg`, `1,000 mg`), mixed numbers (`1½` or `1 1/2 tablets`), count ×
+     strength (`2 tablets` of `500 mg` = `1000 mg`), volume × concentration (`10 mL` of
+     `250 mg/5 mL` = `500 mg`) and combination strengths kept with their ingredients
+     (`Percocet 5/325 mg`, `oxycodone-acetaminophen 5/325 mg` and `Acetaminophen 325 MG /
+     Oxycodone 5 MG` agree; `325/5 mg` of oxycodone/acetaminophen is a different dose);
    - **route** (`PO`, `by mouth`, `IV`, `subq`, `SL`, `inhaled`, `PR`, …);
    - **frequency** as exact administrations per day (`BID` = `twice daily` = `q12h`,
-     `TID` = `q8h`, `QHS`, `qAM`, `q4-6h`, `qod`, `weekly`, `2x daily`, …) plus time of day;
+     `TID` = `q8h`, `QHS`, `qAM`, `q4-6h`, `qod`, `weekly`, `2x daily`, `twice-daily`, …) plus
+     time of day;
    - **PRN** (`prn`, `as needed`, or `"prn": true`) and **status** (`active`, `on-hold`,
      FHIR `draft`).
 
    Anything that cannot be read unambiguously is left empty and listed in the entry's
-   `issues` — for example `OD` (once daily or right eye), conflicting frequencies, a number
-   without a unit, a decimal comma (`2,5 mg` is reported, never read as 2.5 or 5 mg), a
-   fractional count (`1.5 times daily`) or a name that does not identify a product
-   ("water pill").
+   `issues` — for example `OD` (once daily or right eye), conflicting frequencies, several
+   times of day (`in the morning and at night`), a number without a unit, a decimal comma
+   (`2,5 mg` or `0,125 mg` is reported, never read as 2.5, 5 or 125 mg), a fractional count
+   (`1.5 times daily`) or a name that does not identify a product ("water pill"). A dose,
+   frequency or route that was **given but could not be read** is listed in `unreadable` and
+   is never replaced by a guess (an unreadable dose is not "one unit of the strength").
 3. **Match** the lists by ingredient set. Identical entries pair first; a single remaining
    entry on each side pairs by elimination; anything else stays unmatched.
 4. **Classify** every difference (next section), give each discrepancy a stable id, a
@@ -185,7 +190,7 @@ clinician decided; the result becomes `complete` only when every discrepancy is
 | `formulation_change` | both sides state a different salt or dosage form, or the release form differs (including stated on one side only, e.g. IR → ER) | LOW |
 | `therapeutic_duplication` | an ingredient appears in two entries of one list (`basis: ingredient`), or the orders hold two different agents of one class (`basis: class`, repository class data) | orders HIGH, history MODERATE; class: the class severity (anticoagulants CRITICAL) |
 | `therapeutic_substitution` | exactly one omitted history medication and exactly one new order share a class (e.g. atorvastatin → simvastatin); replaces the separate omission and new-medication discrepancies | LOW |
-| `unverifiable` | a matched pair cannot be compared (dose or frequency recorded on one side only, doses in incompatible units) or an entry has no readable name | LOW (MODERATE for an unnamed entry) |
+| `unverifiable` | a matched pair cannot be compared (dose or frequency recorded on one side only, a dose, frequency or route `unreadable` on either side — also when both sides are unreadable, e.g. two split regimens — or doses in incompatible units) or an entry has no readable name | LOW (MODERATE for an unnamed entry) |
 
 Discrepancies that involve a **high-alert medication** (a small subset of the ISMP list:
 anticoagulants, insulin, opioids, sulfonylureas, methotrexate, digoxin, amiodarone, potassium
@@ -214,8 +219,24 @@ the same lists again with `decisions`:
 | `decision` | Required | Meaning |
 | --- | --- | --- |
 | `intentional` | `reason` (non-blank, ≤ 500 chars) | The difference is deliberate and documented. |
-| `unintentional` | `action`: `resume`, `adjust` or `stop` | An error to correct: resume the home regimen, adjust the order, or stop the medication. |
+| `unintentional` | `action`: `resume`, `adjust` or `stop` (see below) | An error to correct: resume the home regimen, adjust the order, or stop the medication. |
 | `needs_clarification` | — | Recorded, but the discrepancy stays open. |
+
+Actions must fit the discrepancy, and they change the proposed list:
+
+| Discrepancy | Allowed actions | Effect on the proposed list |
+| --- | --- | --- |
+| `omission` (not ordered) | `resume`, `adjust` | the history medication is screened ("to be resumed") |
+| `omission` (held order) | `resume` (lift the hold), `adjust` | the order stays, marked |
+| `new_medication` | `stop`, `adjust` | `stop` removes the order; `adjust` marks it |
+| dose / frequency / route / formulation change, `unverifiable` pair | `resume`, `adjust`, `stop` | `resume` screens the history regimen instead of the order; `stop` removes the order; `adjust` marks it |
+| `therapeutic_substitution` | `resume`, `adjust`, `stop` | `resume` screens the history medication instead of its substitute |
+| `therapeutic_duplication` | `adjust` | none — the engine cannot know which entry to remove; edit the orders |
+| `unverifiable` (unnamed entry) | `adjust` | none |
+
+Stopping an entry while also resuming or adjusting it, or resuming and adjusting the same
+entry, is rejected as conflicting (lifting a hold and a duplication's `adjust` are compatible
+with other decisions).
 
 - The reconciliation `status` is `incomplete` until **every** discrepancy is `intentional` or
   `unintentional`; `unresolved` and `needs_clarification` count as open (`unresolved_count`).
@@ -224,9 +245,11 @@ the same lists again with `decisions`:
 - An `action` on anything but `unintentional`, a missing reason or action, or the same id
   twice is a 422 / MCP tool error. Ids that match no current discrepancy (the lists changed)
   are returned in `unmatched_decisions` and change nothing.
-- Discrepancy ids are derived from the content of the entries involved (HMAC-SHA256 with
-  `PII_HASH_SALT`), so they survive reordering and re-sending; editing an involved entry
-  gives a new id that needs a new decision.
+- Discrepancy ids are derived from the content of the entries involved, the transition and
+  the patient (the FHIR patient id hash or the `patient_ref` hash), keyed with
+  `PII_HASH_SALT` (HMAC-SHA256). They survive reordering and re-sending, a decision recorded
+  for one patient or transition never matches another (send `patient_ref` with plain lists),
+  and editing an involved entry gives a new id that needs a new decision.
 - `reason` is de-identified and echoed back; `clinician_ref` is HMAC-hashed
   (`clinician_ref_hash`) and never echoed or stored readable.
 
@@ -236,18 +259,24 @@ the same lists again with `decisions`:
 existing `screen_medications` checks (patient-context, medication-list and offline
 interaction rules):
 
-- every order (held orders are marked `order on hold`), except a new medication or a
-  substitute a clinician marked `unintentional` with `stop`;
+- every order (held orders are marked `order on hold`), unless an `unintentional` decision
+  stops it or resumes the history regimen in its place (orders to adjust stay, marked);
 - every omitted history medication while its decision is open (it may be resumed), or after
   `unintentional` with `resume` / `adjust`;
-- the history medication instead of its substitute after a substitution is `unintentional`
-  with `resume`.
+- the history entry instead of the order after `resume` on a change or a substitution.
+
+A substitution whose decision is open is screened both ways without presenting the two
+drugs as concurrent therapy: `safety_screen` screens the substitute, and `alternative_screen`
+screens the same list with the history medication resumed instead (for example warfarin
+instead of enoxaparin, so a warfarin–fluconazole interaction is not missed).
+`escalation_recommended` is true when either screen recommends escalation.
 
 The screen receives canonical ingredient names (so brands are recognised), the dose, route and
 frequency, and the optional `patient` context (`age`, `pregnant`, `breastfeeding`, `egfr`,
 `hepatic_function`, `allergies` — the `screen_medications` schema). For FHIR input the
 bundle's age, allergies and lowest eGFR are used; caller values override them and allergies
-are combined. The full screen result is returned in `safety_screen`; `finding_count`,
+are combined (never truncated; the caller's are de-identified with the bundle's patient
+names too). The full screen result is returned in `safety_screen`; `finding_count`,
 `highest_severity` and `escalation_recommended` are copied to the top level. Set
 `safety_screen: false` to skip it; an empty proposed list is not screened.
 
@@ -266,11 +295,20 @@ services:
 - Names come from `medicationCodeableConcept.text`, any coding `display` or a resolved
   `medicationReference`; a code-only medication becomes an unnamed entry and an
   `unverifiable` discrepancy, never a guess.
-- Dose comes from `dosage[0].doseAndRate[0].doseQuantity` (or `doseRange`), route from
-  `route`, frequency from `timing.code` (`BID`, `TID`, `QD`, `AM`, …) or `timing.repeat`
-  (`frequency` / `period` / `periodUnit` / `when`), PRN from `asNeededBoolean` /
-  `asNeededCodeableConcept`; `dosage.text` is the fallback. More than one dosage instruction
-  (split or tapering regimens) is reported and not compared.
+- Names fall back to `medicationReference.display` when the referenced Medication is not in
+  the bundle.
+- Dose comes from `dosage[0].doseAndRate[0].doseQuantity` (or a `doseRange` whose bounds share
+  a unit), route from `route`, frequency from a GTS `timing.code` (`BID`, `TID`, `QD`, `AM`, …;
+  other codes fall back to their display) or `timing.repeat` (`frequency` / `period` /
+  `periodUnit`), PRN from `asNeededBoolean` / `asNeededCodeableConcept` or `dosage.text`;
+  `dosage.text` is the fallback for the rest. `timing.repeat.when` only qualifies the rate
+  (one time of day for a once-daily rate; as many times as daily administrations).
+- **Unreadable, not simplified:** more than one dosage instruction (split or tapering
+  regimens), `dayOfWeek`, `timeOfDay`, `frequencyMax`, unsupported rates (e.g. 2 per 8 h),
+  `when` codes that disagree with the rate and a `doseRange` with mixed units are reported and
+  make the attribute `unreadable` (so the pair is `unverifiable`).
+- At most 100 current entries per list are reconciled per call (as for plain lists); every
+  string read from the medication resources, drafts included, is scope-checked.
 - The Patient's own names and identifiers are redacted from every medication text.
 - A **paginated** bundle (a `link` with relation `next`, `previous` or `prev`) is rejected with
   a 422: one page would compare, and screen, partial medication lists. Send the complete
@@ -289,9 +327,9 @@ services:
 | `orders` | array of entries | required with `history`; ≤ 100; may be empty | Admission, transfer or discharge orders. |
 | `bundle` | FHIR R4 Bundle | ≤ 5000 entries | One patient; MedicationStatement = history, MedicationRequest = orders. |
 | `transition` | `admission` \| `transfer` \| `discharge` | `admission` | Labels the reconciliation. |
-| `decisions` | array | ≤ 400 | `discrepancy_id` (`dsc-` + 16 hex), `decision`, `reason`, `action`, `clinician_ref`. |
+| `decisions` | array | ≤ 1000 | `discrepancy_id` (`dsc-` + 16 hex), `decision`, `reason`, `action`, `clinician_ref`. |
 | `patient` | object | optional | `screen_medications` context: `age`, `pregnant`, `breastfeeding`, `egfr`, `hepatic_function`, `allergies` (≤ 50). |
-| `patient_ref` | string | ≤ 200 | Audit linkage only; hashed, never echoed. |
+| `patient_ref` | string | ≤ 200 | Audit linkage, and binds the discrepancy ids to this patient; hashed, never echoed. |
 | `safety_screen` | boolean | `true` | Screen the proposed list. |
 | `include_interactions` | boolean | `true` | Include the offline interaction rules in the screen. |
 
@@ -321,14 +359,15 @@ UUID). Every response carries `disclaimer`, `coverage_note` and `network_used: f
 | `status` | `incomplete` or `complete` (every discrepancy intentional or unintentional). |
 | `transition`, `input_format` | As requested; `json` or `fhir`. |
 | `inputs_hash`, `patient_id_hash`, `patient_ref_hash` | HMAC-SHA256 hashes (`patient_id_hash` for FHIR input). |
-| `history`, `orders` | Normalised entries: `entry_id` (`H1`…, `O1`…), `text` (de-identified), `ingredient(s)`, `formulation`, `strength`, `dose` (+ `basis`), `route`, `frequency` (`label`, `per_day_min`, `per_day_max`, `timing`), `prn`, `status`, `classes`, `high_alert`, `issues`. |
+| `history`, `orders` | Normalised entries: `entry_id` (`H1`…, `O1`…), `text` (de-identified), `ingredient(s)`, `formulation`, `strength`, `dose` (+ `basis`), `route`, `frequency` (`label`, `per_day_min`, `per_day_max`, `timing`), `prn`, `status`, `classes`, `high_alert`, `issues`, `unreadable`. |
 | `matched` | Paired entries with the attributes that changed (`[]` = continued unchanged). |
 | `discrepancies` | `id`, `type`, `severity_hint`, `status`, `entries`, `ingredient`, `explanation`, `details`, `decision`. |
 | `discrepancy_count`, `unresolved_count`, `counts_by_type`, `counts_by_status` | Totals. |
 | `unmatched_decisions` | Decision ids that match no current discrepancy. |
 | `proposed_list` | `entry_id`, `ingredient`, `basis` (why it is on the list). |
 | `safety_screen` | The full `screen_medications` result, or `null`. |
-| `finding_count`, `highest_severity`, `escalation_recommended` | Copied from the screen. |
+| `alternative_screen` | The same screen with every undecided substitution reverted to the history medication, or `null`. |
+| `finding_count`, `highest_severity`, `escalation_recommended` | Counts and severity from `safety_screen`; escalation from either screen. |
 | `notes` | Excluded FHIR resources, empty history, unreadable entries, unused context. |
 
 ## Errors
@@ -337,7 +376,7 @@ UUID). Every response carries `disclaimer`, `coverage_note` and `network_used: f
 | --- | --- | --- |
 | 400 | — | The body is not valid JSON (including `NaN`). |
 | 413 | — | The body exceeds 8 MiB. |
-| 422 | `isError: true` | Schema violation (the message names the path, never the value); `history`/`orders` and `bundle` both or neither; unpaired surrogates; inconsistent or repeated decisions; a FHIR bundle that mixes patients, is one page of a paginated export or cannot be parsed; out-of-scope text (SAFETY.md §3.6); a result that matched prohibited prescription language (SAFETY.md §3.3). |
+| 422 | `isError: true` | Schema violation (the message names the path, never the value); `history`/`orders` and `bundle` both or neither; unpaired surrogates; inconsistent, repeated, unsupported or conflicting decisions; more than 100 current FHIR entries per list; a FHIR bundle that mixes patients, is one page of a paginated export or cannot be parsed; out-of-scope text (SAFETY.md §3.6); a result that matched prohibited prescription language (SAFETY.md §3.3). |
 
 Error messages and logs never contain caller-supplied text.
 
@@ -368,7 +407,7 @@ yields three discrepancies; the dose change explains that the daily amount is un
 
 ```json
 {
-  "id": "dsc-28c08e2b3170e9ef",
+  "id": "dsc-e0a57c4171d26e8d",
   "type": "dose_change",
   "severity_hint": "MODERATE",
   "status": "unresolved",
@@ -381,10 +420,13 @@ yields three discrepancies; the dose change explains that the daily amount is un
 }
 ```
 
-(The id depends on `PII_HASH_SALT`; this one was produced with `demo-only-salt`.) The proposed
-list is the seven orders (metformin `order on hold`) plus omeprazole, whose omission awaits a
-decision; its safety screen returns two HIGH boxed-warning findings (oxycodone and metformin)
-with `escalation_recommended: true`. Sending all 11 decisions back turns the status
+(The id depends on `PII_HASH_SALT`, the transition and the patient; this one was produced with
+`demo-only-salt` and no `patient_ref`.) The proposed list is the seven orders (metformin
+`order on hold`) plus omeprazole, whose omission awaits a decision; its safety screen returns
+two HIGH boxed-warning findings (oxycodone and metformin) with `escalation_recommended: true`.
+Because two substitutions are undecided, `alternative_screen` screens the list with
+atorvastatin and warfarin instead of simvastatin and enoxaparin (three HIGH boxed-warning
+findings, warfarin included). Sending all 11 decisions back turns the status
 `complete`; an `intentional` decision without a reason is rejected:
 
 ```text
@@ -399,6 +441,7 @@ produces the same discrepancy types and reports what it excluded:
   note: excluded MedicationRequest doNotPerform true: 1
   note: excluded MedicationRequest intent proposal: 1
   note: included 1 draft MedicationRequest order(s) as proposed orders
+  note: 2 undecided substitution(s): alternative_screen screens the list with the history medication(s) instead of the substitute(s).
 ```
 
 There, metformin is an omission because its only order is `doNotPerform: true`, and omeprazole
@@ -465,7 +508,8 @@ Deliberately left out of this release:
   history, and **MedicationDispense / MedicationAdministration** as extra sources.
 - **Dose equivalence across agents** (e.g. statin or opioid conversion tables) — a
   substitution asks the clinician to confirm the dose is equivalent.
-- **Split and tapering regimens** (several dosage instructions) are reported, not compared.
+- **Split and tapering regimens** (several dosage instructions) and day-of-week or clock-time
+  schedules are reported as unreadable, not compared.
 - **Biosimilar suffixes** (`insulin glargine-yfgn`) and unlisted abbreviations are compared
   as written.
 - **Stateful sessions**: decisions are re-sent with the lists (stateless, idempotent); a
@@ -480,6 +524,8 @@ Deliberately left out of this release:
 | A brand name shows up as an omission plus a new medication | The brand is not in the alias tables; use the generic name or add the alias in `medagent/medrec/vocabulary.py`. |
 | `unverifiable` for every pair | One list has no doses or frequencies; complete the BPMH (dose, route, frequency) rather than deciding them away. |
 | `issues: ["'OD' is ambiguous …"]` | Write `once daily` or the eye route in full (ISMP error-prone abbreviation). |
+| 422 `… is not a valid action for a … discrepancy` | Use an allowed action (see the actions table); for a duplication, `adjust` and edit the orders. |
+| 422 `conflicting actions … for entry O1` | Decide one coherent action per medication (e.g. not `resume` on the dose and `stop` on the frequency). |
 | `issues: ["a number without a unit was ignored …"]` for `2,5 mg` | Write decimals with a point (`2.5 mg`); a comma is only read as a thousands separator (`1,000 mg`). |
 | Decisions come back in `unmatched_decisions` | An involved entry changed, so its discrepancy has a new id; decide the new one. |
 | Ids differ between environments | Ids are keyed by `PII_HASH_SALT`; use the same salt. |
