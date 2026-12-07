@@ -272,6 +272,10 @@ services:
   `asNeededCodeableConcept`; `dosage.text` is the fallback. More than one dosage instruction
   (split or tapering regimens) is reported and not compared.
 - The Patient's own names and identifiers are redacted from every medication text.
+- A **paginated** bundle (a `link` with relation `next`, `previous` or `prev`) is rejected with
+  a 422: one page would compare, and screen, partial medication lists. Send the complete
+  export.
+- Allergy records that cannot be named (and so cannot be screened) are reported in `notes`.
 
 ## Reference: request
 
@@ -333,7 +337,7 @@ UUID). Every response carries `disclaimer`, `coverage_note` and `network_used: f
 | --- | --- | --- |
 | 400 | — | The body is not valid JSON (including `NaN`). |
 | 413 | — | The body exceeds 8 MiB. |
-| 422 | `isError: true` | Schema violation (the message names the path, never the value); `history`/`orders` and `bundle` both or neither; unpaired surrogates; inconsistent or repeated decisions; a FHIR bundle that mixes patients or cannot be parsed; out-of-scope text (SAFETY.md §3.6); a result that matched prohibited prescription language (SAFETY.md §3.3). |
+| 422 | `isError: true` | Schema violation (the message names the path, never the value); `history`/`orders` and `bundle` both or neither; unpaired surrogates; inconsistent or repeated decisions; a FHIR bundle that mixes patients, is one page of a paginated export or cannot be parsed; out-of-scope text (SAFETY.md §3.6); a result that matched prohibited prescription language (SAFETY.md §3.3). |
 
 Error messages and logs never contain caller-supplied text.
 
@@ -481,6 +485,7 @@ Deliberately left out of this release:
 | Ids differ between environments | Ids are keyed by `PII_HASH_SALT`; use the same salt. |
 | FHIR orders are missing | Check `notes`: status, `doNotPerform` and `intent` (`plan` / `proposal` are not orders). |
 | 422 `Bundle mixes patients` | Send one patient's resources per call. |
+| 422 `FHIR bundle is paginated` | Fetch every page (or use `$everything` / bulk export) and send one complete bundle. |
 | `safety_screen` is `null` | `safety_screen: false`, or the proposed list is empty (see `notes`). |
 
 ## FAQ

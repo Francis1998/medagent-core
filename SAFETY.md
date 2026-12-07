@@ -3606,7 +3606,9 @@ reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enf
 - **FHIR conventions.** Bundles go through `parse_fhir_bundle` (one patient, scope enforcement,
   hashed id). History is MedicationStatement `active` / `on-hold`; orders are MedicationRequest
   `active` / `on-hold` / `draft` with an order intent and `doNotPerform` not true (the §9 and §10
-  status and `doNotPerform` policy); everything else is excluded and counted in `notes`.
+  status and `doNotPerform` policy); everything else is excluded and counted in `notes`. A
+  paginated bundle (a `next` / `previous` link) is rejected, because one page would compare and
+  screen partial lists.
 - **No prescribing directives (§3.3).** Caller text is passed through `redact_prohibited_language`
   before it is echoed; every string of an HTTP result is screened with the
   `MedicalOutputValidator` patterns (a match returns 422, "result withheld — escalate"), and the

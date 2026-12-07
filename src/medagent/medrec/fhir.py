@@ -31,6 +31,7 @@ from typing import Any
 from medagent.extraction.fhir_parser import concept_name
 from medagent.mcp.tools import (
     TOOLS_BY_NAME,
+    ToolInputError,
     _clean_text,
     _is_invalidated,
     _patient_redactor,
@@ -57,6 +58,8 @@ _WHEN = {
     "PC": "after meals",
 }
 _PERIOD_UNITS = {"h": "hours", "d": "days", "wk": "weeks"}
+_PAGE_RELATIONS = frozenset({"next", "previous", "prev"})
+_UNNAMED_ALLERGIES = "allergy record(s) could not be named"
 
 
 @dataclass(frozen=True)
@@ -185,13 +188,27 @@ def _entry_fields(resource: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
+def _is_paginated(bundle: dict[str, Any]) -> bool:
+    """True when the bundle links to another page (the parse_fhir_bundle pagination rule)."""
+    links = bundle.get("link")
+    return isinstance(links, list) and any(
+        isinstance(link, dict) and link.get("relation") in _PAGE_RELATIONS for link in links
+    )
+
+
 def read_bundle(bundle: dict[str, Any]) -> FhirLists:
     """Read the history and orders of one patient's bundle.
 
     Raises:
-        ToolInputError: When ``parse_fhir_bundle`` rejects the bundle (several
-            patients, out-of-scope text or an unexpected structure).
+        ToolInputError: When the bundle is one page of a paginated export, or
+            ``parse_fhir_bundle`` rejects it (several patients, out-of-scope text or
+            an unexpected structure).
     """
+    if _is_paginated(bundle):
+        raise ToolInputError(
+            "FHIR bundle is paginated: send a complete single-patient export to reconcile; "
+            "one page would compare and screen partial medication lists."
+        )
     parsed = TOOLS_BY_NAME["parse_fhir_bundle"].handler({"bundle": bundle}).structured
     raw = bundle.get("entry")
     entries = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
@@ -228,6 +245,9 @@ def read_bundle(bundle: dict[str, Any]) -> FhirLists:
     def clean(text: str) -> str:
         return _clean_text(redact(text))
 
+    notes += [
+        issue for issue in parsed.get("screening_input_issues", []) if _UNNAMED_ALLERGIES in issue
+    ]
     screening = parsed.get("screening_input", {})
     return FhirLists(
         history=[_entry_fields(r) for r in _prepare_medication_resources(history, valid)],
