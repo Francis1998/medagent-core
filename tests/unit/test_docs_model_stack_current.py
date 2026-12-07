@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from medagent.config import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -130,3 +132,16 @@ def test_model_stack_verification_dates_agree() -> None:
 
     assert all(stamps.values()), stamps
     assert len({date for dates in stamps.values() for date in dates}) == 1, stamps
+
+
+def test_copying_env_example_does_not_enable_live_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Follow the quickstart copy step without opting into any hosted provider."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_bytes(ENV_EXAMPLE.read_bytes())
+    providers = ("openai", "anthropic", "google", "kimi")
+    for provider in providers:
+        monkeypatch.delenv(f"{provider.upper()}_API_KEY", raising=False)
+    settings = Settings()
+    assert [p for p in providers if getattr(settings, f"{p}_api_key").strip()] == []

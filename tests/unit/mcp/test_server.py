@@ -708,3 +708,45 @@ def test_module_entry_point_reports_version() -> None:
     assert completed.stdout.decode().strip() == (
         f"medagent-mcp {__version__} (MCP 2026-07-28, 2025-11-25, 2025-06-18)"
     )
+
+
+@pytest.mark.parametrize(
+    ("extra_resource", "reason"),
+    [
+        (
+            {
+                "resourceType": "MedicationRequest",
+                "status": "active",
+                "medicationReference": {"reference": "Medication/not-in-this-export"},
+            },
+            "current medication(s) could not be named",
+        ),
+        ({"resourceType": "Patient", "id": "second-synthetic-patient"}, "2 Patient resources"),
+    ],
+)
+def test_stdio_demo_does_not_screen_unusable_bundles(
+    extra_resource: dict[str, Any], reason: str, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """A reference client must not screen the surviving subset or hide the parser's refusal."""
+    root = Path(__file__).resolve().parents[3]
+    bundle = json.loads((root / "data/sample_fhir_bundle_polypharmacy.json").read_text())
+    bundle["entry"].append({"resource": extra_resource})
+    path = tmp_path / "incomplete.json"
+    path.write_text(json.dumps(bundle), encoding="utf-8")
+    audit = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("MEDAGENT_MCP_AUDIT_LOG", str(audit))
+
+    completed = subprocess.run(
+        [sys.executable, str(root / "scripts/mcp_stdio_demo.py"), "--bundle", str(path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    tools = [json.loads(line)["tool"] for line in audit.read_text().splitlines()]
+    assert tools == ["parse_fhir_bundle"]
+    assert completed.returncode != 0
+    assert reason in completed.stderr
+    assert MANDATORY_DISCLAIMER in completed.stderr
+    assert "Traceback" not in completed.stderr

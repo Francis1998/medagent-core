@@ -2,7 +2,10 @@
 
 ## Overview
 
-`medagent-core` is a safety-first clinical AI reasoning agent built around an explicit finite state machine. Unlike black-box LLM wrappers, every reasoning step is logged, every state transition is validated, and every output carries a mandatory audit trail.
+`POST /analyze` runs the clinical reasoning state machine and schedules its result for persistence
+to the audit database. The offline MCP tools do **not** run that state machine: each tool call is
+independent, and JSONL auditing is opt-in. The [paired export demo](docs/guides/USE_CASES.md#what-if-the-export-is-incomplete)
+shows why the caller must inspect the parse result before deciding whether to screen.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -71,7 +74,7 @@ src/medagent/
 │
 ├── mcp/
 │   ├── server.py          # Dual-era MCP stdio server: JSON-RPC, server/discover, initialize
-│   ├── tools.py           # 5 deterministic tools: safety checkers, FHIR parser, trial pre-screen
+│   ├── tools.py           # 7 deterministic tools: safety checks, FHIR, trials and calculators
 │   └── schema.py          # Minimal JSON Schema validator for tool arguments
 │
 ├── cds_hooks/

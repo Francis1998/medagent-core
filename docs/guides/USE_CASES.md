@@ -18,8 +18,9 @@ Setup for all three:
 
 ```bash
 git clone https://github.com/Francis1998/medagent-core && cd medagent-core
-pip install -e ".[dev]"
-export PII_HASH_SALT=change-me        # identifiers are HMAC-hashed with this salt
+python -m venv .venv && . .venv/bin/activate
+python -m pip install -e ".[dev]"
+export PII_HASH_SALT="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 ```
 
 ---
@@ -54,6 +55,7 @@ python scripts/mcp_stdio_demo.py
 ```
 
 (Abridged: the full run also shows `server/discover`, `tools/list` and a legacy-client session.)
+The hash depends on your salt, and the age is calculated on the run date.
 
 **Step 2: check an ad-hoc regimen** with one raw JSON-RPC request (any MCP host sends the same):
 
@@ -83,6 +85,36 @@ claude mcp add --env PII_HASH_SALT=change-me --transport stdio medagent -- "$(wh
 - De-identification: the patient id is hashed, and `identifiers echoed: 0`.
 - Explicit gaps: checks that lack context are listed as "not run" rather than silently passed.
 - The mandatory disclaimer on every result.
+
+### What if the export is incomplete?
+
+An EHR export can contain a current medication whose referenced `Medication` entry wasn't
+exported. The other medications are still parseable. Screening just those would hide the gap.
+Add such a reference to a **copy** of the shipped synthetic fixture (requires `jq`):
+
+```bash
+workdir="$(mktemp -d)"
+jq '.entry += [{"resource": {"resourceType": "MedicationRequest", "status": "active",
+    "intent": "order", "medicationReference": {"reference": "Medication/not-in-this-export"}}}]' \
+  data/sample_fhir_bundle_polypharmacy.json > "$workdir/incomplete.json"
+MEDAGENT_MCP_AUDIT_LOG="$workdir/calls.jsonl" python scripts/mcp_stdio_demo.py \
+  --bundle "$workdir/incomplete.json"
+```
+
+The last command **should exit nonzero**. Its diagnostic includes `1 current medication(s) could
+not be named and are missing from screening_input` and the research-use disclaimer.
+Inspect the audit in the same shell:
+
+```console
+$ jq -r '.tool' "$workdir/calls.jsonl"
+parse_fhir_bundle
+```
+
+No `screen_medications` call followed. By contrast, `checks_skipped` in a successful screen
+describes individual checks that could not run, not a missing medication. An integrating
+client should check the parse result's `isError`, then `screening_input_issues`, **before**
+passing any arguments to the screening tool. See the [reference client](../../scripts/mcp_stdio_demo.py)
+and its [subprocess regression](../../tests/unit/mcp/test_server.py).
 
 ---
 

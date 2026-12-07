@@ -87,9 +87,8 @@ def _identifiers(bundle: dict[str, Any]) -> list[str]:
     return values
 
 
-def modern_session(bundle_path: Path) -> str:
+def modern_session(client: StdioClient, bundle_path: Path) -> str:
     """Stateless 2026-07-28 client: discover, list, parse, screen, version error."""
-    client = StdioClient()
     print(f"→ server/discover   (_meta protocolVersion {MODERN})")
     discover = client.request("server/discover", {"_meta": META})["result"]
     info = discover["_meta"]["io.modelcontextprotocol/serverInfo"]
@@ -105,6 +104,9 @@ def modern_session(bundle_path: Path) -> str:
     parsed = client.request(
         "tools/call", {"name": "parse_fhir_bundle", "arguments": {"bundle": bundle}, "_meta": META}
     )["result"]
+    if parsed["isError"] or parsed["structuredContent"]["screening_input_issues"]:
+        # The list may still satisfy the tool schema after an unresolvable medication was omitted.
+        raise SystemExit(parsed["content"][0]["text"])
     context = parsed["structuredContent"]
     echoed = [value for value in _identifiers(bundle) if value in json.dumps(parsed)]
     print(
@@ -134,7 +136,6 @@ def modern_session(bundle_path: Path) -> str:
         {"_meta": {**META, "io.modelcontextprotocol/protocolVersion": "1900-01-01"}},
     )["error"]
     print(f"← error {error['code']} {error['message']} · supported {error['data']['supported']}")
-    print(f"   stdin closed → server exit code {client.close()}")
     return str(screened["disclaimer"])
 
 
@@ -176,7 +177,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     args = parser.parse_args()
-    disclaimer = modern_session(args.bundle)
+    client = StdioClient()
+    try:
+        disclaimer = modern_session(client, args.bundle)
+    finally:
+        print(f"   stdin closed → server exit code {client.close()}")
     legacy_session()
     print(f"Every result carries: {disclaimer}")
     return 0
