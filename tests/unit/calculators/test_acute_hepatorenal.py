@@ -453,3 +453,17 @@ def test_ckd_epi_2021_rule_shows_the_values_it_computed_with(
 ) -> None:
     result = run_calculator("ckd_epi_2021", {"creatinine": creatinine, "age": age, "sex": "female"})
     assert rule(result, criterion) == expected
+
+
+def test_ckd_epi_2021_ratio_is_never_shown_on_the_min_max_cut_off() -> None:
+    # 0.90004 / 0.9 = 1.0000444 takes the max branch, but the rules read "= 1.0000" and
+    # "max(1.0000, 1) ^ -1.200 = 0.9999", although max(1.0000, 1) ^ -1.2 is 1.0000.
+    result = run_calculator(
+        "ckd_epi_2021",
+        {"creatinine": {"value": 0.90004, "unit": "mg/dL"}, "age": 50, "sex": "male"},
+    )
+    assert [rule(result, c) for c in ("creatinine_ratio", "min_term", "max_term")] == [
+        "creatinine 0.90004 mg/dL / 0.9 = 1.00004",
+        "min(1.0000444444444443, 1) ^ -0.302 = 1.0000",
+        "max(1.0000444444444443, 1) ^ -1.200 = 0.9999",
+    ]

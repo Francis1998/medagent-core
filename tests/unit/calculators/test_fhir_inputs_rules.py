@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Context, Inexact, Rounded, localcontext
 from typing import Any
 
 import pytest
@@ -180,6 +181,28 @@ def test_the_window_boundary_is_exact_to_the_second() -> None:
     assert beyond["excluded"][0]["detail"] == (
         "recorded 24.003 h before as_of; the vital_signs window is 24 h"
     )
+
+
+@pytest.mark.parametrize(
+    "context",
+    [Context(prec=3), Context(traps=[Inexact, Rounded])],
+    ids=["three_digits", "inexact_trapped"],
+)
+def test_the_text_does_not_depend_on_the_callers_decimal_context(context: Context) -> None:
+    # Under a caller's three-digit context the detail read "24 h" again; with Inexact trapped
+    # the call raised.
+    stale = bundle(obs("8867-4", 88, "/min", "2026-12-05T08:59:50Z"))
+    man = {**PATIENT, "gender": "male", "birthDate": "1953-03-14"}
+    labs_only = bundle(obs("14682-9", 142, "umol/L", "2026-12-05T08:00:00Z"), patient=man)
+
+    def texts() -> tuple[str | None, str]:
+        perc = calculate_from_fhir("perc", stale, as_of=AS_OF).structured()
+        ckd = calculate_from_fhir("ckd_epi_2021", labs_only, as_of=AS_OF).summary()
+        return perc["inputs"]["heart_rate"]["excluded"][0]["detail"], ckd
+
+    expected = texts()
+    with localcontext(context):
+        assert texts() == expected
 
 
 def test_labs_use_a_seven_day_window_by_default() -> None:

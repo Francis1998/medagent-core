@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact, Rounded, localcontext
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -17,6 +17,7 @@ from medagent.calculators import (
     catalogue,
     describe_calculator,
     registry,
+    result_summary,
     run_calculator,
 )
 from medagent.calculators.schema import RUN_OUTPUT_SCHEMA
@@ -267,6 +268,7 @@ UNROUNDED: dict[str, dict[str, Any]] = {
         "inr": 2.304,
     },
     "curb_65": {"urea": {"value": 19.62, "unit": "mg/dL"}},
+    "heart": {"troponin": 79.01, "troponin_uln": 26.34},
     "meld_na": {"bilirubin": {"value": 1.004, "unit": "mg/dL"}, "inr": 0.996},
 }
 
@@ -281,6 +283,26 @@ def test_rules_show_each_input_exactly_as_compared(calculator_id: str) -> None:
             shown = re.search(rf"\b{name} (-?\d+(?:\.\d+)?)\b", component["rule"])
             if shown and isinstance(value, (int, float)) and not isinstance(value, bool):
                 assert Decimal(shown[1]) == Decimal(repr(value)), (component["rule"], value)
+
+
+@pytest.mark.parametrize(
+    "context",
+    [Context(prec=3), Context(traps=[Inexact, Rounded])],
+    ids=["three_digits", "inexact_trapped"],
+)
+@pytest.mark.parametrize("calculator_id", sorted(EXAMPLES))
+def test_results_do_not_depend_on_the_callers_decimal_context(
+    calculator_id: str, context: Context
+) -> None:
+    # A Python caller's own decimal context rounded rule values again ("inr 1.7"), changed
+    # HEART points (3 x 26.34 rounded to 79.0) or raised (CKD-EPI, MELD-Na, HEART).
+    inputs = {**EXAMPLES[calculator_id], **UNROUNDED.get(calculator_id, {})}
+    expected = run_calculator(calculator_id, inputs)
+    with localcontext(context):
+        result = run_calculator(calculator_id, inputs)
+        summary = result_summary(result)
+    assert result == expected
+    assert summary == result_summary(expected)
 
 
 def test_integers_too_large_for_a_float_are_input_errors() -> None:
