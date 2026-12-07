@@ -91,6 +91,8 @@ flowchart LR
     RES["Research team or MCP host"] -.->|"POST /trials/eligibility · MCP"| TRIALS["Trial pre-screen<br/>criterion traces · ranking<br/>never a determination"]
     TRIALS --> AUDIT
     AGENT["LLM agent or MCP host"] -.->|"/calculators · run_calculator · calculate_from_fhir"| CALC["Clinical calculators<br/>raw values or FHIR data → cited score<br/>never a treatment decision"]
+    WARD["Ward pharmacist or MCP host"] -.->|"/medication-reconciliation · reconcile_medications"| MEDREC["Medication reconciliation<br/>history vs orders → discrepancies<br/>clinician decides each one"]
+    MEDREC --> AUDIT
 ```
 
 Stage details and timeouts are in [Architecture](#architecture--observe--decide--act) below and in
@@ -165,6 +167,21 @@ vascular_disease = false  (problem_list)
 score 6 -> High risk
 ```
 
+**Reconcile a home medication list with admission orders** (research use only; every
+discrepancy stays unresolved until a clinician decides it — see the
+[medication reconciliation guide](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md)):
+
+```console
+$ curl -s -X POST localhost:8000/medication-reconciliation -H 'Content-Type: application/json' -d @examples/medrec/admission-lists.json \
+    | jq -r '"status \(.status): \(.discrepancy_count) discrepancies", (.discrepancies[:5][] | "  [\(.severity_hint)] \(.type) \(.entries | join("+")): \(.ingredient)")'
+status incomplete: 11 discrepancies
+  [HIGH] new_medication O6: acetaminophen / oxycodone
+  [HIGH] therapeutic_duplication O5+O6: acetaminophen
+  [HIGH] therapeutic_substitution H4+O4: warfarin -> enoxaparin
+  [MODERATE] omission H5+O7: metformin
+  [MODERATE] omission H6: omeprazole
+```
+
 **Run the HTTP API.** Reasoning needs at least one LLM API key; without one, `/analyze` escalates
 instead of guessing. INTAKE de-identifies every request before retrieval or any LLM call. It
 redacts dates, MRNs, SSNs, phone numbers, emails, and names after an honorific or a `Name:` label
@@ -191,16 +208,17 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | Deterministic safety library | 300 modules covering allergy cross-reactivity, pregnancy and lactation, Beers and STOPP/START, renal and hepatic dosing, QTc DDIs, anticoagulant bleeding and boxed warnings, plus scorers and lab-trend bridges. The MCP tools run 13 screening checks and 83 interaction rules from it | `src/medagent/safety/` | [SAFETY.md](SAFETY.md), [panel catalog](docs/SAFETY_PANEL_CATALOG.md) |
 | Drug-interaction checks | Dual-source RxNorm + OpenFDA on the HTTP path; 83 curated pairwise rules offline over MCP | `src/medagent/retrieval/drug_interaction.py`, `src/medagent/mcp/` | [SAFETY.md](SAFETY.md) |
 | FHIR R4 | Bundle parser and MedicationRequest adapter; de-identified screening input over MCP and CDS Hooks, patient facts for trial pre-screening, and calculator inputs with provenance | `src/medagent/extraction/fhir_parser.py` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
-| MCP server | Dual-era stdio server (2026-07-28, plus 2025-11-25 and 2025-06-18) with 9 tools | `src/medagent/mcp/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
+| MCP server | Dual-era stdio server (2026-07-28, plus 2025-11-25 and 2025-06-18) with 10 tools | `src/medagent/mcp/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | HL7 CDS Hooks 2.0 service | `order-sign` and `order-select` services that screen draft orders against prefetched current medications, allergies, age and eGFR with the same checks; advisory cards only (no suggestions or system actions), info card when prefetch is missing, de-identified feedback; no FHIR server, LLM or network calls | `src/medagent/cds_hooks/`, `src/medagent/api/cds_hooks.py` | [CDS Hooks guide](docs/guides/CDS_HOOKS_GUIDE.md) |
 | Clinical-trial pre-screening (research only) | One FHIR patient against 1–20 structured trial definitions (ClinicalTrials.gov `eligibilityModule` + condition, medication, lab, pregnancy, lactation and free-text criteria): `met` / `not_met` / `insufficient_data` / `requires_human_review` per criterion with evidence pointers, deterministic ranking, free text never guessed, never an eligibility determination; MCP tool `screen_trial_eligibility` and `POST /trials/eligibility` | `src/medagent/trials/`, `src/medagent/api/trials.py` | [Trial eligibility guide](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md) |
 | Rubric evaluation (HealthBench-style) | Grade free-text answers against physician-style rubrics (positive and negative points, `axis:` / `theme:` tags; HealthBench JSONL loads unchanged): deterministic offline checks for emergency escalation, dose directives, disclaimers, referrals and clarifying questions; ungraded criteria disclosed, never guessed; per-axis and per-theme scores with a seeded bootstrap CI; JSON + Markdown reports and a `--fail-under` CI gate | `src/medagent/evals/` | [Rubric evaluation guide](docs/guides/RUBRIC_EVAL_GUIDE.md) |
 | Clinical calculators (research only) | 13 audited calculators — CURB-65, CHA2DS2-VASc, HAS-BLED, HEART, Wells PE, PERC, qSOFA, NEWS2, MELD-Na, Child-Pugh, GCS, Centor/McIsaac, race-free CKD-EPI 2021 eGFR — from raw values with units (mg/dL or µmol/L, mmol/L urea or BUN mg/dL, °C or °F) and physiological ranges; each criterion's points and the rule that fired, the published band, DOI/PMID and limitations; missing inputs are errors, never "absent"; `GET/POST /calculators` and MCP `list_calculators` / `run_calculator` | `src/medagent/calculators/`, `src/medagent/api/calculators.py` | [Clinical calculators guide](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) |
 | Calculators from FHIR R4 data (research only) | Fill the 13 calculators from one patient's FHIR R4 bundle: age from `Patient.birthDate` at `as_of`, sex from `Patient.gender`, labs and vital signs from LOINC-coded Observations (final/amended/corrected only, lookback windows, unit conversion, comparators and `dataAbsentReason` excluded), history from SNOMED CT / ICD-10-CM Conditions, current medications; provenance for every input and excluded values with reasons; clinician-judgement inputs never inferred, labelled overrides, no score while incomplete; `POST /calculators/{id}/from-fhir`, `POST /calculators/from-fhir` and MCP `calculate_from_fhir` / `check_calculator_readiness` | `src/medagent/calculators/fhir_inputs.py`, `src/medagent/calculators/fhir_mapping.py` | [FHIR calculator inputs guide](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) |
-| Durable audit log | Every completed `/analyze` run persisted; MCP tool calls audited with `--audit-log`; CDS Hooks calls, cards and feedback, and HTTP trial pre-screens, recorded with hashes, ids and codes only; failures logged without clinical parameters | `src/medagent/agent/audit.py`, `src/medagent/trials/audit.py` | [SAFETY.md](SAFETY.md) |
+| Medication reconciliation (research only) | Pre-admission history vs admission / transfer / discharge orders (plain JSON or FHIR R4: MedicationStatement vs MedicationRequest with status, intent and `doNotPerform`); unit (`1 g` = `1000 mg`), frequency (`BID` = `q12h`), route, PRN and formulation normalisation; omission, new medication, dose / frequency / route / formulation change, therapeutic duplication and substitution, unverifiable; a clinician decision per discrepancy (intentional + reason, unintentional + resume/adjust/stop, needs clarification), nothing auto-resolved; the proposed list screened with `screen_medications`; `POST /medication-reconciliation` and MCP `reconcile_medications`, audited | `src/medagent/medrec/`, `src/medagent/api/medrec.py` | [Medication reconciliation guide](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md) |
+| Durable audit log | Every completed `/analyze` run persisted; MCP tool calls audited with `--audit-log`; CDS Hooks calls, cards and feedback, HTTP trial pre-screens and medication reconciliations, recorded with hashes, ids and codes only; failures logged without clinical parameters | `src/medagent/agent/audit.py`, `src/medagent/trials/audit.py`, `src/medagent/medrec/audit.py` | [SAFETY.md](SAFETY.md) |
 | Privacy and scope | De-identification at INTAKE, before retrieval or any LLM call (sanitised narrative fields, HMAC-hashed patient IDs); the same sanitiser in the FHIR parser, MCP tools and CDS Hooks service; scope enforcement on queries | `src/medagent/safety/pii_hasher.py`, `src/medagent/safety/scope_enforcer.py` | [SAFETY.md](SAFETY.md) |
 | Multi-LLM routing | OpenAI, Anthropic, Google and Kimi with failover and model-aware request parameters | `src/medagent/llm/` | [CONFIGURATION.md](CONFIGURATION.md) |
-| HTTP API | `POST /analyze`, `POST /drug-interactions`, `GET /health`, CDS Hooks under `/cds-services`, `POST /trials/eligibility`, `GET/POST /calculators` and `POST /calculators/{id}/from-fhir` | `src/medagent/api/main.py` | [API](#api) |
+| HTTP API | `POST /analyze`, `POST /drug-interactions`, `GET /health`, CDS Hooks under `/cds-services`, `POST /trials/eligibility`, `GET/POST /calculators`, `POST /calculators/{id}/from-fhir` and `POST /medication-reconciliation` | `src/medagent/api/main.py` | [API](#api) |
 
 ## Docs map
 
@@ -214,7 +232,8 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | [docs/guides/RUBRIC_EVAL_GUIDE.md](docs/guides/RUBRIC_EVAL_GUIDE.md) | HealthBench-style rubric evaluation of free-text answers: dataset and check-spec format, scoring formula with a worked example, CLI and report reference, comparing model configurations, limits |
 | [docs/guides/CLINICAL_CALCULATORS_GUIDE.md](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) | Research-only clinical calculators: catalogue, units and validation, HTTP and MCP reference, how an LLM agent should call them, audit results and limits |
 | [docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) | Running the calculators from FHIR R4 data: every LOINC, SNOMED CT and ICD-10-CM code used, status, window, unit and absence rules, overrides, HTTP and MCP reference, provenance format, safety and limits |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | State machine, retrieval, routing, MCP, CDS Hooks and trial pre-screening design |
+| [docs/guides/MEDICATION_RECONCILIATION_GUIDE.md](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md) | Research-only medication reconciliation: discrepancy types, clinician decisions, FHIR conventions, HTTP and MCP reference, audit, safety and limits |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | State machine, retrieval, routing, MCP, CDS Hooks, trial pre-screening, FHIR calculator inputs and medication reconciliation design |
 | [SAFETY.md](SAFETY.md) | Every hard control, regulatory status and escalation policy |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables, model defaults and provider parameter rules |
 | [docs/SAFETY_PANEL_CATALOG.md](docs/SAFETY_PANEL_CATALOG.md) | Per-panel summaries and demo GIFs |
@@ -269,7 +288,8 @@ its evidence comes from its own auditable retrieval. See
 
 Replay the [MCP screen](#quick-start), follow a synthetic order through
 [CDS Hooks cards and feedback](docs/guides/CDS_HOOKS_GUIDE.md#quickstart), or read
-the [trial pre-screen HTTP transcript](docs/guides/trial_eligibility_demo_transcript.txt).
+the [trial pre-screen HTTP transcript](docs/guides/trial_eligibility_demo_transcript.txt), or the
+[medication reconciliation session](docs/guides/medication_reconciliation_demo_transcript.txt).
 Individual checker recordings are in the [panel catalog](docs/SAFETY_PANEL_CATALOG.md)
 and [guides](docs/guides/).
 
@@ -284,6 +304,9 @@ and [guides](docs/guides/).
 | Did the calculation use the supplied units? | [Run a deterministic calculator](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) | Inspect the unit conversion, criterion points, citation and limitations. |
 | Which calculator inputs came from the record, and which did a clinician supply? | [Run a calculator on a synthetic FHIR bundle](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md#quickstart) | Read each input's `evidence` and `excluded` lists, and the `missing` / `needs_clinician_input` inputs that keep a result `incomplete`. |
 | What did an evaluation **not** measure? | [Grade recorded answers offline](docs/guides/RUBRIC_EVAL_GUIDE.md) | Read the JSON/Markdown report for ungraded criteria alongside scores. |
+| Which home medications did the admission orders drop or change? | [Reconcile a home list with admission orders](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md#quickstart) | Read each discrepancy's explanation and `status`; the reconciliation stays `incomplete` until a clinician decides every one, and the proposed list carries its own safety screen. |
+
+---
 
 ## Architecture — Observe → Decide → Act
 
@@ -550,6 +573,21 @@ out-of-range inputs `422` naming the input but never echoing its value. The MCP 
 recommendation. See the [clinical calculators guide](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) and
 the [FHIR calculator inputs guide](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md).
 
+### `POST /medication-reconciliation` — Medication reconciliation (research only)
+
+![medagent medication reconciliation: a real curl and MCP session comparing a home medication list with admission orders, recording clinician decisions and screening the proposed list](assets/medication_reconciliation_demo.gif)
+
+Send `history` + `orders` (strings or objects with `name`, `dose`, `strength`, `route`,
+`frequency`, `form`, `prn`, `status`) or a FHIR R4 `bundle`, plus optional `decisions`,
+`patient` context, `transition` and `patient_ref`. The response lists the normalised entries,
+matched pairs, every discrepancy (`id`, `type`, `severity_hint`, `status`, `entries`,
+`explanation`, `decision`), the reconciliation `status` (`incomplete` until every discrepancy is
+intentional or unintentional), the proposed list and its `safety_screen`. Malformed JSON is
+`400`, a body over 8 MiB `413`, and invalid arguments, inconsistent decisions, rejected FHIR or
+out-of-scope text `422` without echoing caller values. Each call is audited with hashes, ids and
+codes only. The MCP tool `reconcile_medications` returns the same object. Never an order set.
+See the [medication reconciliation guide](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md).
+
 Interactive docs: http://localhost:8000/docs
 
 ---
@@ -610,7 +648,8 @@ medagent-core/
 │   ├── trials/         # Research-only clinical-trial pre-screening: format 1.0, evaluator, ranking
 │   ├── evals/          # HealthBench-style rubric evaluation: dataset, rule grader, scoring, reports, CLI
 │   ├── calculators/    # Research-only clinical calculator registry: typed inputs, units, bands, citations, FHIR input mapping
-│   └── api/            # FastAPI: /analyze /drug-interactions /health /cds-services /trials /calculators
+│   ├── medrec/         # Research-only medication reconciliation: normalisation, discrepancies, decisions, FHIR
+│   └── api/            # FastAPI: /analyze /drug-interactions /health /cds-services /trials /calculators /medication-reconciliation
 ├── tests/              # pytest suite (unit + integration), typed and documented
 ├── scripts/
 │   ├── demo.py         # Rich interactive demo (3 clinical cases, no API keys needed)
@@ -623,6 +662,7 @@ medagent-core/
 │   ├── rubric_eval_demo.sh # rubric evaluation CLI session (source of its GIF)
 │   ├── clinical_calculators_demo.sh # curl + MCP session for the clinical calculators (source of its GIF)
 │   ├── fhir_calculator_inputs_demo.sh # curl + MCP session for calculators from FHIR data (source of its GIF)
+│   ├── medication_reconciliation_demo.sh # curl + MCP session for medication reconciliation (source of its GIF)
 │   └── ingest_kb.py    # KB ingestion from JSONL or live PubMed
 ├── assets/             # Animated SVG/GIF demos
 ├── docs/               # Guides, use cases, safety panel catalog, ADRs
@@ -631,6 +671,7 @@ medagent-core/
 ├── examples/trials/    # Synthetic FHIR patient, four fictional EXAMPLE-* trials + a real response
 ├── examples/calculators/ # Synthetic FHIR patient for running the calculators from FHIR data
 ├── examples/rubric_eval/ # 12 synthetic safety rubric cases + two hand-written answer sets
+├── examples/medrec/    # Synthetic home list vs admission orders, as plain JSON and as a FHIR R4 bundle
 ├── results/            # Benchmark outputs (gitignored except .gitkeep)
 ├── .github/workflows/  # CI (ruff, mypy, pytest), security scan, release
 ├── docker-compose.yml

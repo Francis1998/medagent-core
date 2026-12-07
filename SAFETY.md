@@ -3576,3 +3576,52 @@ code:
   unknown calculator a 404, invalid arguments, overrides or FHIR data a 422, never a 500.
 
 See `docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md`.
+
+## 15. Medication Reconciliation Safety Model
+
+`src/medagent/medrec/` compares a pre-admission medication history with admission, transfer or
+discharge orders through `POST /medication-reconciliation` (`src/medagent/api/medrec.py`) and
+the read-only MCP tool `reconcile_medications` (§9), following the WHO High 5s medication
+reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enforced in code:
+
+- **Research only, never an order set.** Every response, MCP summary and tool error carries the
+  mandatory disclaimer (§3.1) and a coverage note; the proposed list exists only to run the
+  safety screen and is not a prescription or a reconciled order set.
+- **Human decisions only.** Every discrepancy starts `unresolved`. The engine never records a
+  decision itself, including for unchanged pairs and unit or frequency equivalences. A clinician
+  records `intentional` (a non-blank documented reason is required), `unintentional` (an action
+  `resume`, `adjust` or `stop` is required, and only then) or `needs_clarification`. The
+  reconciliation is `incomplete` until every discrepancy is intentional or unintentional;
+  inconsistent or repeated decisions are rejected (HTTP 422, MCP `isError`), and decisions whose
+  id no longer matches are reported and change nothing.
+- **Never guessed.** Ambiguous abbreviations (`OD`), conflicting frequencies, routes, release or
+  dosage forms, numbers without units, split or tapering FHIR regimens and code-only FHIR
+  medications are reported in `issues`; a dose or frequency recorded on one side only, or doses in
+  incompatible units, become `unverifiable` discrepancies that also need a decision. A
+  substitution is proposed only when exactly one omitted and one new medication share a class.
+- **Safety screen of the proposed list.** Orders, plus omitted history medications whose decision
+  is open (they may be resumed), are screened with the unchanged `screen_medications` checks;
+  `escalation_recommended` is copied to the top level. High-alert medications (a small ISMP
+  subset) raise severity hints to at least HIGH, and a tenfold dose difference is CRITICAL.
+- **FHIR conventions.** Bundles go through `parse_fhir_bundle` (one patient, scope enforcement,
+  hashed id). History is MedicationStatement `active` / `on-hold`; orders are MedicationRequest
+  `active` / `on-hold` / `draft` with an order intent and `doNotPerform` not true (the §9 and §10
+  status and `doNotPerform` policy); everything else is excluded and counted in `notes`.
+- **No prescribing directives (§3.3).** Caller text is passed through `redact_prohibited_language`
+  before it is echoed; every string of an HTTP result is screened with the
+  `MedicalOutputValidator` patterns (a match returns 422, "result withheld — escalate"), and the
+  MCP server screens tool results the same way.
+- **PII (§3.5) and scope (§3.6).** Every caller string (entries, decision reasons, allergies) is
+  checked by the scope enforcer and de-identified before it is read or echoed; for FHIR the
+  Patient's own names and identifiers are redacted too. `patient_ref` and `clinician_ref` are
+  HMAC-SHA256 hashed and never echoed. Discrepancy ids are HMAC-derived from entry content.
+  Logs carry counts and status codes only, error messages name paths but never echo values, and
+  responses are `Cache-Control: no-store`.
+- **Audit (§5).** HTTP calls write one `reconciliation` row and one `discrepancy` row per
+  discrepancy to `medication_reconciliation_audit` (hashes, ids, types, decisions, actions,
+  counts; never a medication name, dose or reason) in a tracked background task drained at
+  shutdown; MCP calls use the JSONL audit log (§9).
+- **Bounded input.** HTTP bodies are limited to 8 MiB, lists to 100 entries, decisions to 400 and
+  bundles to 5000 entries; malformed JSON (including `NaN`) is a 400, never a 500.
+
+See `docs/guides/MEDICATION_RECONCILIATION_GUIDE.md`.
