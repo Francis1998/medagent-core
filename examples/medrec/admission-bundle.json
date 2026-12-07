@@ -1,0 +1,899 @@
+{
+  "bundle": {
+    "resourceType": "Bundle",
+    "id": "medrec-demo-bundle",
+    "type": "collection",
+    "meta": {
+      "tag": [
+        {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActReason",
+          "code": "HTEST",
+          "display": "test health data"
+        }
+      ]
+    },
+    "entry": [
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001",
+        "resource": {
+          "resourceType": "Patient",
+          "id": "medrec-demo-pt-1",
+          "identifier": [
+            {
+              "system": "http://hospital.example.org/mrn",
+              "value": "MRN-MEDREC-DEMO-0001"
+            }
+          ],
+          "name": [
+            {
+              "family": "Example",
+              "given": [
+                "Avery"
+              ]
+            }
+          ],
+          "gender": "female",
+          "birthDate": "1950-03-02"
+        }
+      },
+      {
+        "resource": {
+          "resourceType": "AllergyIntolerance",
+          "id": "allergy-1",
+          "clinicalStatus": {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
+                "code": "active"
+              }
+            ]
+          },
+          "code": {
+            "text": "Penicillins"
+          },
+          "patient": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          }
+        }
+      },
+      {
+        "resource": {
+          "resourceType": "Observation",
+          "id": "egfr-1",
+          "status": "final",
+          "code": {
+            "coding": [
+              {
+                "system": "http://loinc.org",
+                "code": "98979-8",
+                "display": "eGFR CKD-EPI 2021"
+              }
+            ]
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "effectiveDateTime": "2026-12-05",
+          "valueQuantity": {
+            "value": 38,
+            "unit": "mL/min/1.73m2",
+            "system": "http://unitsofmeasure.org",
+            "code": "mL/min/{1.73_m2}"
+          }
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f1001",
+        "resource": {
+          "resourceType": "MedicationStatement",
+          "id": "ms-1",
+          "status": "active",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "866514",
+                "display": "Metoprolol tartrate 25 MG Oral Tablet"
+              }
+            ],
+            "text": "Metoprolol tartrate 25 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "informationSource": {
+            "display": "Patient interview and pharmacy fill history"
+          },
+          "dosage": [
+            {
+              "timing": {
+                "code": {
+                  "coding": [
+                    {
+                      "system": "http://terminology.hl7.org/CodeSystem/v3-GTSAbbreviation",
+                      "code": "BID"
+                    }
+                  ]
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f1002",
+        "resource": {
+          "resourceType": "MedicationStatement",
+          "id": "ms-2",
+          "status": "active",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "314076",
+                "display": "Lisinopril 10 MG Oral Tablet"
+              }
+            ],
+            "text": "Lisinopril 10 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "informationSource": {
+            "display": "Patient interview and pharmacy fill history"
+          },
+          "dosage": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d"
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f1003",
+        "resource": {
+          "resourceType": "MedicationStatement",
+          "id": "ms-3",
+          "status": "active",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "617311",
+                "display": "Atorvastatin 40 MG Oral Tablet"
+              }
+            ],
+            "text": "Atorvastatin 40 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "informationSource": {
+            "display": "Patient interview and pharmacy fill history"
+          },
+          "dosage": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d",
+                  "when": [
+                    "HS"
+                  ]
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f1004",
+        "resource": {
+          "resourceType": "MedicationStatement",
+          "id": "ms-4",
+          "status": "active",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "855332",
+                "display": "Warfarin Sodium 5 MG Oral Tablet"
+              }
+            ],
+            "text": "Warfarin Sodium 5 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "informationSource": {
+            "display": "Patient interview and pharmacy fill history"
+          },
+          "dosage": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d"
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f1005",
+        "resource": {
+          "resourceType": "MedicationStatement",
+          "id": "ms-5",
+          "status": "active",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "861004",
+                "display": "Metformin hydrochloride 1000 MG Oral Tablet"
+              }
+            ],
+            "text": "Metformin hydrochloride 1000 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "informationSource": {
+            "display": "Patient interview and pharmacy fill history"
+          },
+          "dosage": [
+            {
+              "timing": {
+                "code": {
+                  "coding": [
+                    {
+                      "system": "http://terminology.hl7.org/CodeSystem/v3-GTSAbbreviation",
+                      "code": "BID"
+                    }
+                  ]
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f1006",
+        "resource": {
+          "resourceType": "MedicationStatement",
+          "id": "ms-6",
+          "status": "active",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "402014",
+                "display": "Omeprazole 20 MG Delayed Release Oral Capsule"
+              }
+            ],
+            "text": "Omeprazole 20 MG Delayed Release Oral Capsule"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "informationSource": {
+            "display": "Patient interview and pharmacy fill history"
+          },
+          "dosage": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d"
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "capsule"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f1007",
+        "resource": {
+          "resourceType": "MedicationStatement",
+          "id": "ms-7",
+          "status": "completed",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "308191",
+                "display": "Amoxicillin 500 MG Oral Capsule"
+              }
+            ],
+            "text": "Amoxicillin 500 MG Oral Capsule"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "informationSource": {
+            "display": "Patient interview and pharmacy fill history"
+          },
+          "dosage": [
+            {
+              "timing": {
+                "code": {
+                  "coding": [
+                    {
+                      "system": "http://terminology.hl7.org/CodeSystem/v3-GTSAbbreviation",
+                      "code": "TID"
+                    }
+                  ]
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "capsule"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2001",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-1",
+          "status": "active",
+          "intent": "order",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "866436",
+                "display": "24 HR Metoprolol succinate 50 MG Extended Release Oral Tablet"
+              }
+            ],
+            "text": "24 HR Metoprolol succinate 50 MG Extended Release Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d"
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2002",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-2",
+          "status": "active",
+          "intent": "order",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "314077",
+                "display": "Lisinopril 20 MG Oral Tablet"
+              }
+            ],
+            "text": "Lisinopril 20 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d"
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2003",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-3",
+          "status": "active",
+          "intent": "order",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "312961",
+                "display": "Simvastatin 20 MG Oral Tablet"
+              }
+            ],
+            "text": "Simvastatin 20 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d",
+                  "when": [
+                    "HS"
+                  ]
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2004",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-4",
+          "status": "draft",
+          "intent": "order",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "854235",
+                "display": "Enoxaparin sodium 40 MG/0.4ML Injectable Solution"
+              }
+            ],
+            "text": "Enoxaparin sodium 40 MG/0.4ML Injectable Solution"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d"
+                }
+              },
+              "route": {
+                "text": "subcutaneous"
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 40,
+                    "unit": "mg",
+                    "system": "http://unitsofmeasure.org",
+                    "code": "mg"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2005",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-5",
+          "status": "active",
+          "intent": "order",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "198440",
+                "display": "Acetaminophen 500 MG Oral Tablet"
+              }
+            ],
+            "text": "Acetaminophen 500 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 6,
+                  "periodUnit": "h"
+                }
+              },
+              "asNeededBoolean": true,
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 2,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2006",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-6",
+          "status": "active",
+          "intent": "order",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "1049621",
+                "display": "Acetaminophen 325 MG / Oxycodone Hydrochloride 5 MG Oral Tablet"
+              }
+            ],
+            "text": "Acetaminophen 325 MG / Oxycodone Hydrochloride 5 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 4,
+                  "periodUnit": "h"
+                }
+              },
+              "asNeededBoolean": true,
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2007",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-7",
+          "status": "active",
+          "intent": "order",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "861004",
+                "display": "Metformin hydrochloride 1000 MG Oral Tablet"
+              }
+            ],
+            "text": "Metformin hydrochloride 1000 MG Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "code": {
+                  "coding": [
+                    {
+                      "system": "http://terminology.hl7.org/CodeSystem/v3-GTSAbbreviation",
+                      "code": "BID"
+                    }
+                  ]
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ],
+          "doNotPerform": true,
+          "reasonCode": [
+            {
+              "text": "Iodinated contrast planned"
+            }
+          ]
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f2008",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "mr-8",
+          "status": "active",
+          "intent": "proposal",
+          "medicationCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "314200",
+                "display": "Pantoprazole 40 MG Delayed Release Oral Tablet"
+              }
+            ],
+            "text": "Pantoprazole 40 MG Delayed Release Oral Tablet"
+          },
+          "subject": {
+            "reference": "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+          },
+          "dosageInstruction": [
+            {
+              "timing": {
+                "repeat": {
+                  "frequency": 1,
+                  "period": 1,
+                  "periodUnit": "d"
+                }
+              },
+              "route": {
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "26643006",
+                    "display": "Oral route"
+                  }
+                ]
+              },
+              "doseAndRate": [
+                {
+                  "doseQuantity": {
+                    "value": 1,
+                    "unit": "tablet",
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-orderableDrugForm",
+                    "code": "TAB"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "transition": "admission",
+  "patient_ref": "demo-encounter-0001"
+}
