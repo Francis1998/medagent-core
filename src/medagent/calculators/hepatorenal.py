@@ -24,9 +24,34 @@ from medagent.safety.child_pugh_liver_severity_scorer import (
     ChildPughFactors,
     ChildPughLiverSeverityScorer,
 )
-from medagent.safety.meld_na_scorer import MeldNaFactors, MeldNaScorer, compute_meld_na
+from medagent.safety.meld_na_scorer import (
+    MELD_NA_MAX,
+    MeldNaFactors,
+    MeldNaScorer,
+    compute_meld_na,
+)
 
 INF = math.inf
+
+
+def _exact(value: float | Decimal) -> str:
+    """``value`` exactly as used in the arithmetic (``fmt_number`` rounds to two decimals)."""
+    number = value if isinstance(value, Decimal) else Decimal(repr(value))
+    return format(number.normalize(), "f")
+
+
+def _rounding_to(value: float, target: Decimal, places: int) -> str:
+    """``value`` with the fewest decimals (at least ``places``) that round half-up to ``target``.
+
+    A fixed number of decimals can print a value on the wrong side of a rounding boundary:
+    0.74975 prints as 0.750 at three decimals but rounds half-up to 0.7, not 0.8.
+    """
+    exact = Decimal(repr(value))
+    for digits in range(places, 18):
+        shown = exact.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+        if shown.quantize(target, rounding=ROUND_HALF_UP) == target:
+            return format(shown, "f")
+    return format(exact, "f")
 
 
 def _evaluate_meld_na(values: Mapping[str, Any]) -> Evaluation:
@@ -67,14 +92,35 @@ def _evaluate_meld_na(values: Mapping[str, Any]) -> Evaluation:
         )
         for name, label, coefficient, used, note in terms
     ]
-    meld_raw = sum(coefficient * math.log(used) for _, _, coefficient, used, _ in terms) + 0.643
+    # Left to right, as compute_meld_na adds them: sum() of floats is compensated since Python
+    # 3.12 and can land on the other side of a rounding boundary (1.4499999999999997, not 1.45).
+    creatinine_term, bilirubin_term, inr_term = (
+        coefficient * math.log(used) for _, _, coefficient, used, _ in terms
+    )
+    meld_raw = creatinine_term + bilirubin_term + inr_term + 0.643
+    tenth = Decimal(repr(meld_raw)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    meld_i = int(tenth * 10)
+    if min(meld_i, MELD_NA_MAX) != result.meld:
+        raise RuntimeError("meld_na: MELD(i) disagrees with the derived terms")
+    # The sum shown is that of the rounded terms shown, so the addition is exact; the rounding
+    # to the tenth uses the unrounded sum, which is shown too when the two round differently.
+    addends = [Decimal(f"{c.value:.3f}") for c in components]
+    total = sum(addends, Decimal("0.643"))
+    total_text = str(total)
+    if total.quantize(tenth, rounding=ROUND_HALF_UP) != tenth:
+        total_text += f" ({_rounding_to(meld_raw, tenth, 3)} from the unrounded terms)"
+    meld_i_text = (
+        f"{meld_i} -> MELD(i) {result.meld} (capped at {MELD_NA_MAX})"
+        if meld_i > MELD_NA_MAX
+        else f"MELD(i) {result.meld}"
+    )
     components.append(
         Criterion(
             "meld_i",
-            "MELD(i): sum of terms + 0.643, rounded to the tenth, x 10",
+            "MELD(i): sum of terms + 0.643, rounded to the tenth, x 10, capped at 40",
             None,
-            " + ".join(f"{c.value:.3f}" for c in components)
-            + f" + 0.643 = {meld_raw:.3f} -> {result.meld / 10:.1f} x 10 = MELD(i) {result.meld}",
+            " + ".join(str(addend) for addend in addends)
+            + f" + 0.643 = {total_text} -> {tenth} x 10 = {meld_i_text}",
             ("creatinine", "bilirubin", "inr", "dialysis"),
             value=result.meld,
         )
@@ -83,13 +129,10 @@ def _evaluate_meld_na(values: Mapping[str, Any]) -> Evaluation:
     if result.meld > 11:
         gap = 137 - result.sodium_mmol_l
         sodium_term = 1.32 * gap - 0.033 * result.meld * gap
-        shown, used, gap_text = (
-            fmt_number(values["sodium"]),
-            fmt_number(result.sodium_mmol_l),
-            fmt_number(gap),
-        )
+        gap_text = _exact(Decimal(137) - Decimal(repr(result.sodium_mmol_l)))
         sodium_rule = (
-            f"sodium {shown} -> {used} (bounded 125-137): "
+            f"sodium {_exact(values['sodium'])} -> {_exact(result.sodium_mmol_l)} "
+            f"(bounded 125-137): "
             f"1.32 x {gap_text} - 0.033 x {result.meld} x {gap_text} = {sodium_term:.3f}"
         )
     else:
@@ -382,7 +425,7 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
             "creatinine_ratio",
             "Scr / kappa (kappa 0.7 female, 0.9 male)",
             None,
-            f"creatinine {fmt_number(creatinine)} mg/dL / {kappa} = {ratio:.4f}",
+            f"creatinine {_exact(creatinine)} mg/dL / {kappa} = {ratio:.4f}",
             ("creatinine", "sex"),
             value=round(ratio, 4),
         ),
@@ -423,7 +466,7 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
             "142 x min term x max term x age factor x sex factor",
             None,
             f"142 x {min_term:.4f} x {max_term:.4f} x {age_factor:.4f} x {sex_factor} = "
-            f"{egfr:.2f} (reported as {rounded})",
+            f"{_rounding_to(egfr, Decimal(rounded), 2)} (reported as {rounded})",
             ("creatinine", "age", "sex"),
             value=egfr,
         ),

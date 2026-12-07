@@ -14,6 +14,10 @@ def points(result: dict[str, Any], criterion: str) -> float:
     return next(c["points"] for c in result["components"] if c["criterion"] == criterion)
 
 
+def rule(result: dict[str, Any], criterion: str) -> str:
+    return next(c["rule"] for c in result["components"] if c["criterion"] == criterion)
+
+
 @pytest.mark.parametrize(
     ("rr", "sbp", "altered", "score", "band"),
     [
@@ -236,6 +240,63 @@ def test_meld_na_bands(inputs: dict[str, Any], score: int, band: str) -> None:
     assert (result["score"], result["interpretation"]["band"]) == (score, band)
 
 
+@pytest.mark.parametrize(
+    ("inputs", "expected"),
+    [
+        # 5.0579 rounds to 5.1 and 51 is capped at 40; the rule read "5.058 -> 4.0 x 10".
+        (
+            {"bilirubin": {"value": 30, "unit": "mg/dL"}, "inr": 5, "dialysis": True},
+            "1.327 + 1.286 + 1.803 + 0.643 = 5.059 -> 5.1 x 10 = 51 -> MELD(i) 40 (capped at 40)",
+        ),
+        # The terms shown add up to 2.261; the rule printed 2.262, the unrounded sum.
+        (
+            {
+                "bilirubin": {"value": 42.75, "unit": "µmol/L"},
+                "inr": 1.8,
+                "creatinine": {"value": 168, "unit": "umol/L"},
+            },
+            "0.614 + 0.346 + 0.658 + 0.643 = 2.261 -> 2.3 x 10 = MELD(i) 23",
+        ),
+        # The unrounded 0.7497 rounds to 0.7 although the rounded terms add up to 0.750.
+        (
+            {"inr": 1.1},
+            "0.000 + 0.000 + 0.107 + 0.643 = 0.750 (0.7497 from the unrounded terms) "
+            "-> 0.7 x 10 = MELD(i) 7",
+        ),
+    ],
+)
+def test_meld_na_meld_i_rule_arithmetic_is_true(inputs: dict[str, Any], expected: str) -> None:
+    assert rule(meld(**inputs), "meld_i") == expected
+
+
+def test_meld_na_rule_adds_the_terms_in_the_scorers_order() -> None:
+    # The scorer adds the terms left to right: 1.45, so MELD(i) 15. Since Python 3.12, sum() of
+    # floats is compensated and gives 1.4499999999999997 (14), which failed the run (HTTP 500).
+    result = meld(
+        bilirubin={"value": 2.5, "unit": "mg/dL"},
+        inr=1.390757339837561,
+        creatinine={"value": 1.1, "unit": "mg/dL"},
+    )
+    assert (result["score"], result["details"]["meld_i"]) == (15, 15)
+    assert rule(result, "meld_i") == (
+        "0.091 + 0.346 + 0.369 + 0.643 = 1.449 (1.450 from the unrounded terms) "
+        "-> 1.5 x 10 = MELD(i) 15"
+    )
+
+
+def test_meld_na_sodium_rule_shows_the_sodium_it_used() -> None:
+    # 137 - 130.456 = 6.544; shown as 6.54 the step read "= 3.671", but that product is 3.669.
+    result = meld(
+        bilirubin={"value": 2.5, "unit": "mg/dL"},
+        inr=1.8,
+        creatinine={"value": 1.9, "unit": "mg/dL"},
+        sodium=130.456,
+    )
+    assert rule(result, "sodium") == (
+        "sodium 130.456 -> 130.456 (bounded 125-137): 1.32 x 6.544 - 0.033 x 23 x 6.544 = 3.671"
+    )
+
+
 CHILD_BASE: dict[str, Any] = {
     "bilirubin": {"value": 1.0, "unit": "mg/dL"},
     "albumin": {"value": 4.0, "unit": "g/dL"},
@@ -325,3 +386,29 @@ def test_ckd_epi_2021_bands_and_reports_the_unrounded_egfr() -> None:
     assert 59.5 < result["score"] < 60
     assert result["interpretation"]["band"] == "g3a"
     assert result["details"]["egfr_rounded"] == 60
+
+
+@pytest.mark.parametrize(
+    ("creatinine", "age", "criterion", "expected"),
+    [
+        # 168 µmol/L is 1.900452 mg/dL; the rule showed 1.9, and 1.9 / 0.7 is 2.7143.
+        (
+            {"value": 168, "unit": "µmol/L"},
+            67,
+            "creatinine_ratio",
+            "creatinine 1.900452 mg/dL / 0.7 = 2.7149",
+        ),
+        # 62.4989 is reported as 62; at two decimals the rule printed 62.50, which rounds to 63.
+        (
+            {"value": 1.25, "unit": "mg/dL"},
+            22,
+            "egfr",
+            "142 x 1.0000 x 0.4987 x 0.8721 x 1.012 = 62.499 (reported as 62)",
+        ),
+    ],
+)
+def test_ckd_epi_2021_rule_shows_the_values_it_computed_with(
+    creatinine: dict[str, Any], age: int, criterion: str, expected: str
+) -> None:
+    result = run_calculator("ckd_epi_2021", {"creatinine": creatinine, "age": age, "sex": "female"})
+    assert rule(result, criterion) == expected
