@@ -591,6 +591,7 @@ MULTIWORD_INGREDIENTS: Final[frozenset[tuple[str, str]]] = frozenset(
 BRAND_FORMULATIONS: Final[dict[str, tuple[str | None, str | None]]] = {
     "toprol": ("succinate", "extended"),
     "lopressor": ("tartrate", None),
+    "oxycontin": (None, "extended"),
 }
 
 

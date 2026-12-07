@@ -156,7 +156,7 @@ def _ids(entries: Sequence[MedEntry]) -> str:
 def _signature(entry: MedEntry) -> tuple[Any, ...]:
     dose = entry.dose.amount.key if entry.dose else None
     frequency = entry.frequency
-    rate = (frequency.label, frequency.per_day, frequency.timing) if frequency else None
+    rate = (frequency.per_day or frequency.label, frequency.timing) if frequency else None
     return (entry.salt, entry.release, entry.form, dose, entry.route, rate, entry.prn, entry.status)
 
 
@@ -333,20 +333,31 @@ def _compare(history: MedEntry, order: MedEntry) -> tuple[list[Discrepancy], lis
             )
         )
     unverified: list[str] = []
-    if history.dose and order.dose:
+    attributes: list[str] = []
+    for attribute in ("dose", "frequency", "route"):
+        for entry in pair:
+            if attribute in entry.unreadable:
+                unverified.append(f"the {attribute} of {entry.entry_id} could not be read")
+                attributes.append(attribute)
+    unread = set(attributes)
+    if "dose" not in unread and history.dose and order.dose:
         change = _dose_discrepancy(history, order, (history.dose, order.dose))
         if change is not None:
             found.append(change)
-    elif history.dose or order.dose:
+    elif "dose" not in unread and (history.dose or order.dose):
         side = "history" if history.dose else "orders"
         unverified.append(f"the dose is recorded only in the {side}")
-    if history.frequency and order.frequency:
+        attributes.append("dose")
+    if "frequency" in unread:
+        pass  # already unverifiable: neither the rate nor PRN can be compared
+    elif history.frequency and order.frequency:
         change = _frequency_discrepancy(history, order, history.frequency, order.frequency)
         if change is not None:
             found.append(change)
     elif history.frequency or order.frequency:
         side = "history" if history.frequency else "orders"
         unverified.append(f"the frequency is recorded only in the {side}")
+        attributes.append("frequency")
     elif history.prn != order.prn:
         found.append(
             Discrepancy(
@@ -364,7 +375,7 @@ def _compare(history: MedEntry, order: MedEntry) -> tuple[list[Discrepancy], lis
                 },
             )
         )
-    if history.route and order.route and history.route != order.route:
+    if "route" not in unread and history.route and order.route and history.route != order.route:
         found.append(
             Discrepancy(
                 ROUTE_CHANGE,
@@ -388,7 +399,7 @@ def _compare(history: MedEntry, order: MedEntry) -> tuple[list[Discrepancy], lis
                 history.ingredient,
                 f"{history.ingredient} ({history.entry_id} -> {order.entry_id}) cannot be fully "
                 f"compared: {'; '.join(unverified)}. A change cannot be ruled out.",
-                {"attributes": [text.split()[1] for text in unverified], "reasons": unverified},
+                {"attributes": list(dict.fromkeys(attributes)), "reasons": unverified},
             )
         )
     changes = sorted({d.type.removesuffix("_change") for d in found})
@@ -456,9 +467,15 @@ def _duplications(entries: list[MedEntry], list_name: str) -> list[Discrepancy]:
 
 
 def detect(
-    history: list[MedEntry], orders: list[MedEntry]
+    history: list[MedEntry], orders: list[MedEntry], *, context: str = ""
 ) -> tuple[list[Discrepancy], list[dict[str, Any]]]:
     """Classify every discrepancy between two normalised lists.
+
+    Args:
+        history: Normalised history entries.
+        orders: Normalised order entries.
+        context: Transition and patient identity (hashes) bound into every id, so a
+            decision recorded for one patient or transition never matches another.
 
     Returns:
         (discrepancies in a stable order, matched pairs with their changed attributes).
@@ -581,7 +598,7 @@ def detect(
             [(e.list_name, int(e.entry_id[1:])) for e in d.entries],
         )
     )
-    _assign_ids(found)
+    _assign_ids(found, context)
     return found, matched
 
 
@@ -591,8 +608,8 @@ def _fingerprint(entry: MedEntry) -> dict[str, Any]:
     return data
 
 
-def _assign_ids(discrepancies: list[Discrepancy]) -> None:
-    """Give each discrepancy a stable id derived from its content, not list positions."""
+def _assign_ids(discrepancies: list[Discrepancy], context: str = "") -> None:
+    """Give each discrepancy a stable id from its content and context, not list positions."""
     seen: Counter[str] = Counter()
     for discrepancy in discrepancies:
         base = json.dumps(
@@ -606,7 +623,34 @@ def _assign_ids(discrepancies: list[Discrepancy]) -> None:
             sort_keys=True,
         )
         seen[base] += 1
-        discrepancy.id = "dsc-" + hash_pii(f"medrec|{base}|{seen[base]}")[:16]
+        discrepancy.id = "dsc-" + hash_pii(f"medrec|{context}|{base}|{seen[base]}")[:16]
+
+
+def _kind(discrepancy: Discrepancy) -> str:
+    """The action rules a discrepancy follows (its type, refined by reason or shape)."""
+    if discrepancy.type in (OMISSION, NEW_MEDICATION):
+        return f"{discrepancy.type}:{discrepancy.details.get('reason')}"
+    if discrepancy.type == UNVERIFIABLE and len(discrepancy.entries) == 1:
+        return "unverifiable:entry"
+    return discrepancy.type
+
+
+# Actions a clinician can record for an unintentional discrepancy, by kind.
+ALLOWED_ACTIONS: dict[str, frozenset[str]] = {
+    "omission:not_ordered": frozenset({"resume", "adjust"}),
+    "omission:held": frozenset({"resume", "adjust"}),
+    "new_medication:not_in_history": frozenset({"stop", "adjust"}),
+    "new_medication:restarted": frozenset({"stop", "adjust"}),
+    DOSE_CHANGE: frozenset({"resume", "adjust", "stop"}),
+    FREQUENCY_CHANGE: frozenset({"resume", "adjust", "stop"}),
+    ROUTE_CHANGE: frozenset({"resume", "adjust", "stop"}),
+    FORMULATION_CHANGE: frozenset({"resume", "adjust", "stop"}),
+    UNVERIFIABLE: frozenset({"resume", "adjust", "stop"}),
+    "unverifiable:entry": frozenset({"adjust"}),
+    # The engine cannot know which duplicate to remove: the orders must be edited.
+    THERAPEUTIC_DUPLICATION: frozenset({"adjust"}),
+    THERAPEUTIC_SUBSTITUTION: frozenset({"resume", "adjust", "stop"}),
+}
 
 
 def apply_decisions(
@@ -618,8 +662,9 @@ def apply_decisions(
 
     Raises:
         MedRecInputError: For a repeated id, an intentional decision without a
-            reason, an unintentional one without an action, or an action on any
-            other decision.
+            reason, an unintentional one without an action, an action on any other
+            decision, an action that does not fit the discrepancy, or conflicting
+            actions for one medication entry.
     """
     by_id = {discrepancy.id: discrepancy for discrepancy in discrepancies}
     seen: set[str] = set()
@@ -657,6 +702,13 @@ def apply_decisions(
         if target is None:
             unmatched.append(discrepancy_id)
             continue
+        allowed = ALLOWED_ACTIONS[_kind(target)]
+        if action is not None and action not in allowed:
+            raise MedRecInputError(
+                "unsupported_action",
+                f"Invalid arguments: {where}: {action} is not a valid action for a "
+                f"{target.type} discrepancy (allowed: {', '.join(sorted(allowed))}).",
+            )
         clinician = item.get("clinician_ref")
         target.decision = Decision(
             decision,
@@ -664,7 +716,33 @@ def apply_decisions(
             str(action) if action is not None else None,
             hash_pii(clinician) if isinstance(clinician, str) else None,
         )
+    _reject_conflicting_actions(discrepancies)
     return unmatched
+
+
+def _reject_conflicting_actions(discrepancies: list[Discrepancy]) -> None:
+    """Reject stopping an entry while also resuming or adjusting it, or resuming and adjusting.
+
+    A duplication's ``adjust`` (edit the orders) and lifting a hold are compatible
+    with the other decisions on the same entry.
+    """
+    actions: dict[str, set[str]] = defaultdict(set)
+    for discrepancy in discrepancies:
+        decision = discrepancy.decision
+        if decision is None or decision.action is None:
+            continue
+        lifts_hold = _kind(discrepancy) == "omission:held" and decision.action == "resume"
+        if discrepancy.type == THERAPEUTIC_DUPLICATION or lifts_hold:
+            continue
+        for entry in discrepancy.entries:
+            actions[entry.entry_id].add(decision.action)
+    for entry_id, chosen in sorted(actions.items()):
+        if ("stop" in chosen and len(chosen) > 1) or {"resume", "adjust"} <= chosen:
+            raise MedRecInputError(
+                "conflicting_actions",
+                f"Invalid arguments: decisions give conflicting actions "
+                f"({', '.join(sorted(chosen))}) for entry {entry_id}; choose one.",
+            )
 
 
 def proposed_list(
@@ -672,49 +750,53 @@ def proposed_list(
 ) -> list[dict[str, Any]]:
     """The medications that may be on the reconciled list, for the safety screen.
 
-    Every order is included unless a clinician marked it an unintentional new
-    medication or substitution to stop. A history medication that no order
-    continues is included while its omission is undecided (it may be resumed)
-    or after an unintentional decision to resume or adjust it, and after a
-    decision to resume it instead of its substitute.
+    Every order is included, unless an unintentional decision stops it or resumes
+    the history regimen instead (then the history entry is screened in its
+    place). An omitted history medication is included while its decision is open
+    (it may be resumed) or after a decision to resume or adjust it. Orders marked
+    for adjustment stay on the list with that basis.
     """
-    excluded_orders: set[str] = set()
+    excluded: set[str] = set()
+    order_basis: dict[str, str] = {}
     included_history: dict[str, str] = {}
     for discrepancy in discrepancies:
         decision = discrepancy.decision
-        stop = (
-            decision is not None
-            and decision.decision == UNINTENTIONAL
-            and decision.action == "stop"
-        )
-        resume = (
-            decision is not None
-            and decision.decision == UNINTENTIONAL
-            and decision.action in ("resume", "adjust")
-        )
-        if discrepancy.type == OMISSION and discrepancy.details.get("reason") == "not_ordered":
-            entry = discrepancy.entries[0]
-            if decision is None or decision.decision == NEEDS_CLARIFICATION:
-                included_history[entry.entry_id] = "history, omission awaiting a decision"
-            elif resume:
-                included_history[entry.entry_id] = "history, to be resumed"
-        elif discrepancy.type == NEW_MEDICATION and stop:
-            excluded_orders.add(discrepancy.entries[-1].entry_id)
-        elif discrepancy.type == THERAPEUTIC_SUBSTITUTION and decision is not None:
-            before, after = discrepancy.entries
-            if decision.decision == UNINTENTIONAL and decision.action == "resume":
-                included_history[before.entry_id] = "history, resumed instead of its substitute"
-                excluded_orders.add(after.entry_id)
-            elif stop:
-                excluded_orders.add(after.entry_id)
+        open_decision = decision is None or decision.decision == NEEDS_CLARIFICATION
+        action = decision.action if decision is not None else None
+        kind = _kind(discrepancy)
+        history_entry = next((e for e in discrepancy.entries if e.list_name == HISTORY), None)
+        order_entry = next((e for e in discrepancy.entries if e.list_name == ORDERS), None)
+        if kind == "omission:not_ordered" and history_entry is not None:
+            if open_decision:
+                included_history[history_entry.entry_id] = "history, omission awaiting a decision"
+            elif action in ("resume", "adjust"):
+                included_history[history_entry.entry_id] = "history, to be resumed"
+            continue
+        if order_entry is None or action is None:
+            continue
+        if action == "stop":
+            excluded.add(order_entry.entry_id)
+        elif action == "adjust":
+            order_basis[order_entry.entry_id] = "order, to be adjusted"
+        elif kind == "omission:held":
+            order_basis[order_entry.entry_id] = "order, hold to be lifted"
+        elif history_entry is not None:
+            excluded.add(order_entry.entry_id)
+            included_history[history_entry.entry_id] = (
+                "history, resumed instead of its substitute"
+                if discrepancy.type == THERAPEUTIC_SUBSTITUTION
+                else "history, resumed instead of the order"
+            )
     result = [
         {
             "entry_id": entry.entry_id,
             "ingredient": entry.ingredient,
-            "basis": "order on hold" if entry.status == "on-hold" else "order",
+            "basis": order_basis.get(
+                entry.entry_id, "order on hold" if entry.status == "on-hold" else "order"
+            ),
         }
         for entry in orders
-        if entry.entry_id not in excluded_orders
+        if entry.entry_id not in excluded
     ]
     result += [
         {
@@ -726,6 +808,16 @@ def proposed_list(
         if entry.entry_id in included_history
     ]
     return result
+
+
+def pending_substitutions(discrepancies: list[Discrepancy]) -> list[tuple[MedEntry, MedEntry]]:
+    """(history, order) pairs of substitutions whose decision is still open."""
+    return [
+        (d.entries[0], d.entries[1])
+        for d in discrepancies
+        if d.type == THERAPEUTIC_SUBSTITUTION
+        and (d.decision is None or d.decision.decision == NEEDS_CLARIFICATION)
+    ]
 
 
 def _screen_item(entry: MedEntry) -> dict[str, str]:
@@ -752,6 +844,7 @@ class Reconciliation:
     unmatched_decisions: tuple[str, ...]
     proposed: tuple[dict[str, Any], ...]
     safety_screen: dict[str, Any] | None
+    alternative_screen: dict[str, Any] | None
     notes: tuple[str, ...]
     inputs_hash: str
     patient_id_hash: str | None
@@ -796,9 +889,13 @@ class Reconciliation:
             "unmatched_decisions": list(self.unmatched_decisions),
             "proposed_list": [dict(item) for item in self.proposed],
             "safety_screen": screen,
+            "alternative_screen": self.alternative_screen,
             "finding_count": screen["finding_count"] if screen else None,
             "highest_severity": screen["highest_severity"] if screen else None,
-            "escalation_recommended": bool(screen and screen["escalation_recommended"]),
+            "escalation_recommended": any(
+                bool(result and result["escalation_recommended"])
+                for result in (screen, self.alternative_screen)
+            ),
             "notes": list(self.notes),
             "network_used": False,
             "coverage_note": COVERAGE_NOTE,
@@ -837,6 +934,14 @@ class Reconciliation:
             for finding in screen["findings"][:10]:
                 involved = ", ".join(finding["medications"]) or "medication list"
                 lines.append(f"  [{finding['severity']}] {finding['check_id']} ({involved})")
+        alternative = self.alternative_screen
+        if alternative is not None:
+            highest = alternative["highest_severity"] or "none"
+            lines.append(
+                "Alternative screen with undecided substitutions reverted to the history "
+                f"medication: {alternative['finding_count']} finding(s), highest severity "
+                f"{highest}."
+            )
         lines.extend([COVERAGE_NOTE, MANDATORY_DISCLAIMER])
         return "\n".join(lines)
 
@@ -922,15 +1027,26 @@ def _free_text(arguments: Mapping[str, Any]) -> list[str]:
 
 
 def _screen_patient(
-    derived: Mapping[str, Any], supplied: Mapping[str, Any], notes: list[str]
+    derived: Mapping[str, Any],
+    supplied: Mapping[str, Any],
+    notes: list[str],
+    clean: Callable[[str], str],
 ) -> dict[str, Any]:
-    """Caller context overrides bundle-derived context; allergies are combined."""
+    """Caller context overrides bundle-derived context; allergies are combined.
+
+    Caller allergies are de-identified with the bundle's patient-aware cleaner, and
+    the combined list is never truncated (the screen has no length limit).
+    """
     patient = {**derived, **supplied}
-    allergies = [*derived.get("allergies", []), *supplied.get("allergies", [])]
+    allergies = [
+        *derived.get("allergies", []),
+        *(clean(allergy) for allergy in supplied.get("allergies", [])),
+    ]
+    patient.pop("allergies", None)
     if allergies:
-        patient["allergies"] = list(dict.fromkeys(allergies))[:50]
+        patient["allergies"] = [a for a in dict.fromkeys(allergies) if a.strip()]
     for key in sorted(patient):
-        if validate({key: patient[key]}, PATIENT_CONTEXT_SCHEMA):
+        if key != "allergies" and validate({key: patient[key]}, PATIENT_CONTEXT_SCHEMA):
             notes.append(f"patient context {key} is out of range and was not used")
             del patient[key]
     return patient
@@ -973,6 +1089,16 @@ def reconcile_request(arguments: Mapping[str, Any], *, path: str = "arguments") 
         _enforce_scope(_free_text(arguments))
         if has_bundle:
             lists = read_bundle(arguments["bundle"])
+            # Drafts and the dose, route and timing strings are read here, not by
+            # parse_fhir_bundle, so they are scope-checked here too.
+            _enforce_scope(
+                [
+                    value
+                    for item in [*lists.history, *lists.orders]
+                    for value in item.values()
+                    if isinstance(value, str)
+                ]
+            )
             history_items: list[Any] = lists.history
             order_items: list[Any] = lists.orders
             sources = ("MedicationStatement", "MedicationRequest")
@@ -992,7 +1118,13 @@ def reconcile_request(arguments: Mapping[str, Any], *, path: str = "arguments") 
         normalise_entry(item, entry_id=f"O{i}", list_name=ORDERS, clean=clean, source=sources[1])
         for i, item in enumerate(order_items, 1)
     ]
-    discrepancies, matched = detect(history, orders)
+    patient_ref = arguments.get("patient_ref")
+    patient_ref_hash = hash_pii(patient_ref) if isinstance(patient_ref, str) else None
+    transition = str(arguments.get("transition", "admission"))
+    context = canonical_json(
+        {"transition": transition, "patient": patient_id_hash, "patient_ref": patient_ref_hash}
+    )
+    discrepancies, matched = detect(history, orders, context=context)
     unmatched = apply_decisions(discrepancies, arguments.get("decisions", []), clean)
     proposed = proposed_list(history, orders, discrepancies)
     if not history:
@@ -1007,23 +1139,37 @@ def reconcile_request(arguments: Mapping[str, Any], *, path: str = "arguments") 
             "see each entry's issues."
         )
     screen: dict[str, Any] | None = None
+    alternative: dict[str, Any] | None = None
     if not arguments.get("safety_screen", True):
         notes.append("The safety screen was turned off by the caller.")
     elif not proposed:
         notes.append("The proposed list is empty, so no safety screen was run.")
     else:
         lookup = {entry.entry_id: entry for entry in [*history, *orders]}
-        screen_arguments: dict[str, Any] = {
-            "medications": [_screen_item(lookup[item["entry_id"]]) for item in proposed],
-            "include_interactions": bool(arguments.get("include_interactions", True)),
-        }
-        patient = _screen_patient(derived_patient, arguments.get("patient", {}), notes)
-        if patient:
-            screen_arguments["patient"] = patient
-        screen = TOOLS_BY_NAME["screen_medications"].handler(screen_arguments).structured
-    patient_ref = arguments.get("patient_ref")
+        patient = _screen_patient(derived_patient, arguments.get("patient", {}), notes, clean)
+
+        def run_screen(entry_ids: list[str]) -> dict[str, Any]:
+            screen_arguments: dict[str, Any] = {
+                "medications": [_screen_item(lookup[entry_id]) for entry_id in entry_ids],
+                "include_interactions": bool(arguments.get("include_interactions", True)),
+            }
+            if patient:
+                screen_arguments["patient"] = patient
+            return TOOLS_BY_NAME["screen_medications"].handler(screen_arguments).structured
+
+        listed = [item["entry_id"] for item in proposed]
+        screen = run_screen(listed)
+        swaps = {o.entry_id: h.entry_id for h, o in pending_substitutions(discrepancies)}
+        if any(entry_id in swaps for entry_id in listed):
+            # Undecided substitutions: screen the alternative in which each history
+            # medication is resumed instead of its substitute (never both at once).
+            alternative = run_screen([swaps.get(entry_id, entry_id) for entry_id in listed])
+            notes.append(
+                f"{len(swaps)} undecided substitution(s): alternative_screen screens the list "
+                "with the history medication(s) instead of the substitute(s)."
+            )
     reconciliation = Reconciliation(
-        transition=str(arguments.get("transition", "admission")),
+        transition=transition,
         input_format="fhir" if has_bundle else "json",
         history=tuple(history),
         orders=tuple(orders),
@@ -1032,10 +1178,11 @@ def reconcile_request(arguments: Mapping[str, Any], *, path: str = "arguments") 
         unmatched_decisions=tuple(unmatched),
         proposed=tuple(proposed),
         safety_screen=screen,
+        alternative_screen=alternative,
         notes=tuple(notes),
         inputs_hash=hash_pii(canonical_json(dict(arguments))),
         patient_id_hash=patient_id_hash,
-        patient_ref_hash=hash_pii(patient_ref) if isinstance(patient_ref, str) else None,
+        patient_ref_hash=patient_ref_hash,
     )
     logger.info(
         "medication_reconciliation_completed",

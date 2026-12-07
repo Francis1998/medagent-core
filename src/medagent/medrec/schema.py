@@ -15,7 +15,7 @@ from medagent.models import Severity
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
 MAX_LIST_ENTRIES = 100
-MAX_DECISIONS = 400
+MAX_DECISIONS = 1000
 MAX_BUNDLE_ENTRIES = 5000
 
 OMISSION = "omission"
@@ -270,6 +270,11 @@ ENTRY_OUTPUT_SCHEMA: dict[str, Any] = {
         "classes": _STRINGS,
         "high_alert": {"type": "boolean"},
         "issues": _STRINGS,
+        "unreadable": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["dose", "frequency", "route"]},
+            "description": "Attributes that were given but could not be read.",
+        },
     },
     "required": [
         "entry_id",
@@ -288,6 +293,7 @@ ENTRY_OUTPUT_SCHEMA: dict[str, Any] = {
         "classes",
         "high_alert",
         "issues",
+        "unreadable",
     ],
     "additionalProperties": False,
 }
@@ -396,6 +402,11 @@ RECONCILE_OUTPUT_SCHEMA: dict[str, Any] = {
             },
         },
         "safety_screen": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+        "alternative_screen": {
+            "anyOf": [{"type": "object"}, {"type": "null"}],
+            "description": "Screen of the proposed list with every undecided substitution "
+            "reverted to the history medication.",
+        },
         "finding_count": {"anyOf": [_COUNTS, {"type": "null"}]},
         "highest_severity": {
             "anyOf": [{"type": "string", "enum": list(SEVERITIES)}, {"type": "null"}]
@@ -424,6 +435,7 @@ RECONCILE_OUTPUT_SCHEMA: dict[str, Any] = {
         "unmatched_decisions",
         "proposed_list",
         "safety_screen",
+        "alternative_screen",
         "finding_count",
         "highest_severity",
         "escalation_recommended",

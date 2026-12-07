@@ -24,7 +24,7 @@ from medagent.medrec import vocabulary as vocab
 HISTORY = "history"
 ORDERS = "orders"
 
-_NUMBER = r"\d{1,3}(?:,\d{3})+(?![\d.])|\d+(?:\.\d+)?|\.\d+"
+_NUMBER = r"[1-9]\d{0,2}(?:,\d{3})+(?![\d.])|\d+(?:\.\d+)?|\.\d+"
 _UNIT_TOKENS = sorted(
     {
         *vocab.MASS_UNITS,
@@ -167,6 +167,7 @@ class MedEntry:
     status: str
     issues: tuple[str, ...]
     named: bool = True
+    unreadable: tuple[str, ...] = ()
 
     @property
     def ingredient(self) -> str:
@@ -228,6 +229,7 @@ class MedEntry:
             "classes": list(self.classes),
             "high_alert": self.high_alert,
             "issues": list(self.issues),
+            "unreadable": list(self.unreadable),
         }
 
 
@@ -258,11 +260,40 @@ class _RawAmount:
     per_unit: str | None
 
 
+_GLYPHS = {"½": Fraction(1, 2), "¼": Fraction(1, 4), "¾": Fraction(3, 4)}
+_FREQUENCY_HYPHENS = re.compile(
+    r"\b(once|twice|times|every|other|\w+)-(?=(?:times?|daily|weekly|monthly|day|week|month|"
+    r"hours?|other|every|a-day)\b)"
+    r"|\b(once|twice|times|every|other)-(?=[a-z])"
+)
+
+
+def _decimal_text(value: Fraction) -> str | None:
+    """Exact decimal text of ``value``, or None when it does not terminate (1/3)."""
+    decimal = Decimal(value.numerator) / Decimal(value.denominator)
+    return format(decimal.normalize(), "f") if Fraction(decimal) == value else None
+
+
+def _mixed_number(match: re.Match[str]) -> str:
+    whole, numerator, denominator = (int(match.group(i)) for i in (1, 2, 3))
+    if not 0 < numerator < denominator:
+        return match.group(0)
+    text = _decimal_text(whole + Fraction(numerator, denominator))
+    return f" {text} " if text else match.group(0)
+
+
 def _prepare(text: str) -> str:
-    """Lowercase, expand vulgar fractions and join hyphenated combination names."""
-    for glyph, value in (("½", " 0.5 "), ("¼", " 0.25 "), ("¾", " 0.75 ")):
-        text = text.replace(glyph, value)
+    """Lowercase; read mixed numbers and fraction glyphs; join hyphenated combination names."""
+    text = re.sub(
+        r"(\d*)\s*([½¼¾])",
+        lambda m: f" {_decimal_text(int(m.group(1) or 0) + _GLYPHS[m.group(2)])} ",
+        text,
+    )
     text = text.lower().replace("\u2044", "/")
+    # "1 1/2 tablets" is one and a half tablets, not a separate 1 and 1/2.
+    text = re.sub(r"(?<![\d.,/])(\d+)\s+(\d+)/(\d+)(?![\d/])", _mixed_number, text)
+    # "twice-daily" is a frequency, not a combination of "twice" and "daily".
+    text = _FREQUENCY_HYPHENS.sub(lambda m: (m.group(1) or m.group(2)) + " ", text)
     # De-identification placeholders ("[REDACTED-PATIENT]") and possessives are not names.
     text = re.sub(r"['’]s\b", " ", re.sub(r"\[redacted-[a-z-]+\]", " ", text))
     text = re.sub(r"\bco-(?=[a-z])", "co", text)
@@ -307,19 +338,29 @@ def _unit_info(token: str) -> tuple[str, str, Decimal]:
     return "count", vocab.COUNT_UNITS[token], Decimal(1)
 
 
-def _to_amount(raw: _RawAmount, ingredient_count: int) -> tuple[Amount | None, str | None]:
-    """Convert a raw amount to canonical units, or explain why it cannot be read."""
+def _by_ingredient(ordered: tuple[str, ...], values: tuple[Decimal, ...]) -> tuple[Decimal, ...]:
+    """Re-order combination values (written order) to the sorted ingredient order."""
+    return tuple(value for _, value in sorted(zip(ordered, values, strict=True)))
+
+
+def _to_amount(raw: _RawAmount, ordered: tuple[str, ...]) -> tuple[Amount | None, str | None]:
+    """Convert a raw amount to canonical units, or explain why it cannot be read.
+
+    ``ordered`` lists the ingredients in the order they were written, so a
+    combination strength keeps each value with its ingredient (5/325 mg of
+    oxycodone/acetaminophen differs from 325/5 mg).
+    """
     dimension, unit, factor = _unit_info(raw.unit_token)
     values = raw.values
     is_range = False
+    combination = len(ordered) > 1 and len(set(ordered)) == len(ordered)
     if len(values) > 1:
         if dimension == "count" and raw.sep == "/" and len(values) == 2:
             if values[1] == 0:
                 return None, "a fraction with a zero denominator cannot be read"
             values = (values[0] / values[1],)
-        elif ingredient_count > 1 and len(values) == ingredient_count:
-            # Combination strength: compared as a set, so 5/325 equals 325/5.
-            values = tuple(sorted(values))
+        elif combination and len(values) == len(ordered):
+            values = _by_ingredient(ordered, values)
         elif raw.sep in ("-", "to") and len(values) == 2:
             is_range = True
         else:
@@ -428,10 +469,16 @@ def _merge_frequencies(
     if len(rates) > 1 or len(labels) > 1:
         issues.append("conflicting frequencies were given; the frequency was not used")
         return None
-    timings = {c.timing for c in candidates if c.timing} | set(meal_timings)
-    if len(timings) > 1:
-        issues.append("conflicting times of day were given; the time of day was not used")
-    timing = next(iter(timings)) if len(timings) == 1 else None
+    times_of_day = {c.timing for c in candidates if c.timing}
+    if len(times_of_day) > 1:
+        issues.append(
+            "several times of day were given; the frequency was not used (write it, e.g. BID)"
+        )
+        return None
+    meals = sorted(set(meal_timings))
+    if len(meals) > 1:
+        issues.append("conflicting meal timings were given; the meal timing was not used")
+    timing = next(iter(times_of_day), None) or (meals[0] if len(meals) == 1 else None)
     base = next((c for c in candidates if c.timing is None), candidates[0])
     return Frequency(base.label, base.per_day, timing)
 
@@ -457,6 +504,8 @@ class _Name:
     release: str | None
     form: str | None
     issues: tuple[str, ...]
+    ordered: tuple[str, ...] = ()
+    unitless: bool = False
 
 
 def _merge_multiword(words: list[str]) -> list[str]:
@@ -565,6 +614,8 @@ def parse_name(text: str) -> _Name:
         release_names[0] if len(release_names) == 1 else None,
         form_names[0] if len(form_names) == 1 else None,
         tuple(issues),
+        tuple(ingredients),
+        unitless,
     )
 
 
@@ -630,65 +681,94 @@ def normalise_entry(
     """
     fields: Mapping[str, Any] = {"name": item} if isinstance(item, str) else item
     issues: list[str] = [str(issue) for issue in fields.get("issues", [])]
+    # Attributes that were given but cannot be read (as opposed to not stated at all).
+    unreadable: set[str] = {str(attribute) for attribute in fields.get("unreadable", [])}
+    from_name: set[str] = set()
     text = _prepare(clean(str(fields.get("name") or "")))
     raw_amounts, text = _find_amounts(text)
     frequency, prn, found, text = parse_frequency(text)
     issues += found
+    if found:
+        from_name.add("frequency")
+        if any("'OD'" in issue for issue in found):
+            from_name.add("route")
     route, found, text = parse_route(text)
     issues += found
+    if found:
+        from_name.add("route")
     name = parse_name(text)
     issues += name.issues
     count = len(name.ingredients)
+    problems: list[str] = []
 
     def convert(raw: _RawAmount) -> Amount | None:
-        amount, problem = _to_amount(raw, count)
+        amount, problem = _to_amount(raw, name.ordered)
         if problem:
-            issues.append(problem)
+            problems.append(problem)
         return amount
 
     name_amounts = [amount for raw in raw_amounts if (amount := convert(raw)) is not None]
     strengths = [a for a in name_amounts if a.dimension not in ("count", "volume") or a.per_unit]
     doses = [a for a in name_amounts if a not in strengths]
-    if count > 1 and len(strengths) == count and _same_units(strengths):
-        # One strength per ingredient ("325 mg / 5 mg"): one combination strength.
-        values = tuple(sorted(value for amount in strengths for value in amount.values))
+    ordered = name.ordered
+    if count > 1 and len(strengths) == len(ordered) == count and _same_units(strengths):
+        # One strength after each ingredient ("A 325 mg / B 5 mg"): one combination strength.
+        values = _by_ingredient(ordered, tuple(amount.values[0] for amount in strengths))
         strengths = [Amount(values, strengths[0].unit, strengths[0].dimension)]
     strength = _single("strength", strengths, issues)
     dose = _single("dose", doses, issues)
+    if problems or len(strengths) > 1 or len(doses) > 1:
+        from_name.add("dose")
+    if name.unitless and not name_amounts:
+        from_name.add("dose")
+    issues += problems
 
+    dose_given = False
     for key in ("strength", "dose"):
         value = fields.get(key)
         if not isinstance(value, str) or not value.strip():
             continue
+        dose_given = True
+        problems.clear()
         found_amounts = [
             amount for raw in _amounts(value, clean) if (amount := convert(raw)) is not None
         ]
+        issues += problems
         if len(found_amounts) != 1:
             issues.append(f"the {key} field could not be read as one amount with a unit")
-            if key == "dose":
-                dose = None
+            unreadable.add("dose")
             continue
         if key == "strength":
             strength = found_amounts[0]
         else:
             dose = found_amounts[0]
+    if not dose_given and "dose" in from_name:
+        unreadable.add("dose")
     route_text = fields.get("route")
     if isinstance(route_text, str) and route_text.strip():
         parsed, found, _ = parse_route(_prepare(clean(route_text)))
         issues += found
-        if parsed is None and not found:
-            issues.append("the route field was not recognised")
-        if route is not None and parsed is not None and parsed != route:
+        if parsed is None:
+            unreadable.add("route")
+            if not found:
+                issues.append("the route field was not recognised")
+        elif route is not None and parsed != route:
             issues.append("the route field differs from the route in the name; the field was used")
         route = parsed
+    elif "route" in from_name:
+        unreadable.add("route")
     frequency_text = fields.get("frequency")
     if isinstance(frequency_text, str) and frequency_text.strip():
         parsed_frequency, field_prn, found, _ = parse_frequency(_prepare(clean(frequency_text)))
         issues += found
-        if parsed_frequency is None and not found and not field_prn:
-            issues.append("the frequency field was not recognised")
-        frequency = parsed_frequency or (frequency if field_prn else None)
+        if found or (parsed_frequency is None and not field_prn):
+            unreadable.add("frequency")
+            if not found:
+                issues.append("the frequency field was not recognised")
+        frequency = parsed_frequency or (frequency if field_prn and not found else None)
         prn = prn or field_prn
+    elif "frequency" in from_name:
+        unreadable.add("frequency")
     form = name.form
     form_text = fields.get("form")
     if isinstance(form_text, str) and form_text.strip():
@@ -715,13 +795,14 @@ def normalise_entry(
         release=name.release,
         form=form,
         strength=strength,
-        dose=None if fields.get("split_regimen") else _resolve_dose(dose, strength),
-        route=route,
-        frequency=None if fields.get("split_regimen") else frequency,
+        dose=None if "dose" in unreadable else _resolve_dose(dose, strength),
+        route=None if "route" in unreadable else route,
+        frequency=None if "frequency" in unreadable else frequency,
         prn=prn,
         status=status if status in _STATUSES else "active",
         issues=tuple(dict.fromkeys(issues)),
         named=bool(fields.get("named", True)) and bool(name.ingredients),
+        unreadable=tuple(sorted(unreadable)),
     )
 
 
