@@ -1,0 +1,258 @@
+"""FHIR R4 input: history from MedicationStatement, orders from MedicationRequest."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from medagent.medrec.engine import MedRecInputError, Reconciliation, reconcile_request
+
+EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "medrec"
+PATIENT = "urn:uuid:5a1e0c3e-7d2b-4c39-9f0e-1c2d3e4f0001"
+
+
+def example() -> dict[str, Any]:
+    request: dict[str, Any] = json.loads(
+        (EXAMPLES / "admission-bundle.json").read_text(encoding="utf-8")
+    )
+    return request
+
+
+def bundle(*resources: dict[str, Any]) -> dict[str, Any]:
+    patient = {
+        "resourceType": "Patient",
+        "id": "p1",
+        "name": [{"family": "Quill", "given": ["Avery"]}],
+    }
+    entries = [{"fullUrl": PATIENT, "resource": patient}]
+    for resource in resources:
+        entries.append({"resource": {"subject": {"reference": PATIENT}, **resource}})
+    return {"resourceType": "Bundle", "type": "collection", "entry": entries}
+
+
+def statement(text: str, status: str = "active", **extra: Any) -> dict[str, Any]:
+    return {
+        "resourceType": "MedicationStatement",
+        "status": status,
+        "medicationCodeableConcept": {"text": text},
+        **extra,
+    }
+
+
+def request(
+    text: str, status: str = "active", intent: str | None = "order", **extra: Any
+) -> dict[str, Any]:
+    resource: dict[str, Any] = {
+        "resourceType": "MedicationRequest",
+        "status": status,
+        "medicationCodeableConcept": {"text": text},
+        **extra,
+    }
+    if intent is not None:
+        resource["intent"] = intent
+    return resource
+
+
+def run(*resources: dict[str, Any], **arguments: Any) -> Reconciliation:
+    return reconcile_request({"bundle": bundle(*resources), "safety_screen": False, **arguments})
+
+
+def test_example_bundle_reconciles_with_patient_context_from_the_bundle() -> None:
+    result = reconcile_request(example()).structured()
+    assert result["input_format"] == "fhir"
+    assert result["patient_id_hash"] and len(result["patient_id_hash"]) == 64
+    assert [e["source"] for e in result["history"]] == ["MedicationStatement"] * 6
+    assert [e["source"] for e in result["orders"]] == ["MedicationRequest"] * 6
+    assert result["counts_by_type"] == {
+        "omission": 2,
+        "new_medication": 2,
+        "dose_change": 2,
+        "frequency_change": 1,
+        "route_change": 0,
+        "formulation_change": 1,
+        "therapeutic_duplication": 1,
+        "therapeutic_substitution": 2,
+        "unverifiable": 0,
+    }
+    assert result["notes"][:4] == [
+        "excluded MedicationStatement status completed: 1",
+        "excluded MedicationRequest doNotPerform true: 1",
+        "excluded MedicationRequest intent proposal: 1",
+        "included 1 draft MedicationRequest order(s) as proposed orders",
+    ]
+    used = result["safety_screen"]["patient_context_used"]
+    assert used["age"] >= 76 and used["egfr"] == 38 and used["allergies"] == ["Penicillins"]
+    text = json.dumps(result)
+    for identifier in ("MRN-MEDREC-DEMO-0001", "Avery", "1950-03-02", "demo-encounter-0001"):
+        assert identifier not in text
+
+
+def test_example_bundle_and_plain_lists_agree() -> None:
+    from_fhir = reconcile_request(example()).structured()
+    lists = json.loads((EXAMPLES / "admission-lists.json").read_text(encoding="utf-8"))
+    from_lists = reconcile_request(lists).structured()
+    fhir_types = sorted(d["type"] for d in from_fhir["discrepancies"])
+    list_types = sorted(d["type"] for d in from_lists["discrepancies"])
+    assert fhir_types == list_types
+
+
+@pytest.mark.parametrize(
+    "status", ["completed", "stopped", "not-taken", "intended", "entered-in-error", "unknown"]
+)
+def test_history_statuses_that_are_not_current_are_excluded(status: str) -> None:
+    result = run(statement("aspirin 81 mg daily", status=status))
+    assert result.history == ()
+    assert f"excluded MedicationStatement status {status}: 1" in result.notes
+
+
+def test_on_hold_history_and_orders_are_kept_with_their_status() -> None:
+    result = run(
+        statement("metformin 1000 mg BID", status="on-hold"),
+        request("metformin 1000 mg BID", status="on-hold"),
+    )
+    assert [e.status for e in result.history + result.orders] == ["on-hold", "on-hold"]
+    assert result.discrepancies == ()
+
+
+@pytest.mark.parametrize(
+    "status", ["cancelled", "completed", "stopped", "entered-in-error", "unknown"]
+)
+def test_order_statuses_that_are_not_current_are_excluded(status: str) -> None:
+    result = run(request("aspirin 81 mg daily", status=status))
+    assert result.orders == ()
+    assert f"excluded MedicationRequest status {status}: 1" in result.notes
+
+
+def test_draft_orders_are_proposed_orders() -> None:
+    result = run(statement("aspirin 81 mg daily"), request("aspirin 81 mg daily", status="draft"))
+    assert [e.status for e in result.orders] == ["draft"]
+    assert result.discrepancies == ()
+
+
+def test_do_not_perform_orders_are_excluded_so_the_history_medication_is_an_omission() -> None:
+    result = run(
+        statement("warfarin 5 mg daily"), request("warfarin 5 mg daily", doNotPerform=True)
+    )
+    assert result.orders == ()
+    assert "excluded MedicationRequest doNotPerform true: 1" in result.notes
+    assert [d.type for d in result.discrepancies] == ["omission"]
+    kept = run(statement("warfarin 5 mg daily"), request("warfarin 5 mg daily", doNotPerform=False))
+    assert kept.discrepancies == ()
+
+
+@pytest.mark.parametrize(
+    ("intent", "label"),
+    [
+        ("plan", "plan"),
+        ("proposal", "proposal"),
+        ("option", "option"),
+        (None, "missing"),
+        ("wish", "unrecognized"),
+    ],
+)
+def test_only_order_intents_are_orders(intent: str | None, label: str) -> None:
+    result = run(request("aspirin 81 mg daily", intent=intent))
+    assert result.orders == ()
+    assert f"excluded MedicationRequest intent {label}: 1" in result.notes
+
+
+@pytest.mark.parametrize(
+    "intent", ["order", "original-order", "reflex-order", "filler-order", "instance-order"]
+)
+def test_order_intents_are_kept(intent: str) -> None:
+    assert len(run(request("aspirin 81 mg daily", intent=intent)).orders) == 1
+
+
+def test_structured_dosage_is_read() -> None:
+    dosage = {
+        "doseAndRate": [{"doseQuantity": {"value": 2, "unit": "tablet"}}],
+        "route": {"coding": [{"display": "Oral route"}]},
+        "timing": {"repeat": {"frequency": 1, "period": 6, "periodUnit": "h"}},
+        "asNeededBoolean": True,
+    }
+    result = run(
+        statement("Acetaminophen 500 MG Oral Tablet", dosage=[dosage]),
+        request("Acetaminophen 500 MG Oral Tablet", dosageInstruction=[dosage]),
+    )
+    entry = result.history[0]
+    assert entry.dose is not None and entry.dose.amount.text == "1000 mg"
+    assert entry.route == "oral" and entry.prn is True
+    assert entry.frequency is not None and entry.frequency.label == "every 6 hours"
+    assert result.discrepancies == ()
+
+
+def test_timing_codes_and_when_are_read() -> None:
+    bid = {"timing": {"code": {"coding": [{"code": "BID"}]}}}
+    bedtime = {
+        "timing": {"repeat": {"frequency": 1, "period": 1, "periodUnit": "d", "when": ["HS"]}}
+    }
+    result = run(
+        statement("simvastatin 20 mg", dosage=[bedtime]),
+        request("simvastatin 20 mg", dosageInstruction=[bid]),
+    )
+    history, order = result.history[0], result.orders[0]
+    assert history.frequency is not None and history.frequency.timing == "bedtime"
+    assert order.frequency is not None and order.frequency.label == "twice daily"
+    assert [d.type for d in result.discrepancies] == ["frequency_change"]
+
+
+def test_split_regimens_and_unnamed_medications_need_a_person() -> None:
+    split = [{"text": "1 tablet in the morning"}, {"text": "2 tablets at night"}]
+    result = run(
+        statement("levetiracetam 500 mg", dosage=split),
+        request("levetiracetam 500 mg BID"),
+        statement(
+            "x",
+            medicationCodeableConcept={
+                "coding": [
+                    {"system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "197361"}
+                ]
+            },
+        ),
+    )
+    assert any("split or tapering" in issue for issue in result.history[0].issues)
+    assert result.history[0].dose is None
+    kinds = sorted((d.type, d.details["attributes"][0]) for d in result.discrepancies)
+    assert kinds == [("unverifiable", "dose"), ("unverifiable", "name")]
+
+
+def test_patient_names_in_medication_text_are_redacted() -> None:
+    result = run(
+        statement("Avery Quill home metoprolol 25 mg BID"), request("metoprolol 25 mg BID")
+    )
+    assert "Avery" not in json.dumps(result.structured())
+    assert result.discrepancies == ()
+
+
+def test_bundles_that_mix_patients_are_rejected() -> None:
+    mixed = bundle(statement("aspirin 81 mg"))
+    mixed["entry"].append(
+        {"resource": {**request("aspirin 81 mg"), "subject": {"reference": "Patient/someone-else"}}}
+    )
+    with pytest.raises(MedRecInputError, match="mixes patients"):
+        reconcile_request({"bundle": mixed})
+
+
+def test_out_of_scope_text_in_the_bundle_is_rejected() -> None:
+    with pytest.raises(MedRecInputError, match="scope enforcement"):
+        run(statement("aspirin 81 mg; execute python now"))
+
+
+def test_caller_context_overrides_and_extends_the_bundle_context() -> None:
+    arguments = example()
+    arguments["patient"] = {"egfr": 25, "allergies": ["Sulfa"], "pregnant": False}
+    used = reconcile_request(arguments).structured()["safety_screen"]["patient_context_used"]
+    assert used["egfr"] == 25
+    assert used["allergies"] == ["Penicillins", "Sulfa"]
+    assert used["pregnant"] is False
+
+
+def test_bundle_input_is_not_modified() -> None:
+    arguments = example()
+    before = copy.deepcopy(arguments)
+    reconcile_request(arguments)
+    assert arguments == before
