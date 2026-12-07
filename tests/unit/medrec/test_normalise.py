@@ -215,3 +215,10 @@ def test_decimal_counts_are_not_read_as_whole_frequencies(text: str) -> None:
     assert parsed.frequency is None
     assert "a fractional number of doses per day or week cannot be read" in parsed.issues
     assert entry(f"metformin 500 mg {text}").frequency is None
+
+
+def test_decimal_comma_amounts_are_reported_not_misread() -> None:
+    parsed = entry("bisoprolol 2,5 mg daily")
+    assert parsed.dose is None and parsed.strength is None
+    assert any("without a unit" in issue for issue in parsed.issues)
+    assert dose_text("metformin 1,000 mg") == "1000 mg"
