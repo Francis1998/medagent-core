@@ -112,6 +112,24 @@ def test_news2_parameter_bands(changes: dict[str, Any], criterion: str, expected
 
 
 @pytest.mark.parametrize(
+    ("fahrenheit", "expected"),
+    [
+        # One-decimal °F readings convert between the chart's one-decimal °C bands: 96.9 °F is
+        # 36.055556 °C, scored 0 as > 36.0, but the rule read "36.06 °C in 36.1-38.0".
+        (95.1, "temperature 35.055556 °C in > 35.0 and <= 36.0: +1"),
+        (96.9, "temperature 36.055556 °C in > 36.0 and <= 38.0: 0"),
+        (100.5, "temperature 38.055556 °C in > 38.0 and <= 39.0: +1"),
+        (102.3, "temperature 39.055556 °C in > 39.0: +2"),
+    ],
+)
+def test_news2_temperature_rule_states_the_interval_it_scored(
+    fahrenheit: float, expected: str
+) -> None:
+    result = news2(temperature={"value": fahrenheit, "unit": "°F"})
+    assert rule(result, "temperature") == expected
+
+
+@pytest.mark.parametrize(
     ("eye", "verbal", "motor", "score", "band"),
     [
         (4, 5, 6, 15, "mild"),
@@ -297,6 +315,29 @@ def test_meld_na_sodium_rule_shows_the_sodium_it_used() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("inputs", "criterion", "expected"),
+    [
+        # 0.957 x ln(3.996) = 1.326; shown as "4 -> 4", the step read 0.957 x ln(4), which is 1.327.
+        (
+            {"creatinine": {"value": 3.996, "unit": "mg/dL"}},
+            "creatinine",
+            "creatinine 3.996 -> 3.996 (bounded 1.0-4.0): 0.957 x ln(creatinine) = 1.326",
+        ),
+        # Raised to the floor: the rule read "bilirubin 1 -> 1", as if nothing had been floored.
+        (
+            {"bilirubin": {"value": 0.996, "unit": "mg/dL"}},
+            "bilirubin",
+            "bilirubin 0.996 -> 1 (floor 1.0): 0.378 x ln(bilirubin) = 0.000",
+        ),
+    ],
+)
+def test_meld_na_term_rules_show_the_values_they_used(
+    inputs: dict[str, Any], criterion: str, expected: str
+) -> None:
+    assert rule(meld(**inputs), criterion) == expected
+
+
 CHILD_BASE: dict[str, Any] = {
     "bilirubin": {"value": 1.0, "unit": "mg/dL"},
     "albumin": {"value": 4.0, "unit": "g/dL"},
@@ -412,3 +453,17 @@ def test_ckd_epi_2021_rule_shows_the_values_it_computed_with(
 ) -> None:
     result = run_calculator("ckd_epi_2021", {"creatinine": creatinine, "age": age, "sex": "female"})
     assert rule(result, criterion) == expected
+
+
+def test_ckd_epi_2021_ratio_is_never_shown_on_the_min_max_cut_off() -> None:
+    # 0.90004 / 0.9 = 1.0000444 takes the max branch, but the rules read "= 1.0000" and
+    # "max(1.0000, 1) ^ -1.200 = 0.9999", although max(1.0000, 1) ^ -1.2 is 1.0000.
+    result = run_calculator(
+        "ckd_epi_2021",
+        {"creatinine": {"value": 0.90004, "unit": "mg/dL"}, "age": 50, "sex": "male"},
+    )
+    assert [rule(result, c) for c in ("creatinine_ratio", "min_term", "max_term")] == [
+        "creatinine 0.90004 mg/dL / 0.9 = 1.00004",
+        "min(1.0000444444444443, 1) ^ -0.302 = 1.0000",
+        "max(1.0000444444444443, 1) ^ -1.200 = 0.9999",
+    ]

@@ -85,10 +85,23 @@ def test_run_calculator_returns_structured_derivations(modern: bool) -> None:
     assert validate(structured, TOOLS_BY_NAME["run_calculator"].output_schema, "result") == []
     assert structured["score"] == 5
     assert structured["interpretation"]["band"] == "severe"
-    assert structured["components"][1]["rule"] == "urea 9.28 mmol/L > 7: +1"
+    assert structured["components"][1]["rule"] == "urea 9.282 mmol/L > 7: +1"
     assert result["content"][0]["text"].startswith("CURB-65")
     assert "RESEARCH USE ONLY" in result["content"][0]["text"]
     assert json.loads(result["content"][1]["text"]) == structured
+
+
+def test_run_calculator_summary_never_rounds_the_egfr_onto_a_band_edge() -> None:
+    # 142 µmol/L at 73 (male): eGFR 44.999 is G3b (30-44); the summary said "45 ... -> G3b".
+    inputs = {"creatinine": {"value": 142, "unit": "µmol/L"}, "age": 73, "sex": "male"}
+    result = _call(
+        MedagentMcpServer(), "run_calculator", {"calculator_id": "ckd_epi_2021", "inputs": inputs}
+    )
+    assert result["structuredContent"]["interpretation"]["band"] == "g3b"
+    assert result["content"][0]["text"].startswith(
+        "CKD-EPI 2021 creatinine eGFR (race-free): 44.999 mL/min/1.73 m2 -> "
+        "G3b moderately to severely decreased (30-44)."
+    )
 
 
 def test_list_calculators_filters_and_matches_its_schema() -> None:

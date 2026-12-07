@@ -140,7 +140,7 @@ $ curl -s -X POST localhost:8000/calculators/curb_65 -H 'Content-Type: applicati
     | jq -r '"score \(.score) -> \(.interpretation.label) (\(.interpretation.range))", (.components[] | "  \(.points)  \(.rule)")'
 score 3 -> High risk (3-5)
   0  confusion false: 0
-  1  urea 9.28 mmol/L > 7: +1
+  1  urea 9.282 mmol/L > 7: +1
   1  respiratory_rate 31 /min >= 30: +1
   0  systolic_bp 118 mmHg >= 90; diastolic_bp 72 mmHg > 60: 0
   1  age 72 years >= 65: +1

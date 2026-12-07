@@ -17,7 +17,8 @@ from medagent.calculators.base import (
     Evaluation,
     InputSpec,
     checked_total,
-    fmt_number,
+    fmt_beside,
+    fmt_exact,
 )
 from medagent.models import Severity
 from medagent.safety.child_pugh_liver_severity_scorer import (
@@ -32,12 +33,6 @@ from medagent.safety.meld_na_scorer import (
 )
 
 INF = math.inf
-
-
-def _exact(value: float | Decimal) -> str:
-    """``value`` exactly as used in the arithmetic (``fmt_number`` rounds to two decimals)."""
-    number = value if isinstance(value, Decimal) else Decimal(repr(value))
-    return format(number.normalize(), "f")
 
 
 def _rounding_to(value: float, target: Decimal, places: int) -> str:
@@ -85,7 +80,7 @@ def _evaluate_meld_na(values: Mapping[str, Any]) -> Evaluation:
             name,
             label,
             None,
-            f"{name} {fmt_number(values[name])} -> {fmt_number(used)} ({note}): {label} = "
+            f"{name} {fmt_exact(values[name])} -> {fmt_exact(used)} ({note}): {label} = "
             f"{coefficient * math.log(used):.3f}",
             ("creatinine", "dialysis") if name == "creatinine" else (name,),
             value=round(coefficient * math.log(used), 3),
@@ -129,9 +124,9 @@ def _evaluate_meld_na(values: Mapping[str, Any]) -> Evaluation:
     if result.meld > 11:
         gap = 137 - result.sodium_mmol_l
         sodium_term = 1.32 * gap - 0.033 * result.meld * gap
-        gap_text = _exact(Decimal(137) - Decimal(repr(result.sodium_mmol_l)))
+        gap_text = fmt_exact(Decimal(137) - Decimal(repr(result.sodium_mmol_l)))
         sodium_rule = (
-            f"sodium {_exact(values['sodium'])} -> {_exact(result.sodium_mmol_l)} "
+            f"sodium {fmt_exact(values['sodium'])} -> {fmt_exact(result.sodium_mmol_l)} "
             f"(bounded 125-137): "
             f"1.32 x {gap_text} - 0.033 x {result.meld} x {gap_text} = {sodium_term:.3f}"
         )
@@ -274,7 +269,7 @@ def _evaluate_child_pugh(values: Mapping[str, Any]) -> Evaluation:
             "bilirubin",
             "Total bilirubin < 2 (+1), 2-3 (+2), > 3 mg/dL (+3)",
             bilirubin_points,
-            f"bilirubin {fmt_number(bilirubin)} mg/dL in "
+            f"bilirubin {fmt_exact(bilirubin)} mg/dL in "
             f"{('< 2', '2-3', '> 3')[bilirubin_points - 1]}: +{bilirubin_points}",
             ("bilirubin",),
         ),
@@ -282,7 +277,7 @@ def _evaluate_child_pugh(values: Mapping[str, Any]) -> Evaluation:
             "albumin",
             "Albumin > 3.5 (+1), 2.8-3.5 (+2), < 2.8 g/dL (+3)",
             albumin_points,
-            f"albumin {fmt_number(albumin)} g/dL in "
+            f"albumin {fmt_exact(albumin)} g/dL in "
             f"{('> 3.5', '2.8-3.5', '< 2.8')[albumin_points - 1]}: +{albumin_points}",
             ("albumin",),
         ),
@@ -290,7 +285,7 @@ def _evaluate_child_pugh(values: Mapping[str, Any]) -> Evaluation:
             "inr",
             "INR < 1.7 (+1), 1.7-2.3 (+2), > 2.3 (+3)",
             inr_points,
-            f"inr {fmt_number(inr)} in {('< 1.7', '1.7-2.3', '> 2.3')[inr_points - 1]}: "
+            f"inr {fmt_exact(inr)} in {('< 1.7', '1.7-2.3', '> 2.3')[inr_points - 1]}: "
             f"+{inr_points}",
             ("inr",),
         ),
@@ -420,12 +415,15 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
     age_factor, sex_factor = 0.9938**age, 1.012 if female else 1.0
     egfr = ckd_epi_2021_egfr(creatinine, age, female)
     rounded = _round_half_up(egfr)
+    # The min/max steps compare the ratio with 1: they show it exactly, and its four-decimal
+    # value is never rounded onto 1 (0.90004 / 0.9 is 1.00004, not 1.0000).
+    ratio_text, ratio_exact = fmt_beside(ratio, (1,), places=4), fmt_exact(ratio)
     components = (
         Criterion(
             "creatinine_ratio",
             "Scr / kappa (kappa 0.7 female, 0.9 male)",
             None,
-            f"creatinine {_exact(creatinine)} mg/dL / {kappa} = {ratio:.4f}",
+            f"creatinine {fmt_exact(creatinine)} mg/dL / {kappa} = {ratio_text}",
             ("creatinine", "sex"),
             value=round(ratio, 4),
         ),
@@ -433,7 +431,7 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
             "min_term",
             "min(Scr/kappa, 1) ^ alpha (alpha -0.241 female, -0.302 male)",
             None,
-            f"min({ratio:.4f}, 1) ^ {alpha} = {min_term:.4f}",
+            f"min({ratio_exact}, 1) ^ {alpha} = {min_term:.4f}",
             ("creatinine", "sex"),
             value=round(min_term, 4),
         ),
@@ -441,7 +439,7 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
             "max_term",
             "max(Scr/kappa, 1) ^ -1.200",
             None,
-            f"max({ratio:.4f}, 1) ^ -1.200 = {max_term:.4f}",
+            f"max({ratio_exact}, 1) ^ -1.200 = {max_term:.4f}",
             ("creatinine", "sex"),
             value=round(max_term, 4),
         ),

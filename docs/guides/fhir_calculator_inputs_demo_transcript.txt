@@ -22,7 +22,7 @@ $ curl -s -X POST $URL/curb_65/from-fhir -H "$H" -d "{\"bundle\": $B, $T}" | jq 
 $ curl -s -X POST $URL/curb_65/from-fhir -H "$H" -d "{\"bundle\": $B, $T, \"overrides\": {\"confusion\": false}}" | jq -r '"\(.status): CURB-65 \(.result.score) -> \(.result.interpretation.label); overrides: \(.overrides | join(", "))", (.result.components[] | "  \(.points)  \(.rule)")'
 complete: CURB-65 3 -> High risk; overrides: confusion
   0  confusion false: 0
-  1  urea 9.28 mmol/L > 7: +1
+  1  urea 9.282 mmol/L > 7: +1
   0  respiratory_rate 24 /min < 30: 0
   1  systolic_bp 98 mmHg >= 90; diastolic_bp 58 mmHg <= 60: +1
   1  age 72 years >= 65: +1

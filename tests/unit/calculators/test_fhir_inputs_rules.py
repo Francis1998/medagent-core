@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Context, Inexact, Rounded, localcontext
 from typing import Any
 
 import pytest
@@ -66,6 +67,19 @@ def test_creatinine_is_converted_to_mg_per_dl(
     assert (evidence["code"], evidence["value"], evidence["unit"]) == (code, value, unit)
     assert evidence["converted_value"] == report["value"]
     assert evidence["converted_unit"] == "mg/dL"
+
+
+def test_the_summary_shows_the_values_used_and_never_rounds_the_score_onto_a_band_edge() -> None:
+    # 142 µmol/L is 1.606335 mg/dL (summarised as 1.61), and the eGFR 44.999 of a 73-year-old
+    # man is G3b (30-44), summarised as "Result: 45".
+    man = {**PATIENT, "gender": "male", "birthDate": "1953-03-14"}
+    creatinine = obs("14682-9", 142, "umol/L", "2026-12-05T08:00:00Z")
+    calculation = calculate_from_fhir("ckd_epi_2021", bundle(creatinine, patient=man), as_of=AS_OF)
+    summary = calculation.summary()
+    assert "  creatinine = 1.606335 mg/dL (Observation " in summary
+    assert "Result: 44.999 mL/min/1.73 m2 -> G3b moderately to severely decreased (30-44)." in (
+        summary
+    )
 
 
 @pytest.mark.parametrize(
@@ -163,6 +177,32 @@ def test_the_window_boundary_is_exact_to_the_second() -> None:
     beyond = only(run("perc", obs("8867-4", 88, "/min", "2026-12-05T08:59:50Z")), "heart_rate")
     assert beyond["status"] == "missing"
     assert beyond["excluded"][0]["reason"] == "outside_window"
+    # 24 h 10 s: rounded to two decimals, the detail read "recorded 24 h before as_of".
+    assert beyond["excluded"][0]["detail"] == (
+        "recorded 24.003 h before as_of; the vital_signs window is 24 h"
+    )
+
+
+@pytest.mark.parametrize(
+    "context",
+    [Context(prec=3), Context(traps=[Inexact, Rounded])],
+    ids=["three_digits", "inexact_trapped"],
+)
+def test_the_text_does_not_depend_on_the_callers_decimal_context(context: Context) -> None:
+    # Under a caller's three-digit context the detail read "24 h" again; with Inexact trapped
+    # the call raised.
+    stale = bundle(obs("8867-4", 88, "/min", "2026-12-05T08:59:50Z"))
+    man = {**PATIENT, "gender": "male", "birthDate": "1953-03-14"}
+    labs_only = bundle(obs("14682-9", 142, "umol/L", "2026-12-05T08:00:00Z"), patient=man)
+
+    def texts() -> tuple[str | None, str]:
+        perc = calculate_from_fhir("perc", stale, as_of=AS_OF).structured()
+        ckd = calculate_from_fhir("ckd_epi_2021", labs_only, as_of=AS_OF).summary()
+        return perc["inputs"]["heart_rate"]["excluded"][0]["detail"], ckd
+
+    expected = texts()
+    with localcontext(context):
+        assert texts() == expected
 
 
 def test_labs_use_a_seven_day_window_by_default() -> None:
@@ -503,7 +543,7 @@ def test_overrides_win_over_fhir_values_and_are_labelled() -> None:
     result = run("ckd_epi_2021", *labs(), overrides={"creatinine": {"value": 1.2, "unit": "mg/dL"}})
     report = only(result, "creatinine")
     assert (report["status"], report["value"], report["source"]) == ("override", 1.2, "override")
-    assert report["note"] == "the override replaces the value mapped from FHIR (1.9 mg/dL)"
+    assert report["note"] == ("the override replaces the value mapped from FHIR (1.900452 mg/dL)")
     assert report["evidence"][0]["value"] == 168
     assert result["overrides"] == ["creatinine"]
     assert result["result"]["inputs"]["creatinine"]["value"] == 1.2

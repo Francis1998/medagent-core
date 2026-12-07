@@ -12,8 +12,18 @@ input but never echo the value.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from decimal import (
+    ROUND_HALF_EVEN,
+    ROUND_HALF_UP,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from typing import Any
 
 from medagent.models import Severity
@@ -182,12 +192,83 @@ class InputSpec:
 
 
 def fmt_number(value: float | None) -> str:
-    """Format a number without float noise: 7 -> '7', 9.2820 -> '9.28'."""
+    """Format a number without float noise: 7 -> '7', 9.2820 -> '9.28'.
+
+    A value that is not whole keeps the decimals it needs not to look whole (59.996 ->
+    '59.996', never '60'), so a score is never shown on or across a whole-number band edge.
+    """
     if value is None:
         return ""
     if float(value).is_integer():
         return str(int(value))
-    return f"{value:.2f}".rstrip("0").rstrip(".")
+    whole = math.floor(value)
+    return fmt_beside(value, (whole, whole + 1), trim=True)
+
+
+def decimal_context(prec: int = 28) -> Context:
+    """A decimal context independent of the caller's: ``prec`` digits, half-even rounding, and
+    only invalid operations, division by zero and overflow trapped (Python's defaults).
+
+    Calculator arithmetic and rule texts use it, so a caller's own context (fewer digits, or
+    ``Inexact`` trapped) can neither change a score or a rule nor raise.
+    """
+    return Context(
+        prec=prec,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999_999,
+        Emax=999_999,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
+
+
+def fmt_exact(value: float | Decimal) -> str:
+    """``value`` exactly as it was compared or computed with: 1.695 -> '1.695', 4.0 -> '4'.
+
+    Rule texts show inputs this way: rounded to two decimals, INR 1.695 read
+    'inr 1.7 in < 1.7', next to the cut-off it is below. Formatting a Decimal is exact
+    whatever the decimal context (``normalize()`` would round to its precision).
+    """
+    number = value if isinstance(value, Decimal) else Decimal(repr(value))
+    text = format(number, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def fmt_beside(
+    value: float | Decimal,
+    cutoffs: Iterable[float | Decimal],
+    *,
+    places: int = 2,
+    trim: bool = False,
+) -> str:
+    """``value`` to the fewest decimals, at least ``places``, that compare with every cut-off
+    as ``value`` does, so a shortened value is never shown on or across a cut-off printed
+    next to it (a troponin ratio of 3.0038 is '3.004' beside '> 3', not '3.00').
+
+    ``trim`` drops trailing zeros: '25.00' -> '25'.
+    """
+    exact = value if isinstance(value, Decimal) else Decimal(repr(value))
+    limits = [c if isinstance(c, Decimal) else Decimal(repr(c)) for c in cutoffs]
+
+    def sides(number: Decimal) -> list[int]:
+        return [(number > limit) - (number < limit) for limit in limits]
+
+    wanted = sides(exact)
+    exponent = exact.as_tuple().exponent
+    decimals = max(places, -exponent if isinstance(exponent, int) else 0)
+    # Enough digits to quantize to every decimal place up to the exact value itself, where
+    # the loop ends at the latest.
+    precision = max(28, max(exact.adjusted() + 1, 1) + decimals + 1)
+    with localcontext(decimal_context(precision)):
+        digits = places
+        while True:
+            shown = exact.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+            if sides(shown) == wanted:
+                text = format(shown, "f")
+                return text.rstrip("0").rstrip(".") if trim and "." in text else text
+            digits += 1
 
 
 def _conversion_text(unit: Unit, canonical: str) -> str:
@@ -449,7 +530,7 @@ def threshold(
     points: float,
 ) -> Criterion:
     """A criterion that fires when ``value`` crosses one published cut-off."""
-    shown = f"{input_name} {fmt_number(value)} {unit}".rstrip()
+    shown = f"{input_name} {fmt_exact(value)} {unit}".rstrip()
     rule = f"{shown} {met_text if met else unmet_text}: {_signed(points if met else 0)}"
     return Criterion(criterion, label, points if met else 0, rule, (input_name,))
 
@@ -485,7 +566,7 @@ def banded(
     """A multi-level criterion: the first ``(upper_inclusive, points, text)`` row that fits."""
     for upper, points, text in table:
         if value <= upper:
-            shown = f"{input_name} {fmt_number(value)} {unit}".rstrip()
+            shown = f"{input_name} {fmt_exact(value)} {unit}".rstrip()
             return Criterion(
                 criterion, label, points, f"{shown} in {text}: {_signed(points)}", (input_name,)
             )
