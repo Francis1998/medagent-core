@@ -269,6 +269,21 @@ def test_meld_na_meld_i_rule_arithmetic_is_true(inputs: dict[str, Any], expected
     assert rule(meld(**inputs), "meld_i") == expected
 
 
+def test_meld_na_rule_adds_the_terms_in_the_scorers_order() -> None:
+    # The scorer adds the terms left to right: 1.45, so MELD(i) 15. Since Python 3.12, sum() of
+    # floats is compensated and gives 1.4499999999999997 (14), which failed the run (HTTP 500).
+    result = meld(
+        bilirubin={"value": 2.5, "unit": "mg/dL"},
+        inr=1.390757339837561,
+        creatinine={"value": 1.1, "unit": "mg/dL"},
+    )
+    assert (result["score"], result["details"]["meld_i"]) == (15, 15)
+    assert rule(result, "meld_i") == (
+        "0.091 + 0.346 + 0.369 + 0.643 = 1.449 (1.450 from the unrounded terms) "
+        "-> 1.5 x 10 = MELD(i) 15"
+    )
+
+
 def test_meld_na_sodium_rule_shows_the_sodium_it_used() -> None:
     # 137 - 130.456 = 6.544; shown as 6.54 the step read "= 3.671", but that product is 3.669.
     result = meld(
