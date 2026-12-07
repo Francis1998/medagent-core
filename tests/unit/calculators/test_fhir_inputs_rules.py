@@ -420,6 +420,24 @@ def test_absent_history_is_missing_unless_the_problem_list_is_asserted_complete(
     assert "asserted problem_list_complete" in complete["note"]
 
 
+def test_completeness_assertions_are_ignored_for_a_paginated_bundle() -> None:
+    paged = bundle(condition(ICD10CM, "I10"), medication("Metformin 500 mg"))
+    paged["link"] = [{"relation": "next", "url": "https://fhir.example/Condition?page=2"}]
+    result = calculate_from_fhir(
+        "cha2ds2_vasc",
+        paged,
+        as_of=AS_OF,
+        problem_list_complete=True,
+        medication_list_complete=True,
+    ).structured()
+    assert only(result, "hypertension")["value"] is True
+    assert only(result, "diabetes")["status"] == "missing"
+    assert result["status"] == "incomplete"
+    assert any("paginated" in note for note in result["data_notes"])
+    perc = calculate_from_fhir("perc", paged, as_of=AS_OF, medication_list_complete=True)
+    assert only(perc.structured(), "hormone_use")["status"] == "missing"
+
+
 def test_positive_only_conditions_are_never_assumed_absent() -> None:
     result = run("meld_na", *labs(), **HISTORY)
     assert only(result, "dialysis")["status"] == "needs_clinician_input"

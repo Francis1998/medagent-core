@@ -399,7 +399,10 @@ evidence of its absence**. By default a history or medication input without a ma
 carries the patient's complete problem list (and `medication_list_complete: true` for the
 complete current medication list): unmatched inputs then become `false`, with
 `"source": "problem_list"` (or `"medication_list"`) and a note that says the caller asserted
-completeness. Positive-only inputs (table above) are never made false this way.
+completeness. Positive-only inputs (table above) are never made false this way, and both
+assertions are ignored (with a `data_notes` entry) for a paginated bundle (`link` with relation
+`next` or `previous`), because resources on other pages are not seen - the same incomplete-export
+signal that `parse_fhir_bundle` reports before medication screening.
 
 ### Overrides
 
@@ -723,6 +726,7 @@ Deliberately left out of this release:
 | `comparator` | The value is a bound (`<0.01`). Decide the value clinically and send it as an override. |
 | `no_effective_time` | The effective time has no UTC offset or is not a date, or there is neither `effective[x]` nor `issued`. FHIR requires an offset whenever a time is given. |
 | History items `missing` although the patient has none | Set `problem_list_complete: true` if the bundle holds the complete problem list. |
+| `problem_list_complete` seems to have no effect | The bundle is paginated (`link` next/previous; see `data_notes`): fetch every page into one bundle first. |
 | `needs_clinician_input` on dialysis / HAS-BLED items | They are positive-only; answer them as overrides. |
 | `sex` `missing` | `Patient.gender` is `other`, `unknown` or absent; review and send `sex` as an override. |
 | 422 `FHIR data rejected: Bundle mixes patients ...` | Send one patient's resources per call; every `subject` must resolve to the bundle's Patient. |

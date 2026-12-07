@@ -312,6 +312,7 @@ class PatientRecord:
     conditions: list[ConditionRecord] = field(default_factory=list)
     medications: list[MedicationRecord] = field(default_factory=list)
     unnamed_medications: int = 0
+    paginated: bool = False
     notes: list[str] = field(default_factory=list)
 
 
@@ -519,6 +520,16 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
     record = PatientRecord(
         as_of=as_of, patient_id_hash=str(parsed["patient_id_hash"]), patient=patient
     )
+    links = bundle.get("link")
+    record.paginated = isinstance(links, list) and any(
+        isinstance(link, dict) and link.get("relation") in ("next", "previous", "prev")
+        for link in links
+    )
+    if record.paginated:
+        record.notes.append(
+            "the bundle is paginated (link next/previous): resources on other pages are not "
+            "seen, so problem_list_complete and medication_list_complete are ignored"
+        )
     for entry in entries:
         resource = entry.get("resource", {})
         resource_type = resource.get("resourceType")
@@ -1031,7 +1042,7 @@ def _resolve_condition(
             reason=f"no matching Condition ({label}), and the definition has criteria coded "
             f"diagnoses cannot show: {spec.description}",
         )
-    if options.problem_list_complete:
+    if options.problem_list_complete and not record.paginated:
         return replace(
             base,
             status="filled",
@@ -1078,7 +1089,7 @@ def _resolve_medication(
             evidence=tuple(matched),
             valid_candidates=len(matched),
         )
-    if options.medication_list_complete and not record.unnamed_medications:
+    if options.medication_list_complete and not record.unnamed_medications and not record.paginated:
         return replace(
             base,
             status="filled",

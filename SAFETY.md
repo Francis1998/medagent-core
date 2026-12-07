@@ -3537,7 +3537,8 @@ code:
   `missing` unless the caller asserts `problem_list_complete` / `medication_list_complete`, and
   items whose definitions include criteria that codes cannot show (dialysis in the past week,
   HAS-BLED renal, liver, bleeding and alcohol items) are never made false by absence. A
-  medication list with an unnamed (code-only) current medication cannot confirm an absence.
+  medication list with an unnamed (code-only) current medication cannot confirm an absence, and
+  completeness assertions are ignored for a paginated bundle (`link` next/previous).
 - **FHIR status semantics.** Only Observations with status `final`, `amended` or `corrected` are
   used; `entered-in-error`, `preliminary` and every other status, `dataAbsentReason`, and Quantity
   comparators (`<`, `<=`, `>=`, `>`: a bound is not a measurement) exclude a value. Conditions
