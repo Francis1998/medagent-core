@@ -28,10 +28,38 @@ def test_settings_default_models_use_current_stack() -> None:
 
     assert configured_settings.openai_model == "gpt-6.2-sol"
     assert configured_settings.anthropic_model == "claude-opus-5-5"
-    assert configured_settings.google_model == "gemini-4-argon"
+    assert configured_settings.google_model == "gemini-4-neon"
     assert configured_settings.kimi_model == "kimi-k3.1-pro"
     assert configured_settings.kimi_base_url == "https://api.moonshot.ai/v1"
     assert configured_settings.llm_max_output_tokens == 32_768
+
+
+@pytest.mark.asyncio()
+async def test_deprecated_gemini_4_argon_stays_configurable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``GOOGLE_MODEL=gemini-4-argon`` is still accepted and sent as configured.
+
+    Google deprecated Gemini 4 Argon on 2026-12-01 and from 2026-12-15 serves every request
+    to it with Gemini 4 Carbon, so the default moved to ``gemini-4-neon``; the old id is not
+    rewritten client-side, and the response names the model Google reports.
+    """
+    import google.genai as genai
+
+    monkeypatch.setenv("GOOGLE_MODEL", "gemini-4-argon")
+    assert Settings(_env_file=None).google_model == "gemini-4-argon"
+
+    reply = MagicMock(text="Differential: pneumonia.", model_version="gemini-4-carbon")
+    generate_content = AsyncMock(return_value=reply)
+    fake_client = MagicMock()
+    fake_client.aio.models.generate_content = generate_content
+    monkeypatch.setattr(genai, "Client", MagicMock(return_value=fake_client))
+
+    response = await GoogleAdapter(api_key="k", model="gemini-4-argon").complete("cough")
+
+    assert generate_content.await_args.kwargs["model"] == "gemini-4-argon"
+    assert generate_content.await_args.kwargs["config"].temperature is None
+    assert response.model == "gemini-4-carbon"
 
 
 class TestAdapterMetadata:

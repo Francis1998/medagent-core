@@ -27,7 +27,7 @@ _NO_SAMPLING_PROVIDERS = frozenset({"anthropic"})
 # GPT-5+/o-series reasoning models (the adapter never sends reasoning effort
 # "none", the only setting that allows sampling parameters; GPT-6.2 Astra and Sol
 # reject "none" outright, so they never accept them), Gemini 3+ including Gemini 4
-# Carbon, Argon, Neon and Hydrogen (sampling parameters ignored; Google says to
+# Neon, Carbon, Hydrogen and the deprecated Argon (sampling parameters ignored; Google says to
 # remove them), and Kimi K2.6/K2.7/K3 (fixed at 1.0, other values return an error).
 _FIXED_SAMPLING_MODELS: dict[str, re.Pattern[str]] = {
     "openai": re.compile(r"^(gpt-[5-9]|o\d)"),

@@ -25,7 +25,7 @@ scores, so LLM agents call tested code instead of doing clinical arithmetic.
   <a href="#quality-gates"><img alt="Ruff" src="https://img.shields.io/badge/lint-ruff-46a2f1.svg"></a>
   <a href="#quality-gates"><img alt="mypy" src="https://img.shields.io/badge/types-mypy-2a6db2.svg"></a>
   <a href="SAFETY.md"><img alt="Research Use Only" src="https://img.shields.io/badge/use-research%20only-red.svg"></a>
-  <a href="#current-model-stack"><img alt="LLM routing" src="https://img.shields.io/badge/LLM-GPT--6.1%20Sol%20%7C%20Claude%20Opus%205.5%20%7C%20Gemini%204%20Argon%20%7C%20Kimi%20K3.1%20Pro-purple.svg"></a>
+  <a href="#current-model-stack"><img alt="LLM routing" src="https://img.shields.io/badge/LLM-GPT--6.2%20Sol%20%7C%20Claude%20Opus%205.5%20%7C%20Gemini%204%20Neon%20%7C%20Kimi%20K3.1%20Pro-purple.svg"></a>
 </p>
 
 ![medagent MCP server: real stdio session in both protocol eras](assets/mcp_server_demo.gif)
@@ -199,7 +199,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 
 ## Current model stack
 
-Verified against the official provider pages on 2026-11-24. Every listed alternative gets the same
+Verified against the official provider pages on 2026-12-06. Every listed alternative gets the same
 request shaping as its provider's default.
 
 | Provider | Default | Alternatives | Request shaping |
@@ -207,12 +207,19 @@ request shaping as its provider's default.
 | OpenAI | `gpt-6.2-sol` | `gpt-6.2-astra` (frontier flagship), `gpt-6.1-terra`, `gpt-6-luna`; the superseded `gpt-6.1-sol` and `gpt-6-astra` remain available | No `temperature` for GPT-5+/o-series reasoning models, and no `reasoning_effort` or tools (GPT-6.2 rejects effort `none` and needs the Responses API for tools); budget sent as `max_completion_tokens` |
 | OpenAI healthcare (opt-in) | — | `gpt-6.2-sol-healthcare`, `gpt-6.2-astra-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6-astra-healthcare` (released 2026-11-24; Responses API only) | Sent to the Responses API: system prompt as the leading `developer` item, reasoning effort `medium`, `store: false`, budget as `max_output_tokens`; no tools (so no web search) and no sampling parameters |
 | Anthropic | `claude-opus-5-5` | `claude-fable-5-2` (demanding reasoning), `claude-sonnet-5-5`, `claude-haiku-5-5` | Never receives `temperature`, `top_p`, `top_k` or a `thinking` override; thinking blocks are never returned as the answer |
-| Google | `gemini-4-argon` | `gemini-4-carbon` (strongest reasoning), `gemini-4-neon` (near-Carbon quality at a lower cost per task; paid tier only), `gemini-4-hydrogen` (lower latency), `gemini-3.8-flash` | No sampling parameters or thinking config for Gemini 3+/4 |
+| Google | `gemini-4-neon` | `gemini-4-carbon` (strongest reasoning; serves the deprecated `gemini-4-argon` from 2026-12-15), `gemini-4-hydrogen` (lower latency), `gemini-3.8-flash` | No sampling parameters or thinking config for Gemini 3+/4; the model version Gemini reports is recorded as the model used |
 | Kimi | `kimi-k3.1-pro` | `kimi-k3.1-pro-highspeed`, `kimi-k3` | No `temperature` (fixed at 1.0 for K3); endpoint set by `KIMI_BASE_URL` |
 
 Override any default in `.env`. Defaults, prices and provider sources are in
-[CONFIGURATION.md](CONFIGURATION.md#why-these-defaults-verified-2026-11-24). Every request is sized
+[CONFIGURATION.md](CONFIGURATION.md#why-these-defaults-verified-2026-12-06). Every request is sized
 by `LLM_MAX_OUTPUT_TOKENS` (32,768 by default), which includes reasoning tokens.
+
+**Gemini 4 Argon is deprecated.** Google deprecated `gemini-4-argon` on 2026-12-01, and from
+2026-12-15 it serves every request to it with Gemini 4 Carbon at Carbon rates. The Google default
+is now `gemini-4-neon`, Google's pick for faster responses and lower per-turn token spend, the
+reason medagent used Argon. `GOOGLE_MODEL=gemini-4-argon` keeps working, and results and the audit
+log name the model Gemini reports as having answered
+([migration note](CONFIGURATION.md#gemini-4-argon-deprecation-2026-12-01)).
 
 **OpenAI healthcare model configurations (opt-in).** OpenAI pairs these models with a harness
 tailored to clinical questions, at the base model's per-token prices (promotional pricing at least
@@ -314,7 +321,7 @@ its evidence comes from its own auditable retrieval. See
 
 ![medagent escalation demo](assets/demo_escalation.svg)
 
-**Multi-LLM routing — provider failover across OpenAI, Anthropic, Google, and Kimi** (illustrative recording; current defaults are GPT-6.2 Sol, Claude Opus 5.5, Gemini 4 Argon, and Kimi K3.1 Pro — see [CONFIGURATION.md](CONFIGURATION.md)):
+**Multi-LLM routing — provider failover across OpenAI, Anthropic, Google, and Kimi** (illustrative recording; current defaults are GPT-6.2 Sol, Claude Opus 5.5, Gemini 4 Neon, and Kimi K3.1 Pro — see [CONFIGURATION.md](CONFIGURATION.md)):
 
 ![medagent LLM routing demo](assets/demo_llm_routing.svg)
 
@@ -399,7 +406,7 @@ POST /drug-interactions
 **How medagent-core helps:**
 - `scripts/eval_medqa.py` runs the full agent pipeline on MedQA USMLE-style questions
 - Logs per-question reasoning traces (not just accuracy) enabling qualitative failure analysis
-- Compares reasoning quality across GPT-6.2 Sol, Claude Opus 5.5, Gemini 4 Argon, and Kimi K3.1 Pro with identical prompts
+- Compares reasoning quality across GPT-6.2 Sol, Claude Opus 5.5, Gemini 4 Neon, and Kimi K3.1 Pro with identical prompts
 - Bayesian confidence score measures calibration: does high confidence correlate with correctness?
 - ESCALATE events reveal what the model *doesn't know* — the most clinically important failure mode
 
