@@ -8,6 +8,7 @@ disclaimer. Logs name the calculator and the outcome band only, never inputs.
 
 from __future__ import annotations
 
+from decimal import localcontext
 from typing import Any
 
 from medagent.calculators.acute import CENTOR_MCISAAC, GCS, NEWS2, QSOFA
@@ -15,6 +16,7 @@ from medagent.calculators.base import (
     Calculator,
     CalculatorInputError,
     UnknownCalculatorError,
+    decimal_context,
     fmt_number,
     parse_inputs,
 )
@@ -127,7 +129,9 @@ def run_calculator(calculator_id: str, inputs: Any) -> dict[str, Any]:
     except CalculatorInputError as exc:
         logger.warning("calculator_rejected", calculator=calculator.id, problems=len(exc.problems))
         raise
-    evaluation = calculator.evaluate(parsed.values)
+    # The scorers' and rule texts' decimal arithmetic never uses the caller's context.
+    with localcontext(decimal_context()):
+        evaluation = calculator.evaluate(parsed.values)
     band = calculator.band(evaluation.band)
     logger.info("calculator_run", calculator=calculator.id, band=band.id)
     score: float | int = evaluation.score

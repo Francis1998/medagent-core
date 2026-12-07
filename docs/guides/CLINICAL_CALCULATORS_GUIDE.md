@@ -40,6 +40,7 @@ its transcript is [`clinical_calculators_demo_transcript.txt`](clinical_calculat
 - [Limitations and roadmap](#limitations-and-roadmap)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
+- [Reproduce the demo](#reproduce-the-demo)
 
 ## Why: the gap and how popular projects solve it
 
@@ -178,7 +179,10 @@ same (`umol/L`), °C also accepts `C`, `degC`, `Cel`, and °F accepts `F`, `degF
 
 Converted values are rounded to 6 decimal places so float noise cannot cross a cut-off
 (100.4 °F is exactly 38.0 °C, which is not "> 38 °C"). The result's `inputs` echo shows
-the canonical value and, when converted, the value and unit you reported.
+the canonical value and, when converted, the value and unit you reported. Every rule shows
+that same value, exactly as it was compared: BUN 26 mg/dL is `urea 9.282 mmol/L > 7: +1`
+and INR 1.695 is `inr 1.695 in < 1.7: +1`, never a two-decimal `1.7` next to the cut-off it
+is below.
 
 **Physiological ranges.** Every quantity has an allowed range in its canonical unit (for
 example age 18-120 years for adult scores and 3-120 for Centor, heart rate 20-300/min,
@@ -272,7 +276,7 @@ the tool, era, error kind, timing and an `inputs_hash`, never the values.
 | `score` | The total: points (an integer whenever it is whole), or for CKD-EPI 2021 the unrounded eGFR in mL/min/1.73 m2. The band is chosen from this full-precision value, so 59.88 is G3a, not 60 / G2, and no rounding can cross an eGFR threshold downstream. |
 | `score_unit`, `score_range` | Unit and possible range of `score`. |
 | `interpretation` | The band that contains `score`: `band` (stable id), `label`, `range`, `description` (the risk stratum from the cited source) and `severity` (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`). |
-| `components[]` | One entry per criterion: `criterion` id (the wrapped scorer's factor name where one exists), `label`, `points` it contributed (`null` for formula terms), `rule` that fired, the `inputs` it used and, for MELD-Na and CKD-EPI, the `value` of the term or factor. |
+| `components[]` | One entry per criterion: `criterion` id (the wrapped scorer's factor name where one exists), `label`, `points` it contributed (`null` for formula terms), `rule` that fired (inputs exactly as compared; see [Rule text](#rule-text)), the `inputs` it used and, for MELD-Na and CKD-EPI, the `value` of the term or factor. |
 | `details` | Calculator-specific extras: Wells PE `two_tier` (`pe_unlikely` <= 4 / `pe_likely` > 4), MELD-Na `meld_i` and `sodium_term_applied`, CKD-EPI `egfr_rounded` (the whole number laboratories report, for display only). |
 | `inputs` | Echo of the validated inputs in canonical units; converted quantities also show the `reported` value and unit, defaulted ones `"defaulted": true`. |
 | `citations[]` | `reference`, `doi`, `pmid`, `url`. |
@@ -358,6 +362,32 @@ A complete, real `POST /calculators/qsofa` response for
 }
 ```
 
+### Rule text
+
+Each `rule` can be checked by hand against the `inputs` echo and the cut-off it names:
+
+- **Inputs are shown exactly as compared**, the same value as the `inputs` echo (converted
+  quantities with the 6 decimals they are rounded to): 34.15 µmol/L bilirubin is
+  `bilirubin 1.997076 mg/dL in < 2: +1`. Rounded to two decimals, a value can land on or
+  across the cut-off printed next to it (INR 1.695 used to read `inr 1.7 in < 1.7: +1`).
+- **Bands name the interval actually compared.** NEWS2 temperature rules read `<= 35.0`,
+  `> 35.0 and <= 36.0`, `> 36.0 and <= 38.0`, `> 38.0 and <= 39.0` and `> 39.0`, not the RCP
+  chart's one-decimal labels (35.1-36.0, ...), which converted °F readings fall between:
+  96.9 °F is `temperature 36.055556 °C in > 36.0 and <= 38.0: 0`.
+- **Derived values keep their usual decimals (two for the HEART ratio, four for the CKD-EPI
+  ratio) unless that would put them on or across a cut-off** they are compared with: troponin
+  78.7 with a ULN of 26.2 is `troponin / troponin_uln = 3.004 > 3: +2`, not `3.00`, and a
+  creatinine/kappa ratio of 1.0000444 is `= 1.00004`, not `1.0000`.
+- **Text summaries never round a score onto a band edge** (MCP `run_calculator`,
+  `calculate_from_fhir`): an eGFR of 44.999 reads `44.999 mL/min/1.73 m2 -> G3b ... (30-44)`,
+  not `45`.
+- MELD-Na and CKD-EPI show every arithmetic step with the operands they used (see
+  [Worked examples](#worked-examples)); the CKD-EPI `min`/`max` steps show the ratio exactly
+  (`max(1.0000444444444443, 1) ^ -1.200 = 0.9999`).
+- **The caller's decimal context does not matter.** The calculators' decimal arithmetic and
+  texts use their own context, so a Python caller that sets fewer digits or traps `Inexact`
+  (`decimal.localcontext`) gets the same scores and text, and no exception.
+
 ## How an LLM agent should call the calculators
 
 The point of the registry is that the model **extracts and verifies values** and the tool
@@ -392,12 +422,12 @@ clinician must verify. Never turn a score into a treatment recommendation.
 
 All outputs below are real; the first three come from the demo transcript.
 
-**CURB-65 with BUN in mg/dL** — BUN 26 mg/dL is converted to urea 9.28 mmol/L:
+**CURB-65 with BUN in mg/dL** — BUN 26 mg/dL is converted to urea 9.282 mmol/L:
 
 ```text
 score 3 -> High risk (3-5)
   0  confusion false: 0
-  1  urea 9.28 mmol/L > 7: +1
+  1  urea 9.282 mmol/L > 7: +1
   1  respiratory_rate 31 /min >= 30: +1
   0  systolic_bp 118 mmHg >= 90; diastolic_bp 72 mmHg > 60: 0
   1  age 72 years >= 65: +1
@@ -407,7 +437,7 @@ score 3 -> High risk (3-5)
 
 ```text
 MELD-Na 27: 3-month mortality 19.6% (Wiesner 2003).
-  creatinine 1.9 -> 1.9 (bounded 1.0-4.0): 0.957 x ln(creatinine) = 0.614
+  creatinine 1.900452 -> 1.900452 (bounded 1.0-4.0): 0.957 x ln(creatinine) = 0.614
   bilirubin 2.5 -> 2.5 (floor 1.0): 0.378 x ln(bilirubin) = 0.346
   inr 1.8 -> 1.8 (floor 1.0): 1.120 x ln(INR) = 0.658
   0.614 + 0.346 + 0.658 + 0.643 = 2.261 -> 2.3 x 10 = MELD(i) 23
@@ -475,6 +505,13 @@ the lowest MELD-Na consistent with them (labelled a lower bound in the rationale
 optional raw-lab fields (`bilirubin_mg_dl`, `inr`, `creatinine_mg_dl`, `sodium_mmol_l`)
 for the exact score.
 
+The rule texts were audited the same way after release: each displayed value must be the value
+compared, on the same side of every cut-off printed next to it. Values rounded to two decimals
+broke that for inputs with three or more decimals or converted units (Child-Pugh, Centor,
+CURB-65, MELD-Na, the HEART ratio, NEWS2 temperatures in °F); see [Rule text](#rule-text). A
+registry-wide test checks that every rule of all 13 calculators shows each numeric input
+exactly as the `inputs` echo has it.
+
 ## Configuration
 
 None. The calculators add no settings, environment variables or files; they need no LLM
@@ -493,6 +530,12 @@ provider, network or database, and they run in the API process and the MCP serve
 - **Logging.** The registry logs `calculator_run` (calculator id and band) and
   `calculator_rejected` (calculator id and the number of problems). The wrapped scorers
   keep their existing `<scorer>_scored` events (total and band). Inputs are never logged.
+- **FHIR R4 data.** `calculate_from_fhir` / `POST /calculators/{calculator_id}/from-fhir`
+  fill the same inputs from one patient's FHIR R4 Bundle (LOINC Observations, SNOMED CT /
+  ICD-10-CM Conditions, current medications, `Patient.birthDate` and `gender`) with
+  provenance per input, never infer the clinician inputs, and then call `run_calculator`
+  unchanged; `check_calculator_readiness` / `POST /calculators/from-fhir` list what a bundle
+  can fill. See the [FHIR calculator inputs guide](FHIR_CALCULATOR_INPUTS_GUIDE.md).
 - **CDS Hooks.** Not wired yet; a calculator card is on the roadmap.
 
 ## Safety and limitations
@@ -516,10 +559,13 @@ Deliberately left out of this release:
   audited and exposed; Wells DVT, PESI, SOFA, MELD 3.0, Cockcroft-Gault and CHA2DS2-VA are
   candidates.
 - **CDS Hooks card.** A CHA2DS2-VASc / HAS-BLED card on `order-select` for anticoagulants.
-- **FHIR input mapping.** Filling lab inputs from FHIR `Observation` resources by LOINC code
-  (creatinine, bilirubin, albumin, INR, sodium) with UCUM units.
 - **Trends.** NEWS2 is designed for repeated observations; the calculator scores one set.
 - **Audit trail.** Calculator runs are logged but not persisted to the audit database.
+
+Shipped since the first release: **FHIR input mapping** (2026-12-06) — every calculator can be
+filled from FHIR R4 data with per-input provenance; see the
+[FHIR calculator inputs guide](FHIR_CALCULATOR_INPUTS_GUIDE.md), whose own roadmap lists the
+inputs not mapped yet.
 
 ## Troubleshooting
 
@@ -553,3 +599,35 @@ health-AI engineers, carrying the mandatory disclaimer.
 **How do I add a calculator?** Define its inputs, bands, citations, limitations and an
 `evaluate` function in `src/medagent/calculators/`, wrap an audited scorer where one
 exists, register it in `registry.py`, and add worked-example and boundary tests.
+
+## Reproduce the demo
+
+[`clinical_calculators_demo_transcript.txt`](clinical_calculators_demo_transcript.txt) holds
+unedited output of a live API (the API listened on another port, passed in `MEDAGENT_URL`):
+
+```bash
+PII_HASH_SALT=demo-only-salt .venv/bin/medagent --port 8000 &   # from the repository root
+PATH="$PWD/.venv/bin:$PATH" PII_HASH_SALT=demo-only-salt \
+  bash scripts/clinical_calculators_demo.sh > docs/guides/clinical_calculators_demo_transcript.txt
+```
+
+Rendered with [`scripts/render_transcript_gif.py`](../../scripts/render_transcript_gif.py)
+(Pillow); these parameters reproduce the GIF byte for byte from its transcript:
+
+```bash
+uv run --with pillow python - <<'EOF'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
+from render_transcript_gif import render_transcript
+
+lines = Path("docs/guides/clinical_calculators_demo_transcript.txt").read_text(encoding="utf-8").splitlines()
+render_transcript(
+    lines, Path("assets/clinical_calculators_demo.gif"),
+    title="medagent: clinical calculators (HTTP + MCP, research use only)",
+    cols=108, rows=48, font_size=14, type_steps=6, line_ms=110, final_hold_ms=6000,
+    block_output=True, fixed_palette=True,
+)
+EOF
+```

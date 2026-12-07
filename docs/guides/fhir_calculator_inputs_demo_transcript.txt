@@ -1,0 +1,52 @@
+# one synthetic patient's FHIR R4 bundle: which calculators can run as-is, and what the others need
+$ URL=${MEDAGENT_URL:-localhost:8000}/calculators; H='Content-Type: application/json'; B=$(cat examples/calculators/patient-bundle.json); T='"as_of": "2026-12-06T09:00:00Z"'
+$ curl -s -X POST $URL/from-fhir -H "$H" -d "{\"bundle\": $B, $T}" | jq -r '.calculators[] | select(.id | IN("ckd_epi_2021", "curb_65", "meld_na", "cha2ds2_vasc", "news2")) | "\(.id): \(.status)" + (if .missing != [] then "  missing: " + (.missing | join(", ")) else "" end) + (if .needs_clinician_input != [] then "  clinician: " + (.needs_clinician_input | join(", ")) else "" end)'
+cha2ds2_vasc: incomplete  missing: congestive_heart_failure, vascular_disease
+ckd_epi_2021: ready
+curb_65: incomplete  clinician: confusion
+meld_na: incomplete  clinician: dialysis
+news2: incomplete  clinician: supplemental_oxygen, consciousness
+# CKD-EPI 2021 filled from FHIR: provenance per input; SI creatinine converted; the newer preliminary result is not used
+$ curl -s -X POST $URL/ckd_epi_2021/from-fhir -H "$H" -d "{\"bundle\": $B, $T}" | jq -r '(.inputs[] | "\(.name) = \(.value) \(.unit // "") <- \(.evidence[0].resource_type) \(.evidence[0].code // "") \(.evidence[0].time // "") \(.evidence[0].value // "") \(.evidence[0].unit // "")", (.excluded[] | "   excluded \(.resource_id): \(.reason)"), (.note // empty | "   note: \(.)")), "eGFR \(.result.details.egfr_rounded) mL/min/1.73 m2 -> \(.result.interpretation.label)"'
+creatinine = 1.900452 mg/dL <- Observation 14682-9 2026-12-05T08:10:00+00:00 168 umol/L
+   excluded creatinine-3: not_final
+   excluded creatinine-1: outside_window
+   note: 1 newer Observation(s) were excluded (not_final); review them
+age = 72 years <- Patient  2026-12-06  
+sex = female  <- Patient   female 
+eGFR 28 mL/min/1.73 m2 -> G4 severely decreased
+# CURB-65: confusion is clinician judgement and is never inferred, so the result is incomplete (no score)
+$ curl -s -X POST $URL/curb_65/from-fhir -H "$H" -d "{\"bundle\": $B, $T}" | jq -c '{status, result, needs_clinician_input, urea: .inputs.urea.value, bun: .inputs.urea.evidence[0].value}'
+{"status":"incomplete","result":null,"needs_clinician_input":["confusion"],"urea":9.282,"bun":26}
+# the clinician supplies it as an override, which is labelled; now the score is computed
+$ curl -s -X POST $URL/curb_65/from-fhir -H "$H" -d "{\"bundle\": $B, $T, \"overrides\": {\"confusion\": false}}" | jq -r '"\(.status): CURB-65 \(.result.score) -> \(.result.interpretation.label); overrides: \(.overrides | join(", "))", (.result.components[] | "  \(.points)  \(.rule)")'
+complete: CURB-65 3 -> High risk; overrides: confusion
+  0  confusion false: 0
+  1  urea 9.282 mmol/L > 7: +1
+  0  respiratory_rate 24 /min < 30: 0
+  1  systolic_bp 98 mmHg >= 90; diastolic_bp 58 mmHg <= 60: +1
+  1  age 72 years >= 65: +1
+# CHA2DS2-VASc from Conditions: an absent diagnosis is false only when the caller asserts the problem list is complete
+$ curl -s -X POST $URL/cha2ds2_vasc/from-fhir -H "$H" -d "{\"bundle\": $B, $T, \"problem_list_complete\": true}" | jq -r '(.inputs[] | "\(.name) = \(.value)  (\(.source)\(if .evidence[0].code then " " + .evidence[0].code else "" end))"), "score \(.result.score) -> \(.result.interpretation.label)"'
+age = 72  (Patient)
+sex = female  (Patient)
+congestive_heart_failure = false  (problem_list)
+hypertension = true  (Condition I10)
+diabetes = true  (Condition 44054006)
+stroke_tia_thromboembolism = true  (Condition I63.9)
+vascular_disease = false  (problem_list)
+score 6 -> High risk
+# the same mapping over MCP: one stateless 2026-07-28 tools/call of calculate_from_fhir (NEWS2)
+$ jq -nc --argjson b "$B" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "calculate_from_fhir", arguments: {calculator_id: "news2", bundle: $b, as_of: "2026-12-06T09:00:00Z", overrides: {supplemental_oxygen: false, consciousness: "alert"}}, _meta: {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}}' | python -m medagent.mcp 2>/dev/null | jq -r '.result.content[0].text' | sed -E 's/^[^A-Za-z]+RESEARCH/RESEARCH/'
+medagent calculate_from_fhir: NEWS2 (National Early Warning Score 2) is complete as of 2026-12-06T09:00:00+00:00 for patient a3c8285a21b5… (hashed): 5 input(s) from FHIR, 2 override(s).
+  respiratory_rate = 24 breaths/min (Observation 2026-12-06T07:30:00+00:00)
+  oxygen_saturation = 93 % (Observation 2026-12-06T07:30:00+00:00)
+  spo2_scale = scale_1 (default)
+  supplemental_oxygen = false (override)
+  systolic_bp = 98 mmHg (Observation 2026-12-06T07:30:00+00:00)
+  heart_rate = 112 beats/min (Observation 2026-12-06T07:30:00+00:00)
+  consciousness = alert (override)
+  temperature = 38.5 °C (Observation 2026-12-06T07:30:00+00:00)
+Result: 9 points -> High clinical risk (7-20). Aggregate 7 or more (emergency response threshold).
+Verify every input against the chart; not a substitute for clinical judgement.
+RESEARCH USE ONLY. This output is generated by an AI system and has NOT been reviewed by a licensed clinician. It is NOT FDA-cleared and MUST NOT be used to guide clinical treatment decisions. Always consult a qualified healthcare professional for medical advice, diagnosis, or treatment.

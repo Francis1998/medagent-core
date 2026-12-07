@@ -30,6 +30,10 @@ from medagent.calculators import (
     result_summary,
     run_calculator,
 )
+from medagent.calculators.fhir_schema import CALCULATE_INPUT_SCHEMA as _FHIR_CALCULATE_INPUT
+from medagent.calculators.fhir_schema import CALCULATE_OUTPUT_SCHEMA as _FHIR_CALCULATE_OUTPUT
+from medagent.calculators.fhir_schema import READINESS_INPUT_SCHEMA as _FHIR_READINESS_INPUT
+from medagent.calculators.fhir_schema import READINESS_OUTPUT_SCHEMA as _FHIR_READINESS_OUTPUT
 from medagent.calculators.schema import LIST_INPUT_SCHEMA as _CALCULATOR_LIST_INPUT
 from medagent.calculators.schema import LIST_OUTPUT_SCHEMA as _CALCULATOR_LIST_OUTPUT
 from medagent.calculators.schema import RUN_INPUT_SCHEMA as _CALCULATOR_RUN_INPUT
@@ -43,6 +47,8 @@ from medagent.extraction.fhir_parser import (
 from medagent.llm.validator import redact_prohibited_language
 from medagent.logging_config import get_logger
 from medagent.mcp.schema import validate
+from medagent.medrec.schema import RECONCILE_INPUT_SCHEMA as _MEDREC_INPUT
+from medagent.medrec.schema import RECONCILE_OUTPUT_SCHEMA as _MEDREC_OUTPUT
 from medagent.models import HepaticFunction, Medication, Severity
 from medagent.safety.acei_arb_duplication_checker import AceiArbDuplicationChecker
 from medagent.safety.allergy_checker import AllergyChecker
@@ -1717,6 +1723,18 @@ def _screen_trial_eligibility(arguments: dict[str, Any]) -> ToolOutput:
     return ToolOutput(screening.structured(), screening.summary())
 
 
+def _reconcile_medications(arguments: dict[str, Any]) -> ToolOutput:
+    """Reconcile a medication history with orders and screen the proposed list."""
+    # Imported on use: medagent.medrec reuses this module's FHIR normalisation and screen.
+    from medagent.medrec.engine import MedRecInputError, reconcile_request
+
+    try:
+        reconciliation = reconcile_request(arguments)
+    except MedRecInputError as exc:
+        raise ToolInputError(str(exc)) from None
+    return ToolOutput(reconciliation.structured(), reconciliation.summary())
+
+
 def _list_calculators(arguments: dict[str, Any]) -> ToolOutput:
     """Catalogue the deterministic clinical calculators with their input specs."""
     try:
@@ -1740,7 +1758,70 @@ def _run_calculator(arguments: dict[str, Any]) -> ToolOutput:
     return ToolOutput(result, result_summary(result))
 
 
+def _calculate_from_fhir(arguments: dict[str, Any]) -> ToolOutput:
+    """Fill one calculator's inputs from a FHIR bundle, with provenance, and compute it."""
+    # Imported on use: medagent.calculators.fhir_inputs reuses this module's FHIR path.
+    from medagent.calculators.fhir_inputs import (
+        FhirCalculatorInputError,
+        calculate_from_fhir_request,
+    )
+
+    try:
+        calculation = calculate_from_fhir_request(arguments)
+    except (FhirCalculatorInputError, UnknownCalculatorError) as exc:
+        raise ToolInputError(str(exc)) from None
+    return ToolOutput(calculation.structured(), calculation.summary())
+
+
+def _check_calculator_readiness(arguments: dict[str, Any]) -> ToolOutput:
+    """Report which calculators a FHIR bundle can fill and what each still needs."""
+    from medagent.calculators.fhir_inputs import (
+        FhirCalculatorInputError,
+        calculator_readiness_request,
+    )
+
+    try:
+        readiness = calculator_readiness_request(arguments)
+    except FhirCalculatorInputError as exc:
+        raise ToolInputError(str(exc)) from None
+    return ToolOutput(readiness.structured(), readiness.summary())
+
+
 TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec(
+        name="calculate_from_fhir",
+        title="Run a clinical calculator on FHIR R4 data",
+        description=(
+            "Fill one clinical calculator's inputs from a single patient's FHIR R4 Bundle and "
+            "compute it: age from Patient.birthDate at as_of, sex from Patient.gender, labs and "
+            "vital signs from LOINC-coded Observations (final/amended/corrected, within "
+            "lookback windows, converted to the calculator's units), history items from "
+            "SNOMED CT / ICD-10-CM Conditions and current medications. Every input reports its "
+            "provenance (resource, code, time, original and converted value) and excluded "
+            "values with reasons. Clinician-judgement inputs (e.g. CURB-65 confusion, Wells PE "
+            "most likely) are never inferred: they are reported as needs_clinician_input until "
+            "supplied in overrides, which always win and are labelled. Without every required "
+            "input the status is incomplete and no score is returned. Never a treatment "
+            "recommendation. RESEARCH USE ONLY."
+        ),
+        input_schema=_FHIR_CALCULATE_INPUT,
+        output_schema=_FHIR_CALCULATE_OUTPUT,
+        handler=_calculate_from_fhir,
+    ),
+    ToolSpec(
+        name="check_calculator_readiness",
+        title="Which calculators can a FHIR bundle fill?",
+        description=(
+            "For one patient's FHIR R4 Bundle, report for each of medagent's 13 clinical "
+            "calculators whether every required input can be filled from the data, and which "
+            "inputs are missing or need clinician input. Use it before calculate_from_fhir to "
+            "pick calculators and to ask the clinician for the right overrides. Same mapping "
+            "rules and options as calculate_from_fhir; no scores. RESEARCH USE ONLY."
+        ),
+        input_schema=_FHIR_READINESS_INPUT,
+        output_schema=_FHIR_READINESS_OUTPUT,
+        handler=_check_calculator_readiness,
+    ),
     ToolSpec(
         name="check_drug_interactions",
         title="Offline drug-drug interaction check",
@@ -1845,6 +1926,24 @@ TOOLS: tuple[ToolSpec, ...] = (
         },
         output_schema=_FHIR_OUTPUT,
         handler=_parse_fhir_bundle,
+    ),
+    ToolSpec(
+        name="reconcile_medications",
+        title="Medication reconciliation (history vs orders)",
+        description=(
+            "Compare a pre-admission medication history with admission, transfer or discharge "
+            "orders (plain lists, or a FHIR R4 Bundle: MedicationStatement = history, "
+            "MedicationRequest = orders). Classifies every discrepancy (omission, new "
+            "medication, dose / frequency / route / formulation change, therapeutic "
+            "duplication or substitution, unverifiable) with a stable id, explanation and "
+            "severity hint; each stays unresolved until a clinician decision (intentional with "
+            "a reason, unintentional with resume / adjust / stop, or needs_clarification) is "
+            "sent back in decisions. Screens the proposed reconciled list with "
+            "screen_medications. Never resolves anything automatically. RESEARCH USE ONLY."
+        ),
+        input_schema=_MEDREC_INPUT,
+        output_schema=_MEDREC_OUTPUT,
+        handler=_reconcile_medications,
     ),
     ToolSpec(
         name="run_calculator",

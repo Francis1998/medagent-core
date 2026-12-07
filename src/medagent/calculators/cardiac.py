@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 from medagent.calculators import inputs as common
@@ -16,7 +16,9 @@ from medagent.calculators.base import (
     Evaluation,
     InputSpec,
     checked_total,
+    decimal_context,
     flag,
+    fmt_beside,
     threshold,
 )
 from medagent.models import Severity
@@ -306,7 +308,7 @@ def _evaluate_heart(values: Mapping[str, Any]) -> Evaluation:
     present = [name for name in _HEART_RISK_FACTORS if values[name]]
     atherosclerotic = values["atherosclerotic_disease"]
     risk_points = 2 if atherosclerotic or len(present) >= 3 else 1 if present else 0
-    ratio = values["troponin"] / values["troponin_uln"]
+    ratio = _troponin_ratio(values["troponin"], values["troponin_uln"])
     troponin_points = _troponin_points(values["troponin"], values["troponin_uln"])
     components = (
         Criterion(
@@ -337,7 +339,7 @@ def _evaluate_heart(values: Mapping[str, Any]) -> Evaluation:
             "troponin",
             "Troponin <= ULN (0), 1-3x ULN (+1), > 3x ULN (+2)",
             troponin_points,
-            f"troponin / troponin_uln = {ratio:.2f} "
+            f"troponin / troponin_uln = {fmt_beside(ratio, (1, 3))} "
             f"{('<= 1', '> 1 and <= 3', '> 3')[troponin_points]}: {_pts(troponin_points)}",
             ("troponin", "troponin_uln"),
         ),
@@ -354,7 +356,15 @@ def _troponin_points(troponin: float, uln: float) -> int:
     3.0000000000000004.
     """
     value, limit = Decimal(str(troponin)), Decimal(str(uln))
-    return 2 if value > 3 * limit else 1 if value > limit else 0
+    with localcontext(decimal_context()):
+        return 2 if value > 3 * limit else 1 if value > limit else 0
+
+
+def _troponin_ratio(troponin: float, uln: float) -> Decimal:
+    """troponin / troponin_uln in decimal, to 60 digits: always on the side of 1 and 3 on which
+    :func:`_troponin_points` compares the two exactly."""
+    with localcontext(decimal_context(60)):
+        return Decimal(str(troponin)) / Decimal(str(uln))
 
 
 def _pts(points: int) -> str:

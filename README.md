@@ -57,7 +57,9 @@ verify CDS Hooks JWTs; keep this demo on loopback.
 |---|---|
 | [Run `/analyze` without a model key](docs/guides/USE_CASES.md#2-auditable-reasoning-that-fails-safe) | Match the `ESCALATE` response to the session row in SQLite. Unlike the demos above, retrieval can use the network. |
 | [Rank four fictional trials](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md#quickstart-offline) | Follow an undecided criterion back to missing evidence. A pre-screen is not an eligibility determination. |
-| [Run a calculator](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) or [grade recorded answers](docs/guides/RUBRIC_EVAL_GUIDE.md) | Read the unit conversions or ungraded criteria, not just the final score. |
+| [Reconcile home medications with admission orders](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md#quickstart) | Follow an omission from the synthetic lists to the recorded clinician decision. Nothing is auto-resolved. |
+| [Run a calculator](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) or [try it with a FHIR bundle](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md#quickstart) | Check which inputs came from the record, which require judgment, and why an incomplete case has no score. |
+| [Grade recorded answers](docs/guides/RUBRIC_EVAL_GUIDE.md) | Read the ungraded criteria alongside the score. |
 
 ## Current model stack
 

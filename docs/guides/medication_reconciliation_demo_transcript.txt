@@ -1,0 +1,44 @@
+# home medication list vs admission orders: every discrepancy is classified and starts unresolved
+$ URL=${MEDAGENT_URL:-localhost:8000}/medication-reconciliation; H='Content-Type: application/json'; LISTS=examples/medrec/admission-lists.json
+$ R=$(curl -s -X POST $URL -H "$H" -d @$LISTS); jq -r '"status \(.status): \(.discrepancy_count) discrepancies, \(.unresolved_count) awaiting a decision", (.discrepancies[] | "  [\(.severity_hint)] \(.type) \(.entries | join("+")): \(.ingredient)")' <<< "$R"
+status incomplete: 11 discrepancies, 11 awaiting a decision
+  [HIGH] new_medication O6: acetaminophen / oxycodone
+  [HIGH] therapeutic_duplication O5+O6: acetaminophen
+  [HIGH] therapeutic_substitution H4+O4: warfarin -> enoxaparin
+  [MODERATE] omission H5+O7: metformin
+  [MODERATE] omission H6: omeprazole
+  [MODERATE] new_medication O5: acetaminophen
+  [MODERATE] dose_change H1+O1: metoprolol
+  [MODERATE] dose_change H2+O2: lisinopril
+  [LOW] frequency_change H1+O1: metoprolol
+  [LOW] formulation_change H1+O1: metoprolol
+  [LOW] therapeutic_substitution H3+O3: atorvastatin -> simvastatin
+# metoprolol tartrate 25 mg BID -> Toprol XL 50 mg daily: three changes, same daily amount
+$ jq -r '.discrepancies[] | select(.entries == ["H1", "O1"]) | "- " + .explanation' <<< "$R"
+- The dose of metoprolol changes from 25 mg in the history (H1) to 50 mg in the orders (O1) (2x); the daily amount is unchanged at 50 mg/day (a dose read from the written strength assumes one unit per dose).
+- The frequency of metoprolol changes from twice daily in the history (H1) to once daily in the orders (O1).
+- The formulation of metoprolol differs between the history (H1) and the orders (O1): salt tartrate -> succinate; release not stated -> extended. Extended- and immediate-release products are not interchangeable dose for dose.
+# equivalences are not discrepancies: 1 g = 1000 mg, BID = twice daily, PO = by mouth
+$ curl -s -X POST $URL -H "$H" -d '{"history": ["metformin 1 g PO BID"], "orders": ["metformin 1000 mg by mouth twice daily"]}' | jq -c '{status, discrepancy_count, matched}'
+{"status":"complete","discrepancy_count":0,"matched":[{"history":"H1","orders":"O1","ingredient":"metformin","changes":[]}]}
+# the proposed list (orders + undecided omissions) runs through the existing safety screen
+$ jq -r '"proposed: " + (.proposed_list | map(.ingredient) | join(", ")), (.safety_screen.findings[] | "  [\(.severity)] \(.check_id): \(.medications | join(", "))")' <<< "$R"
+proposed: metoprolol, lisinopril, simvastatin, enoxaparin, acetaminophen, acetaminophen / oxycodone, metformin, omeprazole
+  [HIGH] black_box_warning: acetaminophen / oxycodone
+  [HIGH] black_box_warning: metformin
+# decisions go back by id: intentional needs a reason, unintentional an action (resume/adjust/stop)
+$ jq -c --argjson r "$R" '. + {decisions: [$r.discrepancies[1:][] | {discrepancy_id: .id, decision: "intentional", reason: "reviewed with the patient"}]}' $LISTS | curl -s -X POST $URL -H "$H" -d @- | jq -c '{status, counts_by_status}'
+{"status":"incomplete","counts_by_status":{"unresolved":1,"intentional":10,"unintentional":0,"needs_clarification":0}}
+$ jq -c --argjson r "$R" '. + {decisions: [$r.discrepancies[] | {discrepancy_id: .id, decision: "intentional", reason: "reviewed with the patient"}]}' $LISTS | curl -s -X POST $URL -H "$H" -d @- | jq -c '{status, counts_by_status}'
+{"status":"complete","counts_by_status":{"unresolved":0,"intentional":11,"unintentional":0,"needs_clarification":0}}
+# nothing is auto-resolved: an intentional decision without a documented reason is a 422
+$ jq -c --argjson r "$R" '. + {decisions: [{discrepancy_id: $r.discrepancies[0].id, decision: "intentional"}]}' $LISTS | curl -s -w '  HTTP %{http_code}\n' -X POST $URL -H "$H" -d @-
+{"detail":"Invalid arguments: decisions[0] is intentional and needs a documented reason."}  HTTP 422
+# FHIR R4 over MCP: MedicationStatement = history, MedicationRequest = orders (status, intent, doNotPerform honoured)
+$ jq -c '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "reconcile_medications", arguments: ., _meta: {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}}' examples/medrec/admission-bundle.json | python -m medagent.mcp 2>/dev/null | jq -r '.result.structuredContent | (.notes[] | "  note: " + .), "status \(.status): \(.counts_by_type | to_entries | map(select(.value > 0) | "\(.key) \(.value)") | join(", "))"'
+  note: excluded MedicationStatement status completed: 1
+  note: excluded MedicationRequest doNotPerform true: 1
+  note: excluded MedicationRequest intent proposal: 1
+  note: included 1 draft MedicationRequest order(s) as proposed orders
+  note: 2 undecided substitution(s): alternative_screen screens the list with the history medication(s) instead of the substitute(s).
+status incomplete: omission 2, new_medication 2, dose_change 2, frequency_change 1, formulation_change 1, therapeutic_duplication 1, therapeutic_substitution 2

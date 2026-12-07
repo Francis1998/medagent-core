@@ -3517,3 +3517,126 @@ constraints are enforced in code:
   an unknown calculator a 404 without echoing the id, invalid inputs a 422, never a 500.
 
 See `docs/guides/CLINICAL_CALCULATORS_GUIDE.md`.
+
+## 14. Calculators from FHIR Data Safety Model
+
+`src/medagent/calculators/fhir_inputs.py` fills the §13 calculators from one patient's FHIR R4
+Bundle (`POST /calculators/{calculator_id}/from-fhir`, `POST /calculators/from-fhir` and the
+read-only MCP tools `calculate_from_fhir` and `check_calculator_readiness`) using the data-driven
+tables in `src/medagent/calculators/fhir_mapping.py`. The following constraints are enforced in
+code:
+
+- **Clinician judgement is never inferred.** Bedside findings, gestalt, grades and ECG reading
+  (e.g. CURB-65 confusion, Wells "PE most likely", HEART history, Child-Pugh ascites) and
+  criteria that coded data cannot establish (MELD-Na dialysis sessions in the past week,
+  HAS-BLED alcohol consumption, PERC SpO2 on room air, Wells cancer treatment) are always
+  `needs_clinician_input`; related FHIR data is attached as evidence but never used. Only an
+  explicit override supplies them, and overrides are labelled `override` in the response (the
+  FHIR evidence they replace stays visible).
+- **No score without every input.** When a required input is `missing` or needs clinician input
+  the status is `incomplete` and `result` is `null`; the calculator runs only through the same
+  validation as §13.
+- **Absence is not assumed.** A diagnosis that the bundle does not mention stays `missing`
+  unless the caller asserts `problem_list_complete`, and that assertion is honoured only for a
+  single-page bundle (no `link` next/previous) whose every Condition carries an ICD-10-CM code
+  or a mapped SNOMED CT concept (unlisted SNOMED CT concepts, WHO ICD-10 and local codes cannot
+  prove a non-match). Medication inputs (brand names are not recognised) and items whose
+  definitions include criteria that codes cannot show (HAS-BLED renal, liver and bleeding items)
+  are never made false by absence; an ambiguous code (`Z86.73`), an unconfirmed diagnosis or an
+  onset that may follow `as_of` needs clinician confirmation.
+- **FHIR status semantics.** Only Observations with status `final`, `amended` or `corrected` are
+  used; `entered-in-error`, `preliminary` and every other status, `dataAbsentReason`, and Quantity
+  comparators (`<`, `<=`, `>=`, `>`: a bound is not a measurement) exclude a value. Conditions
+  that are `refuted` or `entered-in-error` never count; `unconfirmed`, `provisional` or
+  `differential` ones require clinician confirmation; current-state items count only
+  `active`/`recurrence`/`relapse`, history items count resolved history.
+- **Time, units and numbers are never guessed.** Values must fall inside bounded lookback
+  windows that end at an explicit `as_of`; anything that could be dated after it (a later
+  time, a date-only reading on the `as_of` date, a medication ordered later, an imprecise
+  onset) is excluded or needs confirmation; times need a UTC offset and keep microseconds;
+  units convert only through the calculator's own conversions and same-dimension factors
+  (`trials/units.py`), with per-code rules that keep urea and BUN apart and troponin and its
+  limit normalised to ng/L; whole-number inputs are never rounded. Anything else is excluded
+  with a reason code.
+- **Transparent provenance.** Every input reports its source resource (type and id), code, time,
+  original and converted value, the rule and window used, and every excluded candidate with a
+  reason; a newer excluded value and same-time conflicts are flagged rather than hidden.
+- **PII (§3.5).** The bundle passes the MCP `parse_fhir_bundle` checks (one patient, scope
+  enforcement, HMAC-hashed patient id). Resource ids, displays and units in provenance are
+  de-identified copies (the Patient's own names and identifiers redacted, then the free-text
+  sanitiser); the Patient's id, names and birth date are never returned, and times that could
+  fall on the birth date are withheld. Resources without a subject reference are ignored. Logs
+  carry the calculator id, status, counts and band (the wrapped scorers keep their existing
+  score-and-band events, as in §13); the MCP audit log stores `inputs_hash`,
+  `patient_id_hash` and `patient_ref_hash`. Errors never echo caller values.
+- **No prescribing directives (§3.3).** HTTP results are screened with the
+  `MedicalOutputValidator` patterns (a match returns 422, "result withheld"), and the MCP server
+  screens tool results the same way. Every result carries the mandatory disclaimer (§3.1).
+- **Bounded input.** Bodies up to 8 MiB and 5,000 bundle entries; malformed JSON is a 400, an
+  unknown calculator a 404, invalid arguments, overrides or FHIR data a 422, never a 500.
+
+See `docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md`.
+
+## 15. Medication Reconciliation Safety Model
+
+`src/medagent/medrec/` compares a pre-admission medication history with admission, transfer or
+discharge orders through `POST /medication-reconciliation` (`src/medagent/api/medrec.py`) and
+the read-only MCP tool `reconcile_medications` (§9), following the WHO High 5s medication
+reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enforced in code:
+
+- **Research only, never an order set.** Every response, MCP summary and tool error carries the
+  mandatory disclaimer (§3.1) and a coverage note; the proposed list exists only to run the
+  safety screen and is not a prescription or a reconciled order set.
+- **Human decisions only.** Every discrepancy starts `unresolved`. The engine never records a
+  decision itself, including for unchanged pairs and unit or frequency equivalences. A clinician
+  records `intentional` (a non-blank documented reason is required), `unintentional` (an action
+  `resume`, `adjust` or `stop` is required, and only then) or `needs_clarification`. The
+  reconciliation is `incomplete` until every discrepancy is intentional or unintentional;
+  inconsistent, repeated, unsupported (e.g. `stop` for an omission or a duplication) or
+  conflicting decisions (stopping and resuming one entry) are rejected (HTTP 422, MCP
+  `isError`), and decisions whose id no longer matches are reported and change nothing.
+  Discrepancy ids are bound to the transition and the patient, so a decision recorded for one
+  patient never completes another's reconciliation.
+- **Never guessed.** Ambiguous abbreviations (`OD`), conflicting frequencies, routes, release or
+  dosage forms, numbers without units, split or tapering FHIR regimens and code-only FHIR
+  medications are reported in `issues`; a dose, frequency or route that was given but cannot be
+  read is `unreadable` and never replaced by a guess (not even one unit of the strength). A dose
+  or frequency recorded on one side only, an unreadable attribute on either side, or doses in
+  incompatible units, become `unverifiable` discrepancies that also need a decision; leading-zero
+  decimal commas (`0,125 mg`), unsupported FHIR timing (days of week, clock times, frequency
+  ranges) and mixed-unit dose ranges are never simplified. Combination strengths stay paired with
+  their ingredients. A substitution is proposed only when exactly one omitted and one new
+  medication share a class.
+- **Safety screen of the proposed list.** Orders, plus omitted history medications whose decision
+  is open (they may be resumed), are screened with the unchanged `screen_medications` checks, and
+  recorded actions apply (`resume` screens the history regimen, `stop` removes the order). An
+  undecided substitution is also screened the other way (`alternative_screen`, the history
+  medication instead of its substitute), so neither alternative's interactions are missed;
+  `escalation_recommended` is true when either screen recommends escalation. High-alert medications (a small ISMP
+  subset) raise severity hints to at least HIGH, and a tenfold dose difference is CRITICAL.
+- **FHIR conventions.** Bundles go through `parse_fhir_bundle` (one patient, scope enforcement,
+  hashed id). History is MedicationStatement `active` / `on-hold`; orders are MedicationRequest
+  `active` / `on-hold` / `draft` with an order intent and `doNotPerform` not true (the §9 and §10
+  status and `doNotPerform` policy); everything else is excluded and counted in `notes`. A
+  paginated bundle (a `next` / `previous` link) is rejected, because one page would compare and
+  screen partial lists.
+- **No prescribing directives (§3.3).** Caller text is passed through `redact_prohibited_language`
+  before it is echoed; every string of an HTTP result is screened with the
+  `MedicalOutputValidator` patterns (a match returns 422, "result withheld — escalate"), and the
+  MCP server screens tool results the same way.
+- **PII (§3.5) and scope (§3.6).** Every caller string (entries, decision reasons, allergies) is
+  checked by the scope enforcer and de-identified before it is read or echoed; for FHIR the
+  Patient's own names and identifiers are redacted too, including from caller-supplied allergies,
+  and every string read from the medication resources (drafts included) is scope-checked. `patient_ref` and `clinician_ref` are
+  HMAC-SHA256 hashed and never echoed. Discrepancy ids are HMAC-derived from entry content.
+  Logs carry counts and status codes only, error messages name paths but never echo values, and
+  responses are `Cache-Control: no-store`.
+- **Audit (§5).** HTTP calls write one `reconciliation` row and one `discrepancy` row per
+  discrepancy to `medication_reconciliation_audit` (hashes, ids, types, decisions, actions,
+  counts; never a medication name, dose or reason) in a tracked background task drained at
+  shutdown; MCP calls use the JSONL audit log (§9).
+- **Bounded input.** HTTP bodies are limited to 8 MiB, lists to 100 entries (also the current
+  FHIR entries per list), decisions to 1000 and bundles to 5000 entries; malformed JSON (including
+  `NaN`) is a 400, never a 500.
+
+See `docs/guides/MEDICATION_RECONCILIATION_GUIDE.md`.

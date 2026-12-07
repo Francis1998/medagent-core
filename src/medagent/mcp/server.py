@@ -72,7 +72,10 @@ SERVER_INSTRUCTIONS = (
     "medagent-core exposes deterministic, offline medication-safety tools for RESEARCH USE "
     "ONLY. Typical flow: parse_fhir_bundle, then screen_medications with its "
     "screening_input; use check_drug_interactions for a quick interaction-only pass and "
-    "list_safety_controls to explain coverage. Findings are advisory for clinician review: "
+    "list_safety_controls to explain coverage. For clinical calculators, use "
+    "check_calculator_readiness and calculate_from_fhir to fill inputs from a FHIR bundle "
+    "(clinician inputs go in overrides) or run_calculator with raw values. Findings are "
+    "advisory for clinician review: "
     "never present them as prescriptions or treatment orders, and never treat an empty "
     "result as evidence of safety."
 )

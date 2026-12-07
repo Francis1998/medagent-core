@@ -158,6 +158,9 @@ and `results/rubric_eval.md`. See [docs/guides/RUBRIC_EVAL_GUIDE.md](docs/guides
 | `/trials/eligibility` | POST | Research-only clinical-trial pre-screen: criterion-level statuses and ranked trials (no LLM or API keys needed) |
 | `/calculators` | GET | Research-only clinical calculators with their input specs (units, ranges, choices) |
 | `/calculators/{id}` | GET / POST | Full calculator specification / compute it from `{"inputs": {...}}` (no LLM or API keys needed) |
+| `/calculators/{id}/from-fhir` | POST | Fill the calculator from one patient's FHIR R4 Bundle with per-input provenance; clinician inputs via `overrides` |
+| `/calculators/from-fhir` | POST | Which calculators a FHIR R4 Bundle can fill, and what each still needs |
+| `/medication-reconciliation` | POST | Research-only medication reconciliation: history vs orders (JSON or FHIR R4), discrepancies awaiting clinician decisions, safety screen of the proposed list (no LLM or API keys needed) |
 | `/docs` | GET | Swagger UI |
 | `/redoc` | GET | ReDoc API docs |
 
@@ -186,6 +189,25 @@ Compute a clinical score from raw values with units (see
 curl -s -X POST http://localhost:8000/calculators/ckd_epi_2021 \
   -H "Content-Type: application/json" \
   -d '{"inputs": {"creatinine": {"value": 1.3, "unit": "mg/dL"}, "age": 67, "sex": "female"}}'
+```
+
+Or fill it straight from a FHIR R4 Bundle, with provenance for every input (see
+[docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md)):
+
+```bash
+curl -s -X POST http://localhost:8000/calculators/ckd_epi_2021/from-fhir \
+  -H "Content-Type: application/json" \
+  -d "{\"bundle\": $(cat examples/calculators/patient-bundle.json), \"as_of\": \"2026-12-06T09:00:00Z\"}" \
+  | jq '{status, score: .result.score, creatinine: .inputs.creatinine.evidence[0]}'
+```
+
+Reconcile a synthetic home medication list with admission orders (see
+[docs/guides/MEDICATION_RECONCILIATION_GUIDE.md](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md);
+every discrepancy stays `unresolved` until a clinician decision is sent back):
+
+```bash
+curl -s -X POST http://localhost:8000/medication-reconciliation \
+  -H "Content-Type: application/json" -d @examples/medrec/admission-lists.json
 ```
 
 ---
