@@ -6,7 +6,11 @@ from typing import Any
 
 import pytest
 
-from medagent.calculators.fhir_inputs import FhirCalculatorInputError, calculate_from_fhir
+from medagent.calculators.fhir_inputs import (
+    FhirCalculatorInputError,
+    calculate_from_fhir,
+    calculate_from_fhir_request,
+)
 from tests.unit.calculators.fhir_builders import (
     AS_OF,
     ICD10CM,
@@ -197,7 +201,9 @@ def test_medication_inputs_are_never_false_by_absence() -> None:
     brand = report(run("has_bled", medication("Plavix 75 mg tablet")), "antiplatelet_or_nsaid")
     assert brand["status"] == "needs_clinician_input"
     with pytest.raises(FhirCalculatorInputError):
-        run("has_bled", medication_list_complete=True)
+        calculate_from_fhir_request(
+            {"bundle": bundle(), "medication_list_complete": True}, calculator_id="has_bled"
+        )
 
 
 def test_z86_73_is_ambiguous_for_stroke_only_criteria() -> None:

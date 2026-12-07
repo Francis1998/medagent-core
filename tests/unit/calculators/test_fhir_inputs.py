@@ -38,7 +38,7 @@ TROPONIN = obs(
     "ng/mL",
     ucum="ng/mL",
     referenceRange=[{"high": {"value": 0.04, "unit": "ng/mL", "system": UCUM, "code": "ng/mL"}}],
-)
+)  # normalised to 90 ng/L with an upper reference limit of 40 ng/L
 SI_LABS = {
     "creatinine": {"value": 168, "unit": "µmol/L"},
     "bilirubin": {"value": 42.75, "unit": "µmol/L"},
@@ -100,6 +100,7 @@ CASES: dict[str, tuple[list[dict[str, Any]], dict[str, Any], dict[str, bool], di
     "perc": (
         [*vitals(), condition(ICD10CM, "Z86.711"), medication("Estradiol 1 mg tablet")],
         {
+            "oxygen_saturation": 93,
             "unilateral_leg_swelling": False,
             "hemoptysis": False,
             "recent_surgery_or_trauma": False,
@@ -124,6 +125,7 @@ CASES: dict[str, tuple[list[dict[str, Any]], dict[str, Any], dict[str, bool], di
             "pe_most_likely_diagnosis": True,
             "immobilization_or_recent_surgery": False,
             "hemoptysis": False,
+            "malignancy": True,
         },
         {},
         {"heart_rate": 112, "malignancy": True, "previous_dvt_or_pe": True}
@@ -152,7 +154,7 @@ CASES: dict[str, tuple[list[dict[str, Any]], dict[str, Any], dict[str, bool], di
             condition(ICD10CM, "F10.20"),
             medication("Aspirin 81 mg tablet"),
         ],
-        {"uncontrolled_hypertension": False, "labile_inr": False},
+        {"uncontrolled_hypertension": False, "labile_inr": False, "alcohol_excess": True},
         {},
         {"age": 72, "stroke_history": True, "bleeding_history": True}
         | {"abnormal_renal_function": True, "abnormal_liver_function": True}
@@ -176,7 +178,7 @@ CASES: dict[str, tuple[list[dict[str, Any]], dict[str, Any], dict[str, bool], di
         },
         {},
         {"age": 72, "hypertension": True, "diabetes": True, "hypercholesterolemia": True}
-        | {"atherosclerotic_disease": True, "troponin": 0.09, "troponin_uln": 0.04}
+        | {"atherosclerotic_disease": True, "troponin": 90, "troponin_uln": 40}
         | {"history": "moderately_suspicious", "ecg": "normal", "smoking": False}
         | {"family_history": False, "obesity": False},
     ),

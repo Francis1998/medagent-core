@@ -17,7 +17,7 @@ from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 CALCULATOR_IDS: list[str] = sorted(CALCULATORS_BY_ID)
 MAX_BUNDLE_ENTRIES = 5000
 AS_OF_PATTERN = (
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?"
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?"
     r"(Z|[+-][0-9]{2}:[0-9]{2})$"
 )
 INPUT_STATUSES = ["filled", "override", "defaulted", "missing", "needs_clinician_input"]
@@ -78,13 +78,8 @@ _OPTION_PROPERTIES: dict[str, Any] = {
         "type": "boolean",
         "default": False,
         "description": "Assert that the bundle holds the patient's complete problem list, so a "
-        "history input without a matching Condition is false instead of missing.",
-    },
-    "medication_list_complete": {
-        "type": "boolean",
-        "default": False,
-        "description": "Assert that the bundle holds every current medication, so a medication "
-        "input without a match is false instead of missing.",
+        "history input without a matching Condition is false instead of missing (ignored for "
+        "paginated bundles or Conditions the mapping cannot classify).",
     },
     "patient_ref": {
         "type": "string",
@@ -168,7 +163,6 @@ _OPTIONS = _object(
             {name: {"type": "integer"} for name in LOOKBACK_CATEGORIES},
         ),
         "problem_list_complete": {"type": "boolean"},
-        "medication_list_complete": {"type": "boolean"},
     }
 )
 _COMMON_OUTPUT: dict[str, Any] = {

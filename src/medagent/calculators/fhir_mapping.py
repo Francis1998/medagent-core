@@ -11,9 +11,11 @@ Every input of every registered calculator has exactly one source:
   (``referenceRange.high``) of the Observation selected for another input.
 * :class:`ConditionSource` - ``Condition`` resources matched by SNOMED CT
   concept or ICD-10-CM code prefix.
-* :class:`MedicationSource` - current medications matched by ingredient name.
-* :class:`ClinicianSource` - clinician judgement or bedside findings that are
-  never inferred from data and must be supplied as overrides.
+* :class:`MedicationSource` - current medications matched by ingredient name
+  (a match sets the input true; no match never makes it false).
+* :class:`ClinicianSource` - clinician judgement, bedside findings and criteria
+  that coded data cannot establish; never inferred, supplied as overrides. A
+  ``hint`` shows the related FHIR data without using it.
 
 The tables are data, so the guide and the tests enumerate every code used.
 """
@@ -69,8 +71,8 @@ class ObservationSource:
     ``select`` is ``latest`` (most recent valid value) or ``earliest`` (the first
     valid value in the window, for an "initial" measurement). ``unit_synonyms``
     are recorded spellings that mean the calculator's canonical unit;
-    ``keep_recorded_unit`` keeps the value in its recorded mass-concentration
-    unit (troponin, whose upper reference limit is converted to that unit).
+    ``common_unit`` converts values (and the upper reference limit) of an input
+    without a calculator unit to one unit, e.g. troponin to ng/L.
     """
 
     codes: tuple[LoincCode, ...]
@@ -78,7 +80,7 @@ class ObservationSource:
     select: str = "latest"
     unit_synonyms: tuple[str, ...] = ()
     dimensionless: bool = False
-    keep_recorded_unit: bool = False
+    common_unit: str | None = None
 
     @property
     def code_values(self) -> tuple[str, ...]:
@@ -112,8 +114,10 @@ class CodeSet:
 
     ICD-10-CM codes are hierarchical, so ``I50`` matches ``I50.9`` and ``I5022``;
     ``icd10cm_ranges`` are inclusive three-character category ranges and
-    ``icd10cm_exclude`` removes prefixes from the match. SNOMED CT matching is
-    exact (no subsumption): listed concepts only.
+    ``icd10cm_exclude`` removes prefixes from the match. ``icd10cm_ambiguous``
+    codes suggest the criterion without establishing it (e.g. ``Z86.73``, TIA or
+    cerebral infarction): they need clinician confirmation. SNOMED CT matching
+    is exact (no subsumption): listed concepts only.
     """
 
     id: str
@@ -122,6 +126,7 @@ class CodeSet:
     icd10cm: tuple[tuple[str, str], ...] = ()
     icd10cm_ranges: tuple[tuple[str, str, str], ...] = ()
     icd10cm_exclude: tuple[str, ...] = ()
+    icd10cm_ambiguous: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,8 +135,10 @@ class ConditionSource:
 
     ``history`` inputs ("prior stroke") count a matching Condition whatever its
     clinicalStatus (a resolved stroke is still a prior stroke); current inputs
-    count only clinicalStatus active, recurrence or relapse. ``absent`` says what
-    no matching Condition means: ``false_if_list_complete`` (false only when the
+    count only clinicalStatus active, recurrence or relapse; ``current_code_set``
+    adds codes that count only while active (e.g. anaemia as a current bleeding
+    predisposition next to a history of major bleeding). ``absent`` says what no
+    matching Condition means: ``false_if_list_complete`` (false only when the
     caller asserts ``problem_list_complete``) or ``needs_clinician_input`` (the
     published definition has criteria that coded diagnoses cannot show).
     """
@@ -139,6 +146,7 @@ class ConditionSource:
     code_set: CodeSet
     history: bool
     absent: str = ABSENT_IF_LIST_COMPLETE
+    current_code_set: CodeSet | None = None
 
     def describe(self) -> str:
         statuses = (
@@ -146,6 +154,8 @@ class ConditionSource:
             if self.history
             else ("clinicalStatus active, recurrence or relapse")
         )
+        if self.current_code_set is not None:
+            statuses += f", or code set {self.current_code_set.id} while active"
         absent = (
             "false when problem_list_complete is true, else missing"
             if self.absent == ABSENT_IF_LIST_COMPLETE
@@ -156,26 +166,33 @@ class ConditionSource:
 
 @dataclass(frozen=True)
 class MedicationSource:
-    """A current medication (active/on-hold) whose name contains one of ``ingredients``."""
+    """A current medication (active/on-hold) whose name contains one of ``ingredients``.
+
+    A match sets the input true. No match never sets it false: brand names and
+    unlisted ingredients are not recognised, so the clinician confirms absence.
+    """
 
     id: str
     label: str
     ingredients: tuple[str, ...]
-    absent: str = ABSENT_IF_LIST_COMPLETE
 
     def describe(self) -> str:
         return (
-            f"current MedicationRequest/MedicationStatement naming {self.label}; none -> false "
-            "when medication_list_complete is true and every current medication is named, "
-            "else missing"
+            f"current MedicationRequest/MedicationStatement in use at as_of naming "
+            f"{self.label}; none -> needs clinician input"
         )
 
 
 @dataclass(frozen=True)
 class ClinicianSource:
-    """Clinician judgement or bedside findings: never inferred, supplied as an override."""
+    """Clinician judgement or a criterion coded data cannot establish: never inferred.
+
+    ``hint`` names FHIR data related to the criterion; it is shown as evidence for
+    the clinician but never used as the value.
+    """
 
     why: str
+    hint: ObservationSource | ConditionSource | None = None
 
     def describe(self) -> str:
         return f"needs clinician input: {self.why}"
@@ -301,7 +318,7 @@ TROPONIN = ObservationSource(
     ),
     "troponin",
     select="earliest",
-    keep_recorded_unit=True,
+    common_unit="ng/L",
 )
 
 
@@ -389,6 +406,8 @@ STROKE = CodeSet(
         ("I69.0", "Sequelae of nontraumatic subarachnoid hemorrhage"),
         ("I69.1", "Sequelae of nontraumatic intracerebral hemorrhage"),
         ("I69.3", "Sequelae of cerebral infarction"),
+    ),
+    icd10cm_ambiguous=(
         ("Z86.73", "Personal history of TIA and cerebral infarction without residual deficits"),
     ),
 )
@@ -430,6 +449,9 @@ ATHEROSCLEROTIC_DISEASE = CodeSet(
         ("I70.2", "Atherosclerosis of native arteries of the extremities"),
         ("I73.9", "Peripheral vascular disease, unspecified"),
     ),
+    icd10cm_ambiguous=(
+        ("Z86.73", "Personal history of TIA and cerebral infarction without residual deficits"),
+    ),
 )
 HYPERCHOLESTEROLEMIA = CodeSet(
     "hypercholesterolemia",
@@ -465,15 +487,6 @@ MALIGNANCY = CodeSet(
         ("C45", "C96", "Malignant neoplasms C45-C96"),
     ),
 )
-DIALYSIS = CodeSet(
-    "dialysis",
-    "Dependence on renal dialysis",
-    snomed=(
-        ("105502003", "Dependence on renal dialysis"),
-        ("714152005", "Chronic kidney disease stage 5 on dialysis"),
-    ),
-    icd10cm=(("Z99.2", "Dependence on renal dialysis"),),
-)
 RENAL_DISEASE = CodeSet(
     "abnormal_renal_function",
     "Chronic dialysis, kidney transplant or end-stage renal disease",
@@ -502,14 +515,12 @@ CIRRHOSIS = CodeSet(
         ("K74.6", "Other and unspecified cirrhosis of liver"),
     ),
 )
-BLEEDING = CodeSet(
-    "bleeding_history",
-    "Major bleeding or predisposition to bleeding (anaemia, thrombocytopenia)",
+MAJOR_BLEEDING = CodeSet(
+    "major_bleeding",
+    "Prior major bleeding",
     snomed=(
         ("74474003", "Gastrointestinal hemorrhage"),
         ("274100004", "Cerebral hemorrhage"),
-        ("271737000", "Anemia"),
-        ("302215000", "Thrombocytopenic disorder"),
     ),
     icd10cm=(
         ("K92.0", "Hematemesis"),
@@ -519,27 +530,28 @@ BLEEDING = CodeSet(
         ("I61", "Nontraumatic intracerebral hemorrhage"),
         ("I62", "Other and unspecified nontraumatic intracranial hemorrhage"),
         ("D62", "Acute posthemorrhagic anemia"),
-        ("D69.6", "Thrombocytopenia, unspecified"),
     ),
-    icd10cm_ranges=(("D50", "D64", "Anaemias D50-D64"),),
 )
-ALCOHOL_USE_DISORDER = CodeSet(
-    "alcohol_use_disorder",
-    "Alcohol abuse or dependence",
-    snomed=(("7200002", "Alcoholism"), ("15167005", "Harmful pattern of use of alcohol")),
-    icd10cm=(("F10.1", "Alcohol abuse"), ("F10.2", "Alcohol dependence")),
+BLEEDING_PREDISPOSITION = CodeSet(
+    "bleeding_predisposition",
+    "Current predisposition to bleeding (anaemia, thrombocytopenia)",
+    snomed=(
+        ("271737000", "Anemia"),
+        ("302215000", "Thrombocytopenic disorder"),
+    ),
+    icd10cm=(("D69.6", "Thrombocytopenia, unspecified"),),
+    icd10cm_ranges=(("D50", "D64", "Anaemias D50-D64"),),
 )
 
 CODE_SETS: tuple[CodeSet, ...] = (
-    ALCOHOL_USE_DISORDER,
     ATHEROSCLEROTIC_DISEASE,
-    BLEEDING,
+    BLEEDING_PREDISPOSITION,
     CIRRHOSIS,
     DIABETES,
-    DIALYSIS,
     HEART_FAILURE,
     HYPERCHOLESTEROLEMIA,
     HYPERTENSION,
+    MAJOR_BLEEDING,
     MALIGNANCY,
     RENAL_DISEASE,
     STROKE,
@@ -650,11 +662,17 @@ MAPPINGS: dict[str, dict[str, Source]] = {
             CIRRHOSIS, history=False, absent=ABSENT_NEEDS_CLINICIAN
         ),
         "stroke_history": ConditionSource(STROKE, history=True),
-        "bleeding_history": ConditionSource(BLEEDING, history=True, absent=ABSENT_NEEDS_CLINICIAN),
+        "bleeding_history": ConditionSource(
+            MAJOR_BLEEDING,
+            history=True,
+            absent=ABSENT_NEEDS_CLINICIAN,
+            current_code_set=BLEEDING_PREDISPOSITION,
+        ),
         "labile_inr": _clinician("INR stability or time in therapeutic range over months"),
         "antiplatelet_or_nsaid": ANTIPLATELET_OR_NSAID,
-        "alcohol_excess": ConditionSource(
-            ALCOHOL_USE_DISORDER, history=False, absent=ABSENT_NEEDS_CLINICIAN
+        "alcohol_excess": _clinician(
+            ">= 8 drinks a week is a consumption history that an alcohol use disorder code "
+            "does not establish"
         ),
     },
     "heart": {
@@ -676,7 +694,10 @@ MAPPINGS: dict[str, dict[str, Source]] = {
         "inr": INR,
         "creatinine": CREATININE,
         "sodium": SODIUM,
-        "dialysis": ConditionSource(DIALYSIS, history=False, absent=ABSENT_NEEDS_CLINICIAN),
+        "dialysis": _clinician(
+            "two or more dialysis sessions (or >= 24 h of CVVHD) in the past 7 days, which a "
+            "dialysis-dependence code does not establish"
+        ),
     },
     "news2": {
         "respiratory_rate": RESPIRATORY_RATE,
@@ -691,7 +712,10 @@ MAPPINGS: dict[str, dict[str, Source]] = {
     "perc": {
         "age": AGE,
         "heart_rate": HEART_RATE,
-        "oxygen_saturation": OXYGEN_SATURATION,
+        "oxygen_saturation": ClinicianSource(
+            "PERC requires SpO2 measured on room air, which FHIR readings do not establish",
+            hint=OXYGEN_SATURATION,
+        ),
         "unilateral_leg_swelling": _clinician(_EXAM),
         "hemoptysis": _clinician(_HISTORY_TAKING),
         "recent_surgery_or_trauma": _clinician("surgery or trauma within 4 weeks"),
@@ -712,6 +736,10 @@ MAPPINGS: dict[str, dict[str, Source]] = {
         ),
         "previous_dvt_or_pe": ConditionSource(VENOUS_THROMBOEMBOLISM, history=True),
         "hemoptysis": _clinician(_HISTORY_TAKING),
-        "malignancy": ConditionSource(MALIGNANCY, history=False),
+        "malignancy": ClinicianSource(
+            "Wells counts cancer treated within the past 6 months or receiving palliative "
+            "care, which a diagnosis code does not show",
+            hint=ConditionSource(MALIGNANCY, history=False),
+        ),
     },
 }

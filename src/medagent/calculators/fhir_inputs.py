@@ -22,7 +22,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from medagent.calculators.base import (
@@ -36,6 +36,7 @@ from medagent.calculators.base import (
 )
 from medagent.calculators.fhir_mapping import (
     ABSENT_NEEDS_CLINICIAN,
+    CODE_SETS,
     ICD10CM,
     LOINC,
     LOOKBACK_CATEGORIES,
@@ -66,7 +67,13 @@ from medagent.mcp.tools import (
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 from medagent.safety.fhir_medication_request_adapter import FhirMedicationRequestAdapter
 from medagent.safety.pii_hasher import hash_pii
-from medagent.trials.facts import _birth_range, _quantity_unit, code_key, completed_years
+from medagent.trials.facts import (
+    BirthRange,
+    _birth_range,
+    _quantity_unit,
+    code_key,
+    completed_years,
+)
 from medagent.trials.screening import _has_lone_surrogate, canonical_json
 from medagent.trials.units import convert
 
@@ -92,6 +99,10 @@ EXCLUSION_REASONS = (
     "unconfirmed",
     "inactive",
     "no_clinical_status",
+    "not_whole_number",
+    "uncertain_onset",
+    "ambiguous_code",
+    "ended_before_as_of",
 )
 _FINAL_STATUSES = frozenset({"final", "amended", "corrected"})
 _OBSERVATION_STATUSES = frozenset(
@@ -106,10 +117,13 @@ _UNCONFIRMED = frozenset({"unconfirmed", "provisional", "differential"})
 _FHIR_ID = re.compile(r"[A-Za-z0-9\-.]{1,64}")
 _ICD10CM_CODE = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?")
 _DATE_TIME = re.compile(
-    r"([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]+)?)?"
+    r"([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?"
     r"(Z|[+-][0-9]{2}:[0-9]{2})?)?)?)?"
 )
+_LOINC_CODE = re.compile(r"[0-9]{1,8}-[0-9]")
 _RANGE_TYPES = frozenset({"normal"})
+_SUBJECT_TYPES = frozenset({"Observation", "Condition", "MedicationRequest", "MedicationStatement"})
+_MAPPED_SNOMED = frozenset(concept for code_set in CODE_SETS for concept, _ in code_set.snomed)
 _DISPLAY_LIMIT = 120
 
 
@@ -137,10 +151,24 @@ def _offset(text: str) -> timezone:
     return timezone(sign * timedelta(hours=int(text[1:3]), minutes=int(text[4:6])))
 
 
+def _microseconds(fraction: str | None) -> int | None:
+    """Fractional seconds as microseconds; None beyond microsecond precision."""
+    if fraction is None:
+        return 0
+    return int(fraction.ljust(6, "0")) if len(fraction) <= 6 else None
+
+
 def parse_instant(value: Any) -> datetime | None:
-    """An RFC 3339 date-time with a UTC offset (``as_of``), else None."""
+    """An RFC 3339 date-time with a UTC offset (``as_of``), else None.
+
+    Fractional seconds are kept to the microsecond; finer precision is rejected
+    rather than truncated, so ordering and the after-``as_of`` check stay exact.
+    """
     match = _DATE_TIME.fullmatch(value) if isinstance(value, str) else None
-    if match is None or match[4] is None or match[7] is None:
+    if match is None or match[4] is None or match[8] is None:
+        return None
+    microsecond = _microseconds(match[7])
+    if microsecond is None:
         return None
     try:
         return datetime(
@@ -150,7 +178,8 @@ def parse_instant(value: Any) -> datetime | None:
             int(match[4]),
             int(match[5]),
             int(match[6] or 0),
-            tzinfo=_offset(match[7]),
+            microsecond,
+            tzinfo=_offset(match[8]),
         )
     except ValueError:
         return None
@@ -158,41 +187,66 @@ def parse_instant(value: Any) -> datetime | None:
 
 @dataclass(frozen=True)
 class Moment:
-    """When a value was recorded: an aware instant (day precision = local midnight)."""
+    """When a value was recorded: the earliest (``at``) and latest possible instants.
+
+    A date-time is exact (``latest == at``); a date is the whole day in ``as_of``'s
+    offset (``at`` its first instant, ``latest`` the start of the next day); a
+    partial date (``YYYY`` or ``YYYY-MM``, Conditions and medications only) the
+    whole year or month.
+    """
 
     at: datetime
     precision: str
     element: str
+    latest: datetime
 
     def text(self) -> str:
+        if self.precision == "year":
+            return f"{self.at.year:04d}"
+        if self.precision == "month":
+            return f"{self.at.year:04d}-{self.at.month:02d}"
         if self.precision == "day":
             return self.at.date().isoformat()
         return self.at.isoformat()
 
 
-def _moment(value: Any, element: str, tz: timezone) -> Moment | str | None:
+def _moment(
+    value: Any, element: str, tz: timezone, *, partial: bool = False
+) -> Moment | str | None:
     """Parse a FHIR date/dateTime/instant: a Moment, a problem code, or None when absent.
 
-    A date without a time is placed at the start of that day in ``as_of``'s offset,
-    the earliest moment it can denote, so it never looks more recent than it is.
+    A date without a time spans that day in ``as_of``'s offset. A year or a
+    year-month is ``imprecise_effective_time`` unless ``partial`` allows it (then
+    it spans the year or month). A time needs a UTC offset (FHIR requires one).
     """
     if value is None:
         return None
     match = _DATE_TIME.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         return "no_effective_time"
-    if match[3] is None:
-        return "imprecise_effective_time"
     try:
+        if match[3] is None:
+            if not partial:
+                return "imprecise_effective_time"
+            year = int(match[1])
+            if match[2] is None:
+                start = datetime(year, 1, 1, tzinfo=tz)
+                return Moment(start, "year", element, start.replace(year=year + 1))
+            month = int(match[2])
+            start = datetime(year, month, 1, tzinfo=tz)
+            following = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=tz)
+            return Moment(start, "month", element, following)
         if match[4] is None:
-            day = date(int(match[1]), int(match[2]), int(match[3]))
-            return Moment(datetime(day.year, day.month, day.day, tzinfo=tz), "day", element)
-        if match[7] is None:
-            return "no_effective_time"  # FHIR requires a UTC offset with a time
+            start = datetime(int(match[1]), int(match[2]), int(match[3]), tzinfo=tz)
+            return Moment(start, "day", element, start + timedelta(days=1))
+        if match[8] is None:
+            return "no_effective_time"
         instant = parse_instant(value)
-    except ValueError:
+    except (OverflowError, ValueError):
         return "no_effective_time"
-    return Moment(instant, "time", element) if instant is not None else "no_effective_time"
+    if instant is None:
+        return "no_effective_time"
+    return Moment(instant, "time", element, instant)
 
 
 def _observation_moment(resource: Mapping[str, Any], tz: timezone) -> Moment | str:
@@ -276,6 +330,8 @@ class ObservationRecord:
     reference_high: Decimal | None
     reference_high_unit: str | None
     reference_high_unit_label: str | None
+    reference_high_state: str = "none"
+    encounter: str | None = None
 
 
 @dataclass(frozen=True)
@@ -298,7 +354,8 @@ class MedicationRecord:
     name: str
     tokens: frozenset[str]
     status: str | None
-    recorded: Moment | None
+    start: Moment | None
+    end: Moment | None
 
 
 @dataclass
@@ -312,8 +369,21 @@ class PatientRecord:
     conditions: list[ConditionRecord] = field(default_factory=list)
     medications: list[MedicationRecord] = field(default_factory=list)
     unnamed_medications: int = 0
+    unclassifiable_conditions: int = 0
     paginated: bool = False
+    birth: BirthRange | None = None
     notes: list[str] = field(default_factory=list)
+
+    def when(self, moment: Moment | None) -> tuple[str | None, float | None]:
+        """(time text, age in hours at as_of) for output, or (None, None) when absent or
+        when the time could fall on the patient's date of birth."""
+        if moment is None:
+            return None, None
+        first = moment.at.date()
+        last = max(first, (moment.latest - timedelta(microseconds=1)).date())
+        if self.birth is not None and first <= self.birth.latest and last >= self.birth.earliest:
+            return None, None
+        return moment.text(), _age_hours(self.as_of, moment)
 
 
 class _Reader:
@@ -368,8 +438,7 @@ class _Reader:
         has_value = value is not None
         comparator = quantity.get("comparator")
         unit = _quantity_unit(quantity) if quantity else None
-        high: Decimal | None = None
-        high_unit: str | None = None
+        candidates: list[tuple[Decimal | None, str | None, bool]] = []
         ranges = element.get("referenceRange")
         for entry in ranges if isinstance(ranges, list) else []:
             if not isinstance(entry, dict) or not isinstance(entry.get("high"), dict):
@@ -377,9 +446,24 @@ class _Reader:
             range_type = _status_code(entry.get("type"), _RANGE_TYPES)
             if range_type not in (None, "normal"):
                 continue
-            high = _decimal(entry["high"].get("value"))
-            high_unit = _quantity_unit(entry["high"])
-            break
+            qualified = bool(entry.get("appliesTo")) or entry.get("age") is not None
+            candidates.append(
+                (_decimal(entry["high"].get("value")), _quantity_unit(entry["high"]), qualified)
+            )
+        # One unqualified limit is used; sex- or age-specific or disagreeing limits are
+        # left to the clinician rather than picked by array order.
+        state = "none"
+        high: Decimal | None = None
+        high_unit: str | None = None
+        if candidates:
+            distinct = {(value, unit) for value, unit, _ in candidates}
+            if len(distinct) == 1 and not any(qualified for *_, qualified in candidates):
+                state = "ok"
+                high, high_unit = candidates[0][0], candidates[0][1]
+            else:
+                state = "ambiguous"
+        encounter = resource.get("encounter")
+        reference = encounter.get("reference") if isinstance(encounter, dict) else None
         return ObservationRecord(
             resource_id=self.resource_id(resource),
             code=code,
@@ -396,6 +480,8 @@ class _Reader:
             reference_high=high,
             reference_high_unit=high_unit,
             reference_high_unit_label=self.text(high_unit),
+            reference_high_state=state,
+            encounter=reference if isinstance(reference, str) and reference else None,
         )
 
     def observations(self, resource: Mapping[str, Any]) -> list[ObservationRecord]:
@@ -429,7 +515,9 @@ class _Reader:
                         resource=resource,
                         code=code,
                         display=display or _concept_text(component.get("code")),
-                        panel_code=own[0][0] if own else None,
+                        panel_code=(
+                            own[0][0] if own and _LOINC_CODE.fullmatch(own[0][0]) else None
+                        ),
                         status=status,
                         moment=moment,
                     )
@@ -453,7 +541,7 @@ class _Reader:
             ("onsetPeriod.start", period.get("start") if isinstance(period, dict) else None),
             ("recordedDate", resource.get("recordedDate")),
         ):
-            parsed = _moment(value, element, self._tz)
+            parsed = _moment(value, element, self._tz, partial=True)
             if isinstance(parsed, Moment):
                 recorded = parsed
                 break
@@ -467,18 +555,22 @@ class _Reader:
             recorded=recorded,
         )
 
-    def medication_moment(self, resource: Mapping[str, Any]) -> Moment | None:
+    def medication_period(self, resource: Mapping[str, Any]) -> tuple[Moment | None, ...]:
+        """(start, end) of a medication: authoredOn or the effective start, period end."""
         period = resource.get("effectivePeriod")
+        period = period if isinstance(period, dict) else {}
+        start: Moment | None = None
         for element, value in (
             ("authoredOn", resource.get("authoredOn")),
             ("effectiveDateTime", resource.get("effectiveDateTime")),
-            ("effectivePeriod.start", period.get("start") if isinstance(period, dict) else None),
-            ("dateAsserted", resource.get("dateAsserted")),
+            ("effectivePeriod.start", period.get("start")),
         ):
-            parsed = _moment(value, element, self._tz)
+            parsed = _moment(value, element, self._tz, partial=True)
             if isinstance(parsed, Moment):
-                return parsed
-        return None
+                start = parsed
+                break
+        end = _moment(period.get("end"), "effectivePeriod.end", self._tz, partial=True)
+        return start, end if isinstance(end, Moment) else None
 
 
 def _concept_text(concept: Any) -> str | None:
@@ -518,7 +610,10 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
     tz = as_of.tzinfo if isinstance(as_of.tzinfo, timezone) else timezone.utc
     reader = _Reader(clean, tz)
     record = PatientRecord(
-        as_of=as_of, patient_id_hash=str(parsed["patient_id_hash"]), patient=patient
+        as_of=as_of,
+        patient_id_hash=str(parsed["patient_id_hash"]),
+        patient=patient,
+        birth=_birth_range(patient.get("birthDate"), date.max) if patient else None,
     )
     links = bundle.get("link")
     record.paginated = isinstance(links, list) and any(
@@ -528,18 +623,40 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
     if record.paginated:
         record.notes.append(
             "the bundle is paginated (link next/previous): resources on other pages are not "
-            "seen, so problem_list_complete and medication_list_complete are ignored"
+            "seen, so problem_list_complete is ignored"
         )
+    # The single-patient check validates the subjects that are present; a clinical
+    # resource without one cannot be attributed to the patient, so it is not used.
+    owned: list[dict[str, Any]] = []
+    subjectless = 0
     for entry in entries:
+        resource = entry.get("resource", {})
+        if resource.get("resourceType") in _SUBJECT_TYPES and not isinstance(
+            resource.get("subject"), dict
+        ):
+            subjectless += 1
+            continue
+        owned.append(entry)
+    if subjectless:
+        record.notes.append(
+            f"excluded {subjectless} Observation, Condition or medication resource(s) without a "
+            "subject reference: they cannot be attributed to the patient"
+        )
+    for entry in owned:
         resource = entry.get("resource", {})
         resource_type = resource.get("resourceType")
         if resource_type == "Observation":
             for reading in reader.observations(resource):
                 record.observations.setdefault(reading.code, []).append(reading)
         elif resource_type == "Condition":
-            record.conditions.append(reader.condition(resource))
+            condition = reader.condition(resource)
+            record.conditions.append(condition)
+            if condition.verification_status not in ("entered-in-error", "refuted") and not (
+                _classifiable(condition)
+            ):
+                record.unclassifiable_conditions += 1
 
-    selected, medication_notes = _select_medication_resources(entries, include_proposed=False)
+    selected, medication_notes = _select_medication_resources(owned, include_proposed=False)
     record.notes.extend(medication_notes)
     for entry, prepared in zip(
         selected, _prepare_medication_resources(selected, entries), strict=True
@@ -551,6 +668,7 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
             continue
         resource = entry.get("resource", {})
         status = resource.get("status")
+        start, end = reader.medication_period(resource)
         record.medications.append(
             MedicationRecord(
                 resource_type=str(resource.get("resourceType")),
@@ -558,15 +676,35 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
                 name=cleaned,
                 tokens=frozenset(re.findall(r"[a-z0-9]+", name.lower())),
                 status=status.lower() if isinstance(status, str) else None,
-                recorded=reader.medication_moment(resource),
+                start=start,
+                end=end,
             )
         )
     if record.unnamed_medications:
         record.notes.append(
             f"{record.unnamed_medications} current medication(s) could not be named (code-only "
-            "or unresolvable reference), so medication inputs cannot confirm an absence"
+            "or unresolvable reference) and are not matched to medication inputs"
+        )
+    if record.unclassifiable_conditions:
+        record.notes.append(
+            f"{record.unclassifiable_conditions} Condition(s) carry no ICD-10-CM code and no "
+            "mapped SNOMED CT concept, so problem_list_complete cannot prove an absence"
         )
     return record
+
+
+def _classifiable(condition: ConditionRecord) -> bool:
+    """True when the mapping can tell whether a Condition belongs to each code set.
+
+    ICD-10-CM codes are hierarchical, so a well-formed code is classified by prefix;
+    SNOMED CT is matched without subsumption, so only mapped concepts are known (an
+    unmapped concept could be a descendant of a mapped one).
+    """
+    return any(
+        (system == ICD10CM and _ICD10CM_CODE.fullmatch(code) is not None)
+        or (system == SNOMED and code in _MAPPED_SNOMED)
+        for system, code, _ in condition.codings
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -655,30 +793,36 @@ class InputReport:
 
 @dataclass(frozen=True)
 class _Reading:
-    """A reading that passed every check, with its canonical value."""
+    """A reading that passed every check, with its canonical value.
+
+    ``key`` decides whether two readings at the same time agree: the canonical
+    value, plus the LOINC code and upper reference limit for troponin.
+    """
 
     record: ObservationRecord
     moment: Moment
-    age_hours: float
     canonical: Any
     unit: str | None
-    rounded: bool
+    key: tuple[Any, ...]
 
 
 def _age_hours(as_of: datetime, moment: Moment) -> float:
     return round((as_of - moment.at).total_seconds() / 3600, 2)
 
 
-def _excluded(reading: ObservationRecord, reason: str, detail: str, as_of: datetime) -> Evidence:
+def _excluded(
+    reading: ObservationRecord, reason: str, detail: str, record: PatientRecord
+) -> Evidence:
     moment = reading.moment if isinstance(reading.moment, Moment) else None
+    time, age = record.when(moment)
     return Evidence(
         resource_type="Observation",
         resource_id=reading.resource_id,
         system=LOINC,
         code=reading.code,
         display=reading.display,
-        time=moment.text() if moment else None,
-        age_hours=_age_hours(as_of, moment) if moment else None,
+        time=time,
+        age_hours=age,
         status=reading.status,
         value=_plain(reading.value),
         unit=reading.unit_label,
@@ -702,10 +846,9 @@ def _canonical(
     value: Decimal = reading.value
     unit: str | None = reading.unit
     blank = unit is None or not unit.strip()
-    if source.keep_recorded_unit:
-        if blank or convert(value, unit, "ng/L") is None:
-            return None
-        return float(value), reading.unit_label
+    if source.common_unit is not None:
+        converted = None if blank else convert(value, unit, source.common_unit)
+        return None if converted is None else (float(converted), source.common_unit)
     if source.dimensionless:
         if blank or _unit_key(str(unit)) in {_unit_key(u) for u in SCORE_UNITS}:
             return float(value), None
@@ -727,97 +870,110 @@ def _canonical(
     return None
 
 
+def _reference_limit(reading: ObservationRecord, unit: str) -> float | None:
+    """The reading's single unqualified upper reference limit in ``unit``, if any."""
+    if reading.reference_high_state != "ok" or reading.reference_high is None:
+        return None
+    if not reading.reference_high_unit:
+        return None
+    converted = convert(reading.reference_high, reading.reference_high_unit, unit)
+    return None if converted is None else float(converted)
+
+
 def _check_reading(
     spec: InputSpec,
     source: ObservationSource,
     allowed: tuple[str, ...] | None,
     reading: ObservationRecord,
-    as_of: datetime,
+    record: PatientRecord,
     window: int,
 ) -> _Reading | Evidence:
     """Accept a reading, or explain (reason code + fixed detail) why it is excluded."""
+    as_of = record.as_of
     status = reading.status
     if status == "entered-in-error":
-        return _excluded(reading, "entered_in_error", "Observation.status entered-in-error", as_of)
+        return _excluded(reading, "entered_in_error", "Observation.status entered-in-error", record)
     if not isinstance(reading.moment, Moment):
         detail = (
             "effective time is a partial date (year or month only)"
             if reading.moment == "imprecise_effective_time"
-            else "no effective[x] or issued time with a valid date (a time needs a UTC offset)"
+            else "no usable effective[x] or issued time (a time needs a UTC offset)"
         )
-        return _excluded(reading, reading.moment, detail, as_of)
+        return _excluded(reading, reading.moment, detail, record)
     moment = reading.moment
     if moment.at > as_of:
-        return _excluded(reading, "after_as_of", "recorded after as_of", as_of)
-    age = _age_hours(as_of, moment)
+        return _excluded(reading, "after_as_of", "recorded after as_of", record)
+    if moment.latest > as_of:
+        detail = "a date without a time on the as_of date could be later than as_of"
+        return _excluded(reading, "imprecise_effective_time", detail, record)
     if as_of - moment.at > timedelta(hours=window):
-        detail = f"recorded {fmt_number(age)} h before as_of; the {source.category} window is "
-        return _excluded(reading, "outside_window", f"{detail}{window} h", as_of)
+        age = fmt_number(_age_hours(as_of, moment))
+        detail = f"recorded {age} h before as_of; the {source.category} window is {window} h"
+        return _excluded(reading, "outside_window", detail, record)
     if status not in _FINAL_STATUSES:
         detail = f"Observation.status {status or 'missing'} is not final, amended or corrected"
-        return _excluded(reading, "not_final", detail, as_of)
+        return _excluded(reading, "not_final", detail, record)
     if reading.data_absent:
-        return _excluded(reading, "data_absent", "dataAbsentReason is present", as_of)
+        return _excluded(reading, "data_absent", "dataAbsentReason is present", record)
     if reading.value is None:
         return _excluded(
-            reading, "no_numeric_value", "no numeric valueQuantity or valueInteger", as_of
+            reading, "no_numeric_value", "no numeric valueQuantity or valueInteger", record
         )
     if reading.comparator is not None:
         shown = reading.comparator if reading.comparator in ("<", "<=", ">=", ">") else "other"
         detail = f"valueQuantity.comparator {shown}: the value is a bound, not a measurement"
-        return _excluded(reading, "comparator", detail, as_of)
+        return _excluded(reading, "comparator", detail, record)
     converted = _canonical(spec, source, allowed, reading)
     if converted is None:
-        return _excluded(reading, "unsupported_unit", "unit missing or not convertible", as_of)
+        return _excluded(reading, "unsupported_unit", "unit missing or not convertible", record)
     canonical, unit = converted
-    out_of_range = _excluded(
-        reading, "out_of_range", f"outside the calculator's range ({spec.range_text()})", as_of
-    )
-    rounded = False
     if spec.kind == "integer":
-        try:
-            whole = int(Decimal(str(canonical)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-        except InvalidOperation:  # too large to round: far outside every range
-            return out_of_range
-        rounded = whole != canonical
-        canonical = whole
+        if not float(canonical).is_integer():
+            detail = (
+                "not a whole number: rounding could cross a cut-off, so supply it as an "
+                "override after review"
+            )
+            return _excluded(reading, "not_whole_number", detail, record)
+        canonical = int(canonical)
     if (spec.minimum is not None and canonical < spec.minimum) or (
         spec.maximum is not None and canonical > spec.maximum
     ):
-        return out_of_range
-    return _Reading(reading, moment, age, canonical, unit, rounded)
+        detail = f"outside the calculator's range ({spec.range_text()})"
+        return _excluded(reading, "out_of_range", detail, record)
+    key: tuple[Any, ...] = (canonical,)
+    if source.common_unit is not None:
+        key = (canonical, reading.code, _reference_limit(reading, source.common_unit))
+    return _Reading(reading, moment, canonical, unit, key)
 
 
-def _evidence(reading: _Reading) -> Evidence:
-    record = reading.record
+def _evidence(reading: _Reading, record: PatientRecord) -> Evidence:
+    source = reading.record
     notes = []
-    if record.panel_code is not None:
-        notes.append(f"component of Observation {record.panel_code}")
+    if source.panel_code is not None:
+        notes.append(f"component of Observation {source.panel_code}")
     if reading.moment.element == "issued":
         notes.append("time from issued (no effective[x])")
-    if reading.rounded:
-        notes.append("rounded half-up to a whole number")
-    detail = "; ".join(notes) or None
+    time, age = record.when(reading.moment)
     return Evidence(
         resource_type="Observation",
-        resource_id=record.resource_id,
+        resource_id=source.resource_id,
         system=LOINC,
-        code=record.code,
-        display=record.display,
-        time=reading.moment.text(),
-        age_hours=reading.age_hours,
-        status=record.status,
-        value=_plain(record.value),
-        unit=record.unit_label,
+        code=source.code,
+        display=source.display,
+        time=time,
+        age_hours=age,
+        status=source.status,
+        value=_plain(source.value),
+        unit=source.unit_label,
         converted_value=reading.canonical,
         converted_unit=reading.unit,
-        detail=detail,
+        detail="; ".join(notes) or None,
     )
 
 
 _QUALITY_REASONS = frozenset(
     {"not_final", "data_absent", "no_numeric_value", "comparator", "unsupported_unit"}
-    | {"out_of_range", "conflict"}
+    | {"out_of_range", "conflict", "not_whole_number"}
 )
 
 
@@ -827,7 +983,6 @@ class MappingOptions:
 
     lookback_hours: Mapping[str, int]
     problem_list_complete: bool = False
-    medication_list_complete: bool = False
 
 
 def _sort_excluded(items: Iterable[Evidence]) -> tuple[Evidence, ...]:
@@ -846,29 +1001,42 @@ def _resolve_observation(
     window = options.lookback_hours[source.category]
     rule = f"{source.describe()}; window {window} h"
     valid: list[_Reading] = []
-    excluded: list[Evidence] = []
+    excluded: list[tuple[ObservationRecord, Evidence]] = []
     for code in source.codes:
         for reading in record.observations.get(code.code.upper(), []):
-            outcome = _check_reading(spec, source, code.units, reading, record.as_of, window)
+            outcome = _check_reading(spec, source, code.units, reading, record, window)
             if isinstance(outcome, Evidence):
-                excluded.append(outcome)
+                excluded.append((reading, outcome))
             else:
                 valid.append(outcome)
     base = InputReport(
         spec.name, spec.label, "missing", rule, source="Observation", valid_candidates=len(valid)
     )
+    listed = _sort_excluded(item for _, item in excluded)
     if not valid:
         reason = (
             f"no valid Observation (LOINC {', '.join(source.code_values)}) in the last {window} h"
         )
-        return replace(base, excluded=_sort_excluded(excluded), reason=reason)
+        return replace(base, excluded=listed, reason=reason)
     valid.sort(key=lambda item: item.moment.at)
+    if source.select == "earliest":
+        encounters = {item.record.encounter for item in valid}
+        if len(valid) > 1 and (None in encounters or len(encounters) > 1):
+            return replace(
+                base,
+                status="needs_clinician_input",
+                evidence=tuple(_evidence(item, record) for item in valid),
+                excluded=listed,
+                reason=f"{len(valid)} valid readings in the window are not all from one "
+                "encounter, so the initial value of this presentation is unknown; choose it "
+                "and supply it as an override",
+            )
     pick = valid[-1] if source.select == "latest" else valid[0]
     tied = [item for item in valid if item.moment.at == pick.moment.at]
-    if len({item.canonical for item in tied}) > 1:
+    if len({item.key for item in tied}) > 1:
         conflict = [
             replace(
-                _evidence(item),
+                _evidence(item, record),
                 reason="conflict",
                 detail="a different value was recorded at the same time",
             )
@@ -876,18 +1044,18 @@ def _resolve_observation(
         ]
         return replace(
             base,
-            excluded=_sort_excluded([*conflict, *excluded]),
+            excluded=_sort_excluded([*conflict, *listed]),
             reason="conflicting values were recorded at the same time; supply an override",
         )
     competing = [
-        item
-        for item in excluded
-        if item.reason in _QUALITY_REASONS
-        and item.age_hours is not None
+        evidence
+        for reading, evidence in excluded
+        if evidence.reason in _QUALITY_REASONS
+        and isinstance(reading.moment, Moment)
         and (
-            item.age_hours < pick.age_hours
+            reading.moment.at > pick.moment.at
             if source.select == "latest"
-            else item.age_hours > pick.age_hours
+            else reading.moment.at < pick.moment.at
         )
     ]
     note = None
@@ -900,52 +1068,58 @@ def _resolve_observation(
         status="filled",
         value=pick.canonical,
         unit=pick.unit,
-        evidence=(_evidence(pick),),
-        excluded=_sort_excluded(excluded),
+        evidence=(_evidence(pick, record),),
+        excluded=listed,
         note=note,
         selected=pick.record,
     )
 
 
 def _resolve_reference_high(
-    spec: InputSpec, source: ReferenceHighSource, reports: Mapping[str, InputReport]
+    spec: InputSpec,
+    source: ReferenceHighSource,
+    reports: Mapping[str, InputReport],
+    record: PatientRecord,
 ) -> InputReport:
     rule = source.describe()
     base = InputReport(spec.name, spec.label, "missing", rule, source="Observation")
     target = reports.get(source.of)
     reading = target.selected if target is not None else None
-    if target is None or target.status != "filled" or reading is None:
+    if target is None or target.status != "filled" or reading is None or target.unit is None:
         return replace(base, reason=f"no {source.of} Observation was selected")
-    if reading.reference_high is None:
+    if reading.reference_high_state == "ambiguous":
+        return replace(
+            base,
+            status="needs_clinician_input",
+            reason=f"the selected {source.of} Observation has sex- or age-specific or "
+            f"disagreeing reference ranges; supply {spec.name} in {target.unit}",
+        )
+    if reading.reference_high_state == "none" or reading.reference_high is None:
         return replace(
             base,
             reason=f"the selected {source.of} Observation has no referenceRange.high; supply "
-            f"{spec.name} in the {source.of} unit",
+            f"{spec.name} in {target.unit}",
         )
-    converted = (
-        convert(reading.reference_high, reading.reference_high_unit, reading.unit)
-        if reading.reference_high_unit and reading.unit
-        else None
-    )
-    if converted is None:
+    value = _reference_limit(reading, target.unit)
+    if value is None:
         return replace(
             base,
-            reason=f"the referenceRange.high unit is missing or cannot be converted to the "
-            f"{source.of} unit",
+            reason=f"the referenceRange.high unit is missing or cannot be converted to "
+            f"{target.unit}",
         )
-    value = float(converted)
     if (spec.minimum is not None and value < spec.minimum) or (
         spec.maximum is not None and value > spec.maximum
     ):
         return replace(base, reason=f"the referenceRange.high is outside {spec.range_text()}")
     moment = reading.moment if isinstance(reading.moment, Moment) else None
+    time, _ = record.when(moment)
     evidence = Evidence(
         resource_type="Observation",
         resource_id=reading.resource_id,
         system=LOINC,
         code=reading.code,
         display=reading.display,
-        time=moment.text() if moment else None,
+        time=time,
         status=reading.status,
         value=_plain(reading.reference_high),
         unit=reading.reference_high_unit_label,
@@ -960,35 +1134,86 @@ def _icd_key(code: str) -> str:
     return code.replace(".", "").strip().upper()
 
 
-def _code_set_match(code_set: CodeSet, system: str, code: str) -> bool:
+def _code_set_match(code_set: CodeSet, system: str, code: str) -> str | None:
+    """``match``, ``ambiguous`` (suggests but does not establish the criterion) or None."""
     if system == SNOMED:
-        return any(code == concept for concept, _ in code_set.snomed)
+        return "match" if any(code == concept for concept, _ in code_set.snomed) else None
     if system != ICD10CM or not _ICD10CM_CODE.fullmatch(code):
-        return False
+        return None
     key = _icd_key(code)
     if any(key.startswith(_icd_key(prefix)) for prefix in code_set.icd10cm_exclude):
-        return False
+        return None
     if any(key.startswith(_icd_key(prefix)) for prefix, _ in code_set.icd10cm):
-        return True
-    return any(start <= key[:3] <= end for start, end, _ in code_set.icd10cm_ranges)
+        return "match"
+    if any(start <= key[:3] <= end for start, end, _ in code_set.icd10cm_ranges):
+        return "match"
+    if any(key.startswith(_icd_key(prefix)) for prefix, _ in code_set.icd10cm_ambiguous):
+        return "ambiguous"
+    return None
 
 
 def _condition_evidence(
-    condition: ConditionRecord, coding: tuple[str, str, str | None], as_of: datetime
+    condition: ConditionRecord, coding: tuple[str, str, str | None], record: PatientRecord
 ) -> Evidence:
     system, code, display = coding
-    recorded = condition.recorded
+    time, age = record.when(condition.recorded)
     return Evidence(
         resource_type="Condition",
         resource_id=condition.resource_id,
         system=system,
         code=code,
         display=display,
-        time=recorded.text() if recorded else None,
-        age_hours=_age_hours(as_of, recorded) if recorded else None,
+        time=time,
+        age_hours=age,
         status=condition.clinical_status,
         value=True,
     )
+
+
+def _condition_match(
+    source: ConditionSource, condition: ConditionRecord
+) -> tuple[tuple[str, str, str | None], str, bool] | None:
+    """(coding, match kind, history rules) of the first coding in the source's code sets."""
+    for coding in condition.codings:
+        kind = _code_set_match(source.code_set, coding[0], coding[1])
+        if kind is not None:
+            return coding, kind, source.history
+    if source.current_code_set is not None:
+        for coding in condition.codings:
+            kind = _code_set_match(source.current_code_set, coding[0], coding[1])
+            if kind is not None:
+                return coding, kind, False
+    return None
+
+
+_AMBIGUOUS_REASONS = frozenset(
+    {"unconfirmed", "no_clinical_status", "uncertain_onset", "ambiguous_code"}
+)
+
+
+def _condition_problem(
+    condition: ConditionRecord, kind: str, history: bool, as_of: datetime
+) -> tuple[str, str] | None:
+    """Why a matching Condition does not count, or None when it does."""
+    verification = condition.verification_status
+    clinical = condition.clinical_status
+    onset = condition.recorded
+    if verification in ("entered-in-error", "refuted"):
+        reason = "entered_in_error" if verification == "entered-in-error" else "refuted"
+        return reason, f"verificationStatus {verification}"
+    if verification in _UNCONFIRMED:
+        return "unconfirmed", f"verificationStatus {verification} is not confirmed"
+    if onset is not None and onset.at > as_of:
+        return "after_as_of", "onset or recordedDate after as_of"
+    if onset is not None and onset.latest > as_of:
+        return "uncertain_onset", "the onset date is not precise enough to place it before as_of"
+    if not history and clinical in _CLINICAL_INACTIVE:
+        return "inactive", f"clinicalStatus {clinical}: not a current diagnosis"
+    if not history and clinical not in _CLINICAL_ACTIVE:
+        return "no_clinical_status", "clinicalStatus missing or unrecognized"
+    if kind == "ambiguous":
+        return "ambiguous_code", "the code covers this criterion and others; confirm which applies"
+    return None
 
 
 def _resolve_condition(
@@ -999,30 +1224,16 @@ def _resolve_condition(
     excluded: list[Evidence] = []
     ambiguous = False
     for condition in record.conditions:
-        coding = next(
-            (c for c in condition.codings if _code_set_match(source.code_set, c[0], c[1])), None
-        )
-        if coding is None:
+        found = _condition_match(source, condition)
+        if found is None:
             continue
-        evidence = _condition_evidence(condition, coding, record.as_of)
-        verification = condition.verification_status
-        clinical = condition.clinical_status
-        problem: tuple[str, str] | None = None
-        if verification in ("entered-in-error", "refuted"):
-            reason = "entered_in_error" if verification == "entered-in-error" else "refuted"
-            problem = (reason, f"verificationStatus {verification}")
-        elif verification in _UNCONFIRMED:
-            problem = ("unconfirmed", f"verificationStatus {verification} is not confirmed")
-        elif condition.recorded is not None and condition.recorded.at > record.as_of:
-            problem = ("after_as_of", "onset or recordedDate after as_of")
-        elif not source.history and clinical in _CLINICAL_INACTIVE:
-            problem = ("inactive", f"clinicalStatus {clinical}: not a current diagnosis")
-        elif not source.history and clinical not in _CLINICAL_ACTIVE:
-            problem = ("no_clinical_status", "clinicalStatus missing or unrecognized")
+        coding, kind, history = found
+        evidence = _condition_evidence(condition, coding, record)
+        problem = _condition_problem(condition, kind, history, record.as_of)
         if problem is None:
             counted.append(evidence)
         else:
-            ambiguous = ambiguous or problem[0] in ("unconfirmed", "no_clinical_status")
+            ambiguous = ambiguous or problem[0] in _AMBIGUOUS_REASONS
             excluded.append(replace(evidence, value=None, reason=problem[0], detail=problem[1]))
     base = replace(base, excluded=_sort_excluded(excluded), valid_candidates=len(counted))
     if counted:
@@ -1032,8 +1243,8 @@ def _resolve_condition(
         return replace(
             base,
             status="needs_clinician_input",
-            reason=f"a matching Condition ({label}) is unconfirmed or has no clinicalStatus; "
-            "confirm it and supply an override",
+            reason=f"a matching Condition ({label}) is unconfirmed, has no clinicalStatus, an "
+            "imprecise onset or an ambiguous code; confirm it and supply an override",
         )
     if source.absent == ABSENT_NEEDS_CLINICIAN:
         return replace(
@@ -1042,7 +1253,18 @@ def _resolve_condition(
             reason=f"no matching Condition ({label}), and the definition has criteria coded "
             f"diagnoses cannot show: {spec.description}",
         )
-    if options.problem_list_complete and not record.paginated:
+    if options.problem_list_complete and record.paginated:
+        reason = (
+            f"no matching Condition ({label}); the bundle is paginated, so "
+            "problem_list_complete is ignored - send every page or override"
+        )
+    elif options.problem_list_complete and record.unclassifiable_conditions:
+        reason = (
+            f"no matching Condition ({label}), but {record.unclassifiable_conditions} "
+            "Condition(s) carry no ICD-10-CM code or mapped SNOMED CT concept, so the absence "
+            "cannot be confirmed; add ICD-10-CM codings or override"
+        )
+    elif options.problem_list_complete:
         return replace(
             base,
             status="filled",
@@ -1051,66 +1273,69 @@ def _resolve_condition(
             note=f"no matching Condition ({label}) among {len(record.conditions)} Condition "
             "resource(s); false because the caller asserted problem_list_complete",
         )
-    return replace(
-        base,
-        reason=f"no matching Condition ({label}); absence is not assumed - set "
-        "problem_list_complete when the bundle holds the complete problem list, or override",
-    )
+    else:
+        reason = (
+            f"no matching Condition ({label}); absence is not assumed - set "
+            "problem_list_complete when the bundle holds the complete problem list, or override"
+        )
+    return replace(base, reason=reason)
+
+
+def _medication_problem(medication: MedicationRecord, as_of: datetime) -> tuple[str, str] | None:
+    """Why a matching current medication was not in use at ``as_of``, or None."""
+    start, end = medication.start, medication.end
+    if start is not None and start.at > as_of:
+        return "after_as_of", "ordered or started after as_of"
+    if start is not None and start.latest > as_of:
+        return "uncertain_onset", "the start date is not precise enough to place it before as_of"
+    if end is not None and end.latest <= as_of:
+        return "ended_before_as_of", "effectivePeriod ended before as_of"
+    return None
 
 
 def _resolve_medication(
-    spec: InputSpec, source: MedicationSource, record: PatientRecord, options: MappingOptions
+    spec: InputSpec, source: MedicationSource, record: PatientRecord
 ) -> InputReport:
     base = InputReport(
         spec.name, spec.label, "missing", source.describe(), source="MedicationRequest"
     )
     ingredients = frozenset(source.ingredients)
-    matched = [
-        Evidence(
+    counted: list[Evidence] = []
+    excluded: list[Evidence] = []
+    for medication in record.medications:
+        if not medication.tokens & ingredients:
+            continue
+        time, age = record.when(medication.start)
+        evidence = Evidence(
             resource_type=medication.resource_type,
             resource_id=medication.resource_id,
             display=medication.name,
-            time=medication.recorded.text() if medication.recorded else None,
-            age_hours=(
-                _age_hours(record.as_of, medication.recorded) if medication.recorded else None
-            ),
+            time=time,
+            age_hours=age,
             status=medication.status,
             value=True,
         )
-        for medication in record.medications
-        if medication.tokens & ingredients
-    ]
-    if matched:
+        problem = _medication_problem(medication, record.as_of)
+        if problem is None:
+            counted.append(evidence)
+        else:
+            excluded.append(replace(evidence, value=None, reason=problem[0], detail=problem[1]))
+    base = replace(base, excluded=_sort_excluded(excluded), valid_candidates=len(counted))
+    if counted:
         return replace(
             base,
             status="filled",
             value=True,
-            source=matched[0].resource_type,
-            evidence=tuple(matched),
-            valid_candidates=len(matched),
+            source=counted[0].resource_type,
+            evidence=tuple(counted),
         )
-    if options.medication_list_complete and not record.unnamed_medications and not record.paginated:
-        return replace(
-            base,
-            status="filled",
-            value=False,
-            source="medication_list",
-            note=f"no current medication names {source.label} among {len(record.medications)} "
-            "named current medication(s); false because the caller asserted "
-            "medication_list_complete",
-        )
-    if record.unnamed_medications:
-        reason = (
-            f"{record.unnamed_medications} current medication(s) could not be named, so the "
-            f"absence of {source.label} cannot be confirmed; supply an override"
-        )
-    else:
-        reason = (
-            f"no current medication names {source.label}; absence is not assumed - set "
-            "medication_list_complete when the bundle holds the complete medication list, "
-            "or override"
-        )
-    return replace(base, reason=reason)
+    return replace(
+        base,
+        status="needs_clinician_input",
+        reason=f"no current medication in use at as_of names {source.label}; brand names and "
+        "unlisted ingredients are not recognised, so absence is never assumed - confirm and "
+        "supply it as an override",
+    )
 
 
 def _resolve_patient(spec: InputSpec, source: PatientSource, record: PatientRecord) -> InputReport:
@@ -1160,13 +1385,31 @@ def _resolve_patient(spec: InputSpec, source: PatientSource, record: PatientReco
     return replace(base, status="filled", value=youngest, unit="years", evidence=(evidence,))
 
 
-def _resolve_clinician(spec: InputSpec, source: ClinicianSource) -> InputReport:
-    return InputReport(
+def _resolve_clinician(
+    spec: InputSpec, source: ClinicianSource, record: PatientRecord, options: MappingOptions
+) -> InputReport:
+    report = InputReport(
         spec.name,
         spec.label,
         "needs_clinician_input",
         source.describe(),
         reason=f"{source.why}; never inferred from FHIR data - supply it as an override",
+    )
+    if source.hint is None:
+        return report
+    if isinstance(source.hint, ObservationSource):
+        hint = _resolve_observation(spec, source.hint, record, options)
+    else:
+        hint = _resolve_condition(spec, source.hint, record, MappingOptions(options.lookback_hours))
+    if not hint.evidence and not hint.excluded:
+        return report
+    shown = f" ({_shown(hint.value, hint.unit)})" if hint.status == "filled" else ""
+    return replace(
+        report,
+        evidence=hint.evidence,
+        excluded=hint.excluded,
+        valid_candidates=hint.valid_candidates,
+        note=f"related FHIR data{shown} is shown for review but not used",
     )
 
 
@@ -1190,15 +1433,15 @@ def _resolve(
         elif isinstance(source, ConditionSource):
             reports[spec.name] = _resolve_condition(spec, source, record, options)
         elif isinstance(source, MedicationSource):
-            reports[spec.name] = _resolve_medication(spec, source, record, options)
+            reports[spec.name] = _resolve_medication(spec, source, record)
         elif isinstance(source, ClinicianSource):
-            reports[spec.name] = _resolve_clinician(spec, source)
+            reports[spec.name] = _resolve_clinician(spec, source, record, options)
         else:
             reports[spec.name] = InputReport(spec.name, spec.label, "missing", source.describe())
     for spec in calculator.inputs:
         source = mapping[spec.name]
         if isinstance(source, ReferenceHighSource):
-            reports[spec.name] = _resolve_reference_high(spec, source, reports)
+            reports[spec.name] = _resolve_reference_high(spec, source, reports, record)
     for spec in calculator.inputs:
         report = reports[spec.name]
         if not spec.required and not report.known:
@@ -1372,7 +1615,6 @@ def _parse_request(
         options=MappingOptions(
             lookback_hours=lookback,
             problem_list_complete=bool(arguments.get("problem_list_complete", False)),
-            medication_list_complete=bool(arguments.get("medication_list_complete", False)),
         ),
         inputs_hash=hash_pii(canonical_json(dict(arguments))),
         patient_ref_hash=hash_pii(patient_ref) if isinstance(patient_ref, str) else None,
@@ -1393,7 +1635,6 @@ def _common(request: _Request, record: PatientRecord) -> dict[str, Any]:
         "options": {
             "lookback_hours": dict(request.options.lookback_hours),
             "problem_list_complete": request.options.problem_list_complete,
-            "medication_list_complete": request.options.medication_list_complete,
         },
     }
 
@@ -1622,7 +1863,6 @@ def _arguments(
     as_of: datetime | str | None,
     lookback_hours: Mapping[str, int] | None,
     problem_list_complete: bool,
-    medication_list_complete: bool,
     patient_ref: str | None,
 ) -> dict[str, Any]:
     arguments: dict[str, Any] = {"bundle": dict(bundle)}
@@ -1632,8 +1872,6 @@ def _arguments(
         arguments["lookback_hours"] = dict(lookback_hours)
     if problem_list_complete:
         arguments["problem_list_complete"] = True
-    if medication_list_complete:
-        arguments["medication_list_complete"] = True
     if patient_ref is not None:
         arguments["patient_ref"] = patient_ref
     return arguments
@@ -1647,7 +1885,6 @@ def calculate_from_fhir(
     overrides: Mapping[str, Any] | None = None,
     lookback_hours: Mapping[str, int] | None = None,
     problem_list_complete: bool = False,
-    medication_list_complete: bool = False,
     patient_ref: str | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FhirCalculation:
@@ -1660,7 +1897,6 @@ def calculate_from_fhir(
         overrides: Clinician-supplied input values; they always win and are labelled.
         lookback_hours: Window per category (``vital_signs``, ``laboratory``, ``troponin``).
         problem_list_complete: The bundle holds the complete problem list.
-        medication_list_complete: The bundle holds every current medication.
         patient_ref: Optional caller reference, hashed for audit linkage only.
         clock: Current-time source used when ``as_of`` is omitted.
 
@@ -1672,9 +1908,7 @@ def calculate_from_fhir(
         UnknownCalculatorError: If ``calculator_id`` is not registered.
         FhirCalculatorInputError: Invalid arguments, overrides or FHIR data.
     """
-    arguments = _arguments(
-        bundle, as_of, lookback_hours, problem_list_complete, medication_list_complete, patient_ref
-    )
+    arguments = _arguments(bundle, as_of, lookback_hours, problem_list_complete, patient_ref)
     if overrides:
         arguments["overrides"] = dict(overrides)
     return calculate_from_fhir_request(arguments, calculator_id=calculator_id, clock=clock)
@@ -1686,7 +1920,6 @@ def calculator_readiness(
     as_of: datetime | str | None = None,
     lookback_hours: Mapping[str, int] | None = None,
     problem_list_complete: bool = False,
-    medication_list_complete: bool = False,
     patient_ref: str | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> CalculatorReadiness:
@@ -1694,9 +1927,7 @@ def calculator_readiness(
 
     Arguments are those of :func:`calculate_from_fhir` without the calculator and overrides.
     """
-    arguments = _arguments(
-        bundle, as_of, lookback_hours, problem_list_complete, medication_list_complete, patient_ref
-    )
+    arguments = _arguments(bundle, as_of, lookback_hours, problem_list_complete, patient_ref)
     return calculator_readiness_request(arguments, clock=clock)
 
 
