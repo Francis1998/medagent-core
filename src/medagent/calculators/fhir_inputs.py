@@ -739,7 +739,7 @@ def _check_reading(
     if moment.at > as_of:
         return _excluded(reading, "after_as_of", "recorded after as_of", as_of)
     age = _age_hours(as_of, moment)
-    if age > window:
+    if as_of - moment.at > timedelta(hours=window):
         detail = f"recorded {fmt_number(age)} h before as_of; the {source.category} window is "
         return _excluded(reading, "outside_window", f"{detail}{window} h", as_of)
     if status not in _FINAL_STATUSES:
