@@ -256,3 +256,16 @@ def test_bundle_input_is_not_modified() -> None:
     before = copy.deepcopy(arguments)
     reconcile_request(arguments)
     assert arguments == before
+
+
+def test_route_in_dosage_text_with_dotted_abbreviation_is_read() -> None:
+    result = run(statement("metoprolol 25 mg", dosage=[{"text": "1 tablet p.o. twice daily"}]))
+    entry = result.history[0]
+    assert entry.route == "oral"
+    assert entry.frequency is not None and entry.frequency.label == "twice daily"
+
+
+def test_non_integer_fhir_timing_is_not_misread() -> None:
+    timing = {"timing": {"repeat": {"frequency": 1.5, "period": 1, "periodUnit": "d"}}}
+    result = run(statement("metformin 500 mg", dosage=[timing]))
+    assert result.history[0].frequency is None
