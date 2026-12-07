@@ -163,26 +163,33 @@ class TestGoogleAdapterModernSDK:
         assert response.finish_reason == "max_tokens"
 
     @pytest.mark.asyncio()
+    @pytest.mark.parametrize(
+        "candidates",
+        [
+            [
+                {
+                    "content": {"role": "model", "parts": [{"text": "Pneumonia."}]},
+                }
+            ],
+            [],
+        ],
+        ids=["no-finish-reason", "no-candidates"],
+    )
     async def test_google_adapter_falls_back_to_the_configured_model(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, candidates: list[dict[str, Any]]
     ) -> None:
         """A response without model version, usage or finish reason keeps the old defaults."""
         import google.genai as genai
         from google.genai import types
 
-        bare = types.GenerateContentResponse(
-            candidates=[
-                types.Candidate(
-                    content=types.Content(role="model", parts=[types.Part(text="Pneumonia.")])
-                )
-            ]
-        )
+        bare = types.GenerateContentResponse.model_validate({"candidates": candidates})
         fake_client = MagicMock()
         fake_client.aio.models.generate_content = AsyncMock(return_value=bare)
         monkeypatch.setattr(genai, "Client", MagicMock(return_value=fake_client))
 
         response = await GoogleAdapter(api_key="k", model="gemini-4-neon").complete("cough")
 
+        assert response.content == ("Pneumonia." if candidates else "")
         assert response.model == "gemini-4-neon"
         assert (response.prompt_tokens, response.completion_tokens) == (0, 0)
         assert response.finish_reason == "stop"
