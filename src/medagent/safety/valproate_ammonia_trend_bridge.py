@@ -152,7 +152,7 @@ class ValproateAmmoniaTrendBridge:
                     "distinct from ValproateCarbapenemChecker DDI pairs and "
                     "LamotrigineValproateChecker rash/DDI screening. Never "
                     "modifies medications. Confirm with a qualified clinician; "
-                    "prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -169,8 +169,8 @@ class ValproateAmmoniaTrendBridge:
                     f"Agents: {', '.join(agents)}. Hyperammonemia bridge "
                     "distinct from ValproateCarbapenemChecker and "
                     "LamotrigineValproateChecker. Never modifies medications. "
-                    "Confirm with a qualified clinician; prefer GPT-6 Astra / "
-                    "Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "Confirm with a qualified clinician; prefer GPT-6.2 Astra / "
+                    "Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -185,7 +185,7 @@ class ValproateAmmoniaTrendBridge:
                     + "). Distinct from ValproateCarbapenemChecker carbapenem "
                     "DDI pairs and LamotrigineValproateChecker. Never modifies "
                     "medications. Confirm with a qualified clinician; prefer "
-                    "GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 

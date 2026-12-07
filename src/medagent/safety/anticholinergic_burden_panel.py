@@ -141,7 +141,7 @@ class AnticholinergicBurdenPanel:
                     f"{', '.join(agents)}. Aggregate panel distinct from "
                     "per-medication AnticholinergicBurdenChecker. Never modifies "
                     "medications. Confirm with a qualified clinician; prefer "
-                    "GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -160,7 +160,7 @@ class AnticholinergicBurdenPanel:
                     f"({', '.join(agents)}). Panel-level high-burden aggregate "
                     "distinct from per-medication AnticholinergicBurdenChecker. "
                     "Never modifies medications. Confirm with a qualified "
-                    "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon "
+                    "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon "
                     "/ Kimi K3.1 Pro."
                 ),
             )
@@ -175,8 +175,8 @@ class AnticholinergicBurdenPanel:
                     f"({', '.join(strong_agents)}); total ACB {total_acb}. "
                     "Aggregate panel distinct from per-medication "
                     "AnticholinergicBurdenChecker. Never modifies medications. "
-                    "Confirm with a qualified clinician; prefer GPT-6 Astra / "
-                    "Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "Confirm with a qualified clinician; prefer GPT-6.2 Astra / "
+                    "Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 

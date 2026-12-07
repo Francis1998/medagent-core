@@ -156,8 +156,8 @@ class AceiCreatinineRiseBridge:
                     + f"). Agents: {', '.join(agents)}. Renal-risk bridge "
                     "distinct from NsaidAceiAkiPanel and "
                     "LithiumCreatinineTrendBridge. Never modifies medications. "
-                    "Confirm with a qualified clinician; prefer GPT-6 Astra / "
-                    "Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "Confirm with a qualified clinician; prefer GPT-6.2 Astra / "
+                    "Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -172,7 +172,7 @@ class AceiCreatinineRiseBridge:
                     f"{', '.join(agents)}. Renal-risk bridge distinct from "
                     "NsaidAceiAkiPanel and LithiumCreatinineTrendBridge. Never "
                     "modifies medications. Confirm with a qualified clinician; "
-                    "prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -187,7 +187,7 @@ class AceiCreatinineRiseBridge:
                     + "). Distinct from NsaidAceiAkiPanel NSAID stacks and "
                     "LithiumCreatinineTrendBridge lithium context. Never "
                     "modifies medications. Confirm with a qualified clinician; "
-                    "prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 

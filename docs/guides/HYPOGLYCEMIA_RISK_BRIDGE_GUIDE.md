@@ -8,7 +8,7 @@ advisory hypoglycemia risk cues. RESEARCH USE ONLY — never modifies medication
 Distinct from `LabCriticalValueChecker` (single-draw) and `LabTrendAlertBridge`
 (non-glucose analytes).
 
-Optional narrative polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional narrative polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 ## Usage
 

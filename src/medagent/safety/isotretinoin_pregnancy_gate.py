@@ -108,7 +108,7 @@ class IsotretinoinPregnancyGate:
                     "distinct from generic PregnancySafetyChecker multi-agent "
                     "screening and IsotretinoinTetracyclineChecker DDI checks. "
                     "Never modifies medications. Confirm with a qualified "
-                    "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon "
+                    "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon "
                     "/ Kimi K3.1 Pro."
                 ),
             )
@@ -123,7 +123,7 @@ class IsotretinoinPregnancyGate:
                     "context (iPLEDGE-style advisory). Distinct from generic "
                     "PregnancySafetyChecker and IsotretinoinTetracyclineChecker. "
                     "Never modifies medications. Confirm with a qualified "
-                    "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon "
+                    "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon "
                     "/ Kimi K3.1 Pro."
                 ),
             )
@@ -139,7 +139,7 @@ class IsotretinoinPregnancyGate:
                     "Absolute pregnancy contraindication control distinct from "
                     "PregnancySafetyChecker and IsotretinoinTetracyclineChecker. "
                     "Never modifies medications. Confirm with a qualified "
-                    "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon "
+                    "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon "
                     "/ Kimi K3.1 Pro."
                 ),
             )

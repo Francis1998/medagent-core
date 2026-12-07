@@ -5,7 +5,7 @@
 Research-only advisory scorer.
 Gap vs MDCalc / NEWS2 serial delta-trend panel. Distinct from `News2EarlyWarningScorer` / `SofaOrganFailureScorer`.
 
-Optional narrative via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional narrative via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 ## Usage
 

@@ -153,7 +153,7 @@ class AmiodaroneThyroidBridge:
                     "Thyroid monitoring bridge distinct from "
                     "AmiodaroneDigoxinChecker and AmioWarfarinChecker. Never "
                     "modifies medications. Confirm with a qualified clinician; "
-                    "prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -172,7 +172,7 @@ class AmiodaroneThyroidBridge:
                     "Thyroid monitoring bridge distinct from "
                     "AmiodaroneDigoxinChecker and AmioWarfarinChecker. Never "
                     "modifies medications. Confirm with a qualified clinician; "
-                    "prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -191,7 +191,7 @@ class AmiodaroneThyroidBridge:
                     "Thyroid monitoring bridge distinct from "
                     "AmiodaroneDigoxinChecker and AmioWarfarinChecker. Never "
                     "modifies medications. Confirm with a qualified clinician; "
-                    "prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -204,8 +204,8 @@ class AmiodaroneThyroidBridge:
                     f"for agents {', '.join(agents)} (TSH {tsh_values}, FT4 "
                     f"{ft4_values}). Distinct from AmiodaroneDigoxinChecker and "
                     "AmioWarfarinChecker. Never modifies medications. Confirm "
-                    "with a qualified clinician; prefer GPT-6 Astra / Claude "
-                    "Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "with a qualified clinician; prefer GPT-6.2 Astra / Claude "
+                    "Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
