@@ -317,6 +317,8 @@ HISTORY = {"as_of": AS_OF, "problem_list_complete": True}
         (ICD10CM, "i50.9", True),
         (ICD10CM, "I11.0", True),
         (ICD10CM, "I11.9", False),
+        (ICD10CM, "I50 Quillon Canaryson", False),
+        (ICD10CM, "I50.", False),
         (SNOMED, "84114007", True),
         (SNOMED, "8411400", False),
         ("http://hl7.org/fhir/sid/icd-10", "I50.9", False),

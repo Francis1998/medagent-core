@@ -104,6 +104,7 @@ _VERIFICATION = frozenset(
 )
 _UNCONFIRMED = frozenset({"unconfirmed", "provisional", "differential"})
 _FHIR_ID = re.compile(r"[A-Za-z0-9\-.]{1,64}")
+_ICD10CM_CODE = re.compile(r"[A-Z][0-9][0-9A-Z](?:\.?[0-9A-Z]{1,4})?")
 _DATE_TIME = re.compile(
     r"([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]+)?)?"
     r"(Z|[+-][0-9]{2}:[0-9]{2})?)?)?)?"
@@ -929,7 +930,7 @@ def _icd_key(code: str) -> str:
 def _code_set_match(code_set: CodeSet, system: str, code: str) -> bool:
     if system == SNOMED:
         return any(code == concept for concept, _ in code_set.snomed)
-    if system != ICD10CM:
+    if system != ICD10CM or not _ICD10CM_CODE.fullmatch(code):
         return False
     key = _icd_key(code)
     if any(key.startswith(_icd_key(prefix)) for prefix in code_set.icd10cm_exclude):
