@@ -711,7 +711,7 @@ def test_module_entry_point_reports_version() -> None:
 
 
 @pytest.mark.parametrize(
-    ("extra_resource", "reason"),
+    ("extra_resource", "page_relation", "reason"),
     [
         (
             {
@@ -719,18 +719,35 @@ def test_module_entry_point_reports_version() -> None:
                 "status": "active",
                 "medicationReference": {"reference": "Medication/not-in-this-export"},
             },
+            None,
             "current medication(s) could not be named",
         ),
-        ({"resourceType": "Patient", "id": "second-synthetic-patient"}, "2 Patient resources"),
+        (
+            {"resourceType": "Patient", "id": "second-synthetic-patient"},
+            None,
+            "2 Patient resources",
+        ),
+        (None, "next", "paginated"),
+        (None, "previous", "paginated"),
     ],
 )
 def test_stdio_demo_does_not_screen_unusable_bundles(
-    extra_resource: dict[str, Any], reason: str, tmp_path: Path, monkeypatch: MonkeyPatch
+    extra_resource: dict[str, Any] | None,
+    page_relation: str | None,
+    reason: str,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
 ) -> None:
     """A reference client must not screen the surviving subset or hide the parser's refusal."""
     root = Path(__file__).resolve().parents[3]
     bundle = json.loads((root / "data/sample_fhir_bundle_polypharmacy.json").read_text())
-    bundle["entry"].append({"resource": extra_resource})
+    if extra_resource:
+        bundle["entry"].append({"resource": extra_resource})
+    if page_relation:
+        bundle.update(
+            type="searchset",
+            link=[{"relation": page_relation, "url": "https://example.invalid/another-page"}],
+        )
     path = tmp_path / "incomplete.json"
     path.write_text(json.dumps(bundle), encoding="utf-8")
     audit = tmp_path / "calls.jsonl"
@@ -749,4 +766,5 @@ def test_stdio_demo_does_not_screen_unusable_bundles(
     assert completed.returncode != 0
     assert reason in completed.stderr
     assert MANDATORY_DISCLAIMER in completed.stderr
+    assert "example.invalid/another-page" not in completed.stderr
     assert "Traceback" not in completed.stderr

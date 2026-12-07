@@ -116,6 +116,10 @@ client should check the parse result's `isError`, then `screening_input_issues`,
 passing any arguments to the screening tool. See the [reference client](../../scripts/mcp_stdio_demo.py)
 and its [subprocess regression](../../tests/unit/mcp/test_server.py).
 
+The client also stops on a bundle with a next or previous page link. It never follows that URL.
+Supply a complete single-patient export, not a page at a time: a check on one page cannot see
+a medication on another.
+
 ---
 
 ## 2. Auditable reasoning that fails safe

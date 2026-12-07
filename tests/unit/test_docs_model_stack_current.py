@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -141,7 +142,6 @@ def test_copying_env_example_does_not_enable_live_credentials(
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_bytes(ENV_EXAMPLE.read_bytes())
     providers = ("openai", "anthropic", "google", "kimi")
-    for provider in providers:
-        monkeypatch.delenv(f"{provider.upper()}_API_KEY", raising=False)
-    settings = Settings()
+    with patch.dict("os.environ", clear=True):
+        settings = Settings()
     assert [p for p in providers if getattr(settings, f"{p}_api_key").strip()] == []

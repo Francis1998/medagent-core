@@ -376,10 +376,11 @@ value or a non-boolean value is screened. Result for
 }
 ```
 
-Pass `screening_input` unchanged as the `arguments` of `screen_medications`; it is validated against
-that tool's input schema and any problem (for example more than 100 current medications, or a
-current medication or allergy that cannot be named) is listed in `screening_input_issues` instead
-of being silently truncated, split or dropped. A medication is named only by its concept `text`, a
+Only pass `screening_input` to `screen_medications` if `screening_input_issues` is empty.
+Issues include more than 100 current medications, an unnamed current medication or allergy, or a
+bundle with a next/previous page link. The parser never fetches another page: supply a complete
+single-patient export rather than screening pages separately. The absence of a page link does
+not prove that the source record is complete. A medication is named only by its concept `text`, a
 coding `display` (any coding, not just the first) or the reference `display` — never by a bare
 code, because the checkers match names — so a code-only (for example RxNorm-only) medication is
 reported rather than screened as a number. An allergy is named the same way from its `code`, so a
