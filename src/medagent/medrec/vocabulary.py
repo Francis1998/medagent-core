@@ -431,6 +431,15 @@ FILLER_WORDS: Final[frozenset[str]] = frozenset(
         "month",
         "months",
         "kg",
+        "home",
+        "own",
+        "patient",
+        "patients",
+        "his",
+        "her",
+        "their",
+        "my",
+        "your",
     }
 )
 # Names that do not identify a product: matched as written and reported.

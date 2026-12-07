@@ -260,6 +260,8 @@ def _prepare(text: str) -> str:
     for glyph, value in (("½", " 0.5 "), ("¼", " 0.25 "), ("¾", " 0.75 ")):
         text = text.replace(glyph, value)
     text = text.lower().replace("\u2044", "/")
+    # De-identification placeholders ("[REDACTED-PATIENT]") and possessives are not names.
+    text = re.sub(r"['’]s\b", " ", re.sub(r"\[redacted-[a-z-]+\]", " ", text))
     text = re.sub(r"\bco-(?=[a-z])", "co", text)
     text = re.sub(r"(?<=[a-z]{5})-(?=[a-z]{5})", " / ", text)
     text = re.sub(r"\b(12|24)\s*-?\s*(?:hr|hour)s?\b", r" \1hr ", text)
