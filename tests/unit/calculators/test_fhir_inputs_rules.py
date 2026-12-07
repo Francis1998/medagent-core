@@ -68,6 +68,19 @@ def test_creatinine_is_converted_to_mg_per_dl(
     assert evidence["converted_unit"] == "mg/dL"
 
 
+def test_the_summary_shows_the_values_used_and_never_rounds_the_score_onto_a_band_edge() -> None:
+    # 142 µmol/L is 1.606335 mg/dL (summarised as 1.61), and the eGFR 44.999 of a 73-year-old
+    # man is G3b (30-44), summarised as "Result: 45".
+    man = {**PATIENT, "gender": "male", "birthDate": "1953-03-14"}
+    creatinine = obs("14682-9", 142, "umol/L", "2026-12-05T08:00:00Z")
+    calculation = calculate_from_fhir("ckd_epi_2021", bundle(creatinine, patient=man), as_of=AS_OF)
+    summary = calculation.summary()
+    assert "  creatinine = 1.606335 mg/dL (Observation " in summary
+    assert "Result: 44.999 mL/min/1.73 m2 -> G3b moderately to severely decreased (30-44)." in (
+        summary
+    )
+
+
 @pytest.mark.parametrize(
     ("code", "value", "unit", "expected"),
     [("14631-6", 42.75, "umol/L", 2.5), ("1975-2", 25, "mg/L", 2.5), ("1975-2", 2.5, "mg/dL", 2.5)],
@@ -163,6 +176,10 @@ def test_the_window_boundary_is_exact_to_the_second() -> None:
     beyond = only(run("perc", obs("8867-4", 88, "/min", "2026-12-05T08:59:50Z")), "heart_rate")
     assert beyond["status"] == "missing"
     assert beyond["excluded"][0]["reason"] == "outside_window"
+    # 24 h 10 s: rounded to two decimals, the detail read "recorded 24 h before as_of".
+    assert beyond["excluded"][0]["detail"] == (
+        "recorded 24.003 h before as_of; the vital_signs window is 24 h"
+    )
 
 
 def test_labs_use_a_seven_day_window_by_default() -> None:

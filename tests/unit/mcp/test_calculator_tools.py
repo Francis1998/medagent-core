@@ -91,6 +91,19 @@ def test_run_calculator_returns_structured_derivations(modern: bool) -> None:
     assert json.loads(result["content"][1]["text"]) == structured
 
 
+def test_run_calculator_summary_never_rounds_the_egfr_onto_a_band_edge() -> None:
+    # 142 µmol/L at 73 (male): eGFR 44.999 is G3b (30-44); the summary said "45 ... -> G3b".
+    inputs = {"creatinine": {"value": 142, "unit": "µmol/L"}, "age": 73, "sex": "male"}
+    result = _call(
+        MedagentMcpServer(), "run_calculator", {"calculator_id": "ckd_epi_2021", "inputs": inputs}
+    )
+    assert result["structuredContent"]["interpretation"]["band"] == "g3b"
+    assert result["content"][0]["text"].startswith(
+        "CKD-EPI 2021 creatinine eGFR (race-free): 44.999 mL/min/1.73 m2 -> "
+        "G3b moderately to severely decreased (30-44)."
+    )
+
+
 def test_list_calculators_filters_and_matches_its_schema() -> None:
     server = MedagentMcpServer()
     everything = _call(server, "list_calculators", {})["structuredContent"]

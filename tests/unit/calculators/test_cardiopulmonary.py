@@ -280,6 +280,25 @@ def test_heart_troponin_of_exactly_three_times_the_uln_keeps_the_low_band() -> N
 
 
 @pytest.mark.parametrize(
+    ("troponin", "troponin_uln", "expected"),
+    [
+        # 78.7 / 26.2 = 3.0038 scores +2, but at two decimals the rule read "3.00 > 3: +2".
+        (78.7, 26.2, "troponin / troponin_uln = 3.004 > 3: +2"),
+        (26.3, 26.2, "troponin / troponin_uln = 1.004 > 1 and <= 3: +1"),
+    ],
+)
+def test_heart_troponin_ratio_is_shown_on_the_side_it_was_scored(
+    troponin: float, troponin_uln: float, expected: str
+) -> None:
+    result = run_calculator(
+        "heart", {**HEART_BASE, "troponin": troponin, "troponin_uln": troponin_uln}
+    )
+    assert next(c["rule"] for c in result["components"] if c["criterion"] == "troponin") == (
+        expected
+    )
+
+
+@pytest.mark.parametrize(
     ("changes", "score", "band"),
     [
         ({}, 0, "low"),

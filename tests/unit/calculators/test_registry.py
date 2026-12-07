@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import re
+from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -253,6 +255,32 @@ def test_every_result_matches_the_output_schema(calculator_id: str) -> None:
 
 def test_examples_cover_every_calculator() -> None:
     assert sorted(EXAMPLES) == sorted(c.id for c in CALCULATORS)
+
+
+# More than two decimals, next to a cut-off: at two decimals each lands on or across the
+# cut-off it is compared with (34.15 µmol/L bilirubin is 1.997076 mg/dL, "2" next to "< 2").
+UNROUNDED: dict[str, dict[str, Any]] = {
+    "centor_mcisaac": {"temperature": {"value": 38.004, "unit": "°C"}},
+    "child_pugh": {
+        "bilirubin": {"value": 34.15, "unit": "µmol/L"},
+        "albumin": {"value": 35.04, "unit": "g/L"},
+        "inr": 2.304,
+    },
+    "curb_65": {"urea": {"value": 19.62, "unit": "mg/dL"}},
+    "meld_na": {"bilirubin": {"value": 1.004, "unit": "mg/dL"}, "inr": 0.996},
+}
+
+
+@pytest.mark.parametrize("calculator_id", sorted(EXAMPLES))
+def test_rules_show_each_input_exactly_as_compared(calculator_id: str) -> None:
+    inputs = {**EXAMPLES[calculator_id], **UNROUNDED.get(calculator_id, {})}
+    result = run_calculator(calculator_id, inputs)
+    for component in result["components"]:
+        for name in component["inputs"]:
+            value = result["inputs"][name]["value"]
+            shown = re.search(rf"\b{name} (-?\d+(?:\.\d+)?)\b", component["rule"])
+            if shown and isinstance(value, (int, float)) and not isinstance(value, bool):
+                assert Decimal(shown[1]) == Decimal(repr(value)), (component["rule"], value)
 
 
 def test_integers_too_large_for_a_float_are_input_errors() -> None:

@@ -82,6 +82,23 @@ async def test_compute_returns_the_scored_result_and_is_not_cached() -> None:
     assert result["disclaimer"] == MANDATORY_DISCLAIMER
 
 
+async def test_rule_text_shows_the_value_it_compared() -> None:
+    # INR 1.695 scores +1 (< 1.7); at two decimals the audit rule read "inr 1.7 in < 1.7: +1".
+    inputs = {
+        "bilirubin": {"value": 1.0, "unit": "mg/dL"},
+        "albumin": {"value": 3.6, "unit": "g/dL"},
+        "inr": 1.695,
+        "ascites": "none",
+        "encephalopathy": "none",
+    }
+    response = await call("POST", "/calculators/child_pugh", json={"inputs": inputs})
+    assert response.status_code == 200
+    result = response.json()
+    inr = next(c for c in result["components"] if c["criterion"] == "inr")
+    assert (result["score"], inr["points"], result["inputs"]["inr"]["value"]) == (5, 1, 1.695)
+    assert inr["rule"] == "inr 1.695 in < 1.7: +1"
+
+
 @pytest.mark.parametrize(
     ("body", "status", "detail"),
     [
