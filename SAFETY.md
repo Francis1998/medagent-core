@@ -3565,7 +3565,9 @@ code:
   enforcement, HMAC-hashed patient id). Resource ids, displays and units in provenance are
   de-identified copies (the Patient's own names and identifiers redacted, then the free-text
   sanitiser); the Patient's id, names and birth date are never returned, and times that could
-  fall on the birth date are withheld. Resources without a subject reference are ignored. Logs
+  fall on the birth date are withheld. Resources without a subject reference are never used:
+  matching ones are listed with reason `no_subject`, and such a Condition makes the input need
+  clinician confirmation and stops `problem_list_complete` from proving an absence. Logs
   carry the calculator id, status, counts and band (the wrapped scorers keep their existing
   score-and-band events, as in §13); the MCP audit log stores `inputs_hash`,
   `patient_id_hash` and `patient_ref_hash`. Errors never echo caller values.

@@ -79,7 +79,7 @@ _OPTION_PROPERTIES: dict[str, Any] = {
         "default": False,
         "description": "Assert that the bundle holds the patient's complete problem list, so a "
         "history input without a matching Condition is false instead of missing (ignored for "
-        "paginated bundles or Conditions the mapping cannot classify).",
+        "paginated bundles, or when a Condition cannot be classified or has no subject).",
     },
     "patient_ref": {
         "type": "string",

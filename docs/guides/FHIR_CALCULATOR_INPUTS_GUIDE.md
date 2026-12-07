@@ -418,6 +418,17 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
   `inactive` (no match); a missing or unrecognised status → `no_clinical_status`, and the
   input needs clinician input.
 
+### Resources without a subject
+
+An Observation, Condition, MedicationRequest or MedicationStatement without a `subject`
+reference cannot be attributed to the patient, so it is **never used**. It is not dropped
+silently either: a matching one is listed under the input's `excluded` with reason
+`no_subject` (for an Observation that passed every other check, with its converted value, and
+the input's `note` flags it when it is newer than the value used), `data_notes` counts them,
+and a matching Condition makes the input `needs_clinician_input`. A resource whose `subject`
+names a different patient is not dropped at all: the whole bundle is rejected (HTTP 422, MCP
+`isError`).
+
 ### Absence: `problem_list_complete`
 
 A bundle is usually a partial record, so **the absence of a diagnosis is not evidence of its
@@ -429,7 +440,9 @@ the mapping can classify every Condition: each must carry a well-formed ICD-10-C
 (hierarchical, so non-membership is decidable) or a SNOMED CT concept listed in a code set
 (SNOMED CT is matched without subsumption, so an unlisted concept might be a descendant of a
 listed one; WHO ICD-10 and local codes are not read). Otherwise the input stays `missing`
-with the number of unclassifiable Conditions in its reason. The assertion is also ignored
+with the number of unclassifiable Conditions in its reason. Conditions without a `subject`
+reference block it the same way: a recorded diagnosis that cannot be attributed must never be
+turned into `false` by the rest of the list. The assertion is also ignored
 (with a `data_notes` entry) for a paginated bundle (`link` with relation `next` or
 `previous`), because resources on other pages are not seen - the same incomplete-export signal
 that `parse_fhir_bundle` reports before medication screening. Positive-only and medication
@@ -530,7 +543,8 @@ Exclusion `reason` codes: `entered_in_error`, `not_final`, `data_absent`, `no_nu
 `imprecise_effective_time`, `after_as_of`, `outside_window`, `conflict` (Observations);
 `refuted`, `unconfirmed`, `inactive`, `no_clinical_status`, `uncertain_onset`,
 `ambiguous_code`, `entered_in_error`, `after_as_of` (Conditions); `after_as_of`,
-`uncertain_onset`, `ended_before_as_of` (medications).
+`uncertain_onset`, `ended_before_as_of` (medications); `no_subject` (any of them, see
+[Resources without a subject](#resources-without-a-subject)).
 
 Resource ids, displays and units in the evidence are de-identified copies: the Patient's own
 names and identifiers are redacted, then medagent's free-text sanitiser runs (so a date
@@ -721,12 +735,13 @@ reviewed and tested.
   diagnosis, an imprecise onset or an ambiguous code is never counted silently.
 - **Absence is not assumed.** Missing data leaves the input `missing` and the result
   `incomplete`; only an explicit `problem_list_complete` assertion, on a single-page bundle
-  whose every Condition the mapping can classify, turns an unmatched history item into
-  `false`. Positive-only and medication items never become false by absence.
+  whose every Condition the mapping can classify and attribute to the patient, turns an
+  unmatched history item into `false`. Positive-only and medication items never become false
+  by absence.
 - **Conservative data handling.** Only final/amended/corrected observations, no bounds, no
   rounding, no guessed units or time zones, windows that end at `as_of`, nothing dated after
   `as_of`, conflicts and qualified reference ranges surfaced, resources without a subject
-  ignored.
+  never used (but listed, and blocking `problem_list_complete`).
 - **Privacy.** No names, identifiers, birth dates or raw bundles in responses; free text in
   provenance is de-identified and times that could be the birth date are withheld. Logs carry
   the calculator id, status, counts and band; the wrapped scorers keep their existing
@@ -778,7 +793,8 @@ Deliberately left out of this release:
 | `uncertain_onset` or `ambiguous_code` | The onset (e.g. year only) may be after `as_of`, or the code (`Z86.73`) covers more than the criterion; confirm and override. |
 | HEART `troponin` needs clinician input with several evidence items | The window holds troponins from different or unknown encounters; pick the initial troponin of this presentation. |
 | `troponin_uln` needs clinician input | The reference range is sex- or age-specific (`appliesTo`/`age`) or several ranges disagree; supply the limit in ng/L. |
-| `problem_list_complete` but items still `missing` | A Condition has no ICD-10-CM code or mapped SNOMED CT concept (see `reason` and `data_notes`), or the bundle is paginated. |
+| `problem_list_complete` but items still `missing` | A Condition has no ICD-10-CM code or mapped SNOMED CT concept, or no `subject` reference (see `reason` and `data_notes`), or the bundle is paginated. |
+| `no_subject` exclusions | The resource has no `subject` reference, so it cannot be attributed to the patient; fix the export (every clinical resource needs a subject) or confirm the value and send it as an override. |
 | `sex` `missing` | `Patient.gender` is `other`, `unknown` or absent; review and send `sex` as an override. |
 | 422 `FHIR data rejected: Bundle mixes patients ...` | Send one patient's resources per call; every `subject` must resolve to the bundle's Patient. |
 | 422 `Invalid overrides ...` | Use input names from `GET /calculators/{calculator_id}` and its value formats. |
