@@ -90,7 +90,7 @@ flowchart LR
     CDS --> AUDIT
     RES["Research team or MCP host"] -.->|"POST /trials/eligibility · MCP"| TRIALS["Trial pre-screen<br/>criterion traces · ranking<br/>never a determination"]
     TRIALS --> AUDIT
-    AGENT["LLM agent or MCP host"] -.->|"/calculators · run_calculator"| CALC["Clinical calculators<br/>raw values + units → cited score<br/>never a treatment decision"]
+    AGENT["LLM agent or MCP host"] -.->|"/calculators · run_calculator · calculate_from_fhir"| CALC["Clinical calculators<br/>raw values or FHIR data → cited score<br/>never a treatment decision"]
 ```
 
 Stage details and timeouts are in [Architecture](#architecture--observe--decide--act) below and in
@@ -144,6 +144,27 @@ score 3 -> High risk (3-5)
   1  age 72 years >= 65: +1
 ```
 
+**…or straight from a patient's FHIR R4 data** (labs and vital signs by LOINC, history from
+SNOMED CT / ICD-10-CM Conditions, current medications; provenance for every input,
+clinician-judgement inputs never inferred, no score while incomplete — see the
+[FHIR calculator inputs guide](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md)):
+
+![medagent calculators from FHIR R4 data: a real curl and MCP session showing readiness, per-input provenance, a clinician override and NEWS2 over MCP](assets/fhir_calculator_inputs_demo.gif)
+
+```console
+$ curl -s -X POST localhost:8000/calculators/cha2ds2_vasc/from-fhir -H 'Content-Type: application/json' \
+    -d "{\"bundle\": $(cat examples/calculators/patient-bundle.json), \"as_of\": \"2026-12-06T09:00:00Z\", \"problem_list_complete\": true}" \
+    | jq -r '(.inputs[] | "\(.name) = \(.value)  (\(.source)\(if .evidence[0].code then " " + .evidence[0].code else "" end))"), "score \(.result.score) -> \(.result.interpretation.label)"'
+age = 72  (Patient)
+sex = female  (Patient)
+congestive_heart_failure = false  (problem_list)
+hypertension = true  (Condition I10)
+diabetes = true  (Condition 44054006)
+stroke_tia_thromboembolism = true  (Condition I63.9)
+vascular_disease = false  (problem_list)
+score 6 -> High risk
+```
+
 **Run the HTTP API.** Reasoning needs at least one LLM API key; without one, `/analyze` escalates
 instead of guessing. INTAKE de-identifies every request before retrieval or any LLM call. It
 redacts dates, MRNs, SSNs, phone numbers, emails, and names after an honorific or a `Name:` label
@@ -169,16 +190,17 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | Bayesian differential reasoning | Ranked hypotheses with an evidence chain; deterministic SOAP structuring | `src/medagent/reasoning/` | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Deterministic safety library | 300 modules covering allergy cross-reactivity, pregnancy and lactation, Beers and STOPP/START, renal and hepatic dosing, QTc DDIs, anticoagulant bleeding and boxed warnings, plus scorers and lab-trend bridges. The MCP tools run 13 screening checks and 83 interaction rules from it | `src/medagent/safety/` | [SAFETY.md](SAFETY.md), [panel catalog](docs/SAFETY_PANEL_CATALOG.md) |
 | Drug-interaction checks | Dual-source RxNorm + OpenFDA on the HTTP path; 83 curated pairwise rules offline over MCP | `src/medagent/retrieval/drug_interaction.py`, `src/medagent/mcp/` | [SAFETY.md](SAFETY.md) |
-| FHIR R4 | Bundle parser and MedicationRequest adapter; de-identified screening input over MCP and CDS Hooks, and patient facts for trial pre-screening | `src/medagent/extraction/fhir_parser.py` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
-| MCP server | Dual-era stdio server (2026-07-28, plus 2025-11-25 and 2025-06-18) with 7 tools | `src/medagent/mcp/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
+| FHIR R4 | Bundle parser and MedicationRequest adapter; de-identified screening input over MCP and CDS Hooks, patient facts for trial pre-screening, and calculator inputs with provenance | `src/medagent/extraction/fhir_parser.py` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
+| MCP server | Dual-era stdio server (2026-07-28, plus 2025-11-25 and 2025-06-18) with 9 tools | `src/medagent/mcp/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | HL7 CDS Hooks 2.0 service | `order-sign` and `order-select` services that screen draft orders against prefetched current medications, allergies, age and eGFR with the same checks; advisory cards only (no suggestions or system actions), info card when prefetch is missing, de-identified feedback; no FHIR server, LLM or network calls | `src/medagent/cds_hooks/`, `src/medagent/api/cds_hooks.py` | [CDS Hooks guide](docs/guides/CDS_HOOKS_GUIDE.md) |
 | Clinical-trial pre-screening (research only) | One FHIR patient against 1–20 structured trial definitions (ClinicalTrials.gov `eligibilityModule` + condition, medication, lab, pregnancy, lactation and free-text criteria): `met` / `not_met` / `insufficient_data` / `requires_human_review` per criterion with evidence pointers, deterministic ranking, free text never guessed, never an eligibility determination; MCP tool `screen_trial_eligibility` and `POST /trials/eligibility` | `src/medagent/trials/`, `src/medagent/api/trials.py` | [Trial eligibility guide](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md) |
 | Rubric evaluation (HealthBench-style) | Grade free-text answers against physician-style rubrics (positive and negative points, `axis:` / `theme:` tags; HealthBench JSONL loads unchanged): deterministic offline checks for emergency escalation, dose directives, disclaimers, referrals and clarifying questions; ungraded criteria disclosed, never guessed; per-axis and per-theme scores with a seeded bootstrap CI; JSON + Markdown reports and a `--fail-under` CI gate | `src/medagent/evals/` | [Rubric evaluation guide](docs/guides/RUBRIC_EVAL_GUIDE.md) |
 | Clinical calculators (research only) | 13 audited calculators — CURB-65, CHA2DS2-VASc, HAS-BLED, HEART, Wells PE, PERC, qSOFA, NEWS2, MELD-Na, Child-Pugh, GCS, Centor/McIsaac, race-free CKD-EPI 2021 eGFR — from raw values with units (mg/dL or µmol/L, mmol/L urea or BUN mg/dL, °C or °F) and physiological ranges; each criterion's points and the rule that fired, the published band, DOI/PMID and limitations; missing inputs are errors, never "absent"; `GET/POST /calculators` and MCP `list_calculators` / `run_calculator` | `src/medagent/calculators/`, `src/medagent/api/calculators.py` | [Clinical calculators guide](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) |
+| Calculators from FHIR R4 data (research only) | Fill the 13 calculators from one patient's FHIR R4 bundle: age from `Patient.birthDate` at `as_of`, sex from `Patient.gender`, labs and vital signs from LOINC-coded Observations (final/amended/corrected only, lookback windows, unit conversion, comparators and `dataAbsentReason` excluded), history from SNOMED CT / ICD-10-CM Conditions, current medications; provenance for every input and excluded values with reasons; clinician-judgement inputs never inferred, labelled overrides, no score while incomplete; `POST /calculators/{id}/from-fhir`, `POST /calculators/from-fhir` and MCP `calculate_from_fhir` / `check_calculator_readiness` | `src/medagent/calculators/fhir_inputs.py`, `src/medagent/calculators/fhir_mapping.py` | [FHIR calculator inputs guide](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) |
 | Durable audit log | Every completed `/analyze` run persisted; MCP tool calls audited with `--audit-log`; CDS Hooks calls, cards and feedback, and HTTP trial pre-screens, recorded with hashes, ids and codes only; failures logged without clinical parameters | `src/medagent/agent/audit.py`, `src/medagent/trials/audit.py` | [SAFETY.md](SAFETY.md) |
 | Privacy and scope | De-identification at INTAKE, before retrieval or any LLM call (sanitised narrative fields, HMAC-hashed patient IDs); the same sanitiser in the FHIR parser, MCP tools and CDS Hooks service; scope enforcement on queries | `src/medagent/safety/pii_hasher.py`, `src/medagent/safety/scope_enforcer.py` | [SAFETY.md](SAFETY.md) |
 | Multi-LLM routing | OpenAI, Anthropic, Google and Kimi with failover and model-aware request parameters | `src/medagent/llm/` | [CONFIGURATION.md](CONFIGURATION.md) |
-| HTTP API | `POST /analyze`, `POST /drug-interactions`, `GET /health`, CDS Hooks under `/cds-services`, `POST /trials/eligibility`, and `GET/POST /calculators` | `src/medagent/api/main.py` | [API](#api) |
+| HTTP API | `POST /analyze`, `POST /drug-interactions`, `GET /health`, CDS Hooks under `/cds-services`, `POST /trials/eligibility`, `GET/POST /calculators` and `POST /calculators/{id}/from-fhir` | `src/medagent/api/main.py` | [API](#api) |
 
 ## Docs map
 
@@ -191,6 +213,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | [docs/guides/TRIAL_ELIGIBILITY_GUIDE.md](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md) | Research-only clinical-trial pre-screening: trial definition format 1.0, criterion statuses, ranking, MCP and HTTP reference, audit, bias and limits |
 | [docs/guides/RUBRIC_EVAL_GUIDE.md](docs/guides/RUBRIC_EVAL_GUIDE.md) | HealthBench-style rubric evaluation of free-text answers: dataset and check-spec format, scoring formula with a worked example, CLI and report reference, comparing model configurations, limits |
 | [docs/guides/CLINICAL_CALCULATORS_GUIDE.md](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) | Research-only clinical calculators: catalogue, units and validation, HTTP and MCP reference, how an LLM agent should call them, audit results and limits |
+| [docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) | Running the calculators from FHIR R4 data: every LOINC, SNOMED CT and ICD-10-CM code used, status, window, unit and absence rules, overrides, HTTP and MCP reference, provenance format, safety and limits |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | State machine, retrieval, routing, MCP, CDS Hooks and trial pre-screening design |
 | [SAFETY.md](SAFETY.md) | Every hard control, regulatory status and escalation policy |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables, model defaults and provider parameter rules |
@@ -259,6 +282,7 @@ and [guides](docs/guides/).
 | Can I reconstruct the review of a synthetic draft order? | [Post an order and return feedback](docs/guides/CDS_HOOKS_GUIDE.md#quickstart) | Use a card UUID to join the card and feedback records. No order is changed. |
 | Which trial criteria still need a human? | [Rank four fictional trials](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md#quickstart-offline) | Read `open_criteria` and the evidence for each decision, not just the first-ranked trial. |
 | Did the calculation use the supplied units? | [Run a deterministic calculator](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) | Inspect the unit conversion, criterion points, citation and limitations. |
+| Which calculator inputs came from the record, and which did a clinician supply? | [Run a calculator on a synthetic FHIR bundle](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md#quickstart) | Read each input's `evidence` and `excluded` lists, and the `missing` / `needs_clinician_input` inputs that keep a result `incomplete`. |
 | What did an evaluation **not** measure? | [Grade recorded answers offline](docs/guides/RUBRIC_EVAL_GUIDE.md) | Read the JSON/Markdown report for ungraded criteria alongside scores. |
 
 ## Architecture — Observe → Decide → Act
@@ -516,11 +540,15 @@ hashes, ids and counts only. It never determines eligibility or enrolls anyone. 
 | `GET /calculators` | The 13 calculators with ids, versions, input specs (type, unit, accepted units, range, choices), bands and citation; optional `category` |
 | `GET /calculators/{id}` | Full specification: unit conversions, JSON Schema for `inputs`, bands, citations, limitations |
 | `POST /calculators/{id}` | `{"inputs": {...}}` → score, components (points and the rule that fired), interpretation band, citations, limitations, disclaimer |
+| `POST /calculators/{id}/from-fhir` | `{"bundle": {...}, "as_of": "...", "overrides": {...}}` → every input with its provenance (or why it is missing or needs clinician input) and the result above when complete; `status: "incomplete"` and no score otherwise |
+| `POST /calculators/from-fhir` | `{"bundle": {...}}` → for each calculator, `ready` or the inputs it is missing or needs from a clinician |
 
 Malformed JSON is `400`, an unknown id `404`, a body over 64 KiB `413`, and missing, malformed or
 out-of-range inputs `422` naming the input but never echoing its value. The MCP tools
-`list_calculators` and `run_calculator` return the same objects. Never a treatment
-recommendation. See the [clinical calculators guide](docs/guides/CLINICAL_CALCULATORS_GUIDE.md).
+`list_calculators` and `run_calculator` return the same objects, and `calculate_from_fhir` /
+`check_calculator_readiness` mirror the two FHIR endpoints (bodies up to 8 MiB). Never a treatment
+recommendation. See the [clinical calculators guide](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) and
+the [FHIR calculator inputs guide](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md).
 
 Interactive docs: http://localhost:8000/docs
 
@@ -581,7 +609,7 @@ medagent-core/
 │   ├── cds_hooks/      # HL7 CDS Hooks 2.0 services: discovery, FHIR → screen → cards, feedback
 │   ├── trials/         # Research-only clinical-trial pre-screening: format 1.0, evaluator, ranking
 │   ├── evals/          # HealthBench-style rubric evaluation: dataset, rule grader, scoring, reports, CLI
-│   ├── calculators/    # Research-only clinical calculator registry: typed inputs, units, bands, citations
+│   ├── calculators/    # Research-only clinical calculator registry: typed inputs, units, bands, citations, FHIR input mapping
 │   └── api/            # FastAPI: /analyze /drug-interactions /health /cds-services /trials /calculators
 ├── tests/              # pytest suite (unit + integration), typed and documented
 ├── scripts/
@@ -594,12 +622,14 @@ medagent-core/
 │   ├── trial_eligibility_demo.sh # curl + MCP session for trial pre-screening (source of its GIF)
 │   ├── rubric_eval_demo.sh # rubric evaluation CLI session (source of its GIF)
 │   ├── clinical_calculators_demo.sh # curl + MCP session for the clinical calculators (source of its GIF)
+│   ├── fhir_calculator_inputs_demo.sh # curl + MCP session for calculators from FHIR data (source of its GIF)
 │   └── ingest_kb.py    # KB ingestion from JSONL or live PubMed
 ├── assets/             # Animated SVG/GIF demos
 ├── docs/               # Guides, use cases, safety panel catalog, ADRs
 ├── data/               # Sample FHIR R4 bundle + KB index
 ├── examples/cds_hooks/ # Synthetic CDS Hooks requests (order-sign, order-select, feedback) + a real response
 ├── examples/trials/    # Synthetic FHIR patient, four fictional EXAMPLE-* trials + a real response
+├── examples/calculators/ # Synthetic FHIR patient for running the calculators from FHIR data
 ├── examples/rubric_eval/ # 12 synthetic safety rubric cases + two hand-written answer sets
 ├── results/            # Benchmark outputs (gitignored except .gitkeep)
 ├── .github/workflows/  # CI (ruff, mypy, pytest), security scan, release

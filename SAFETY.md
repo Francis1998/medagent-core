@@ -3517,3 +3517,51 @@ constraints are enforced in code:
   an unknown calculator a 404 without echoing the id, invalid inputs a 422, never a 500.
 
 See `docs/guides/CLINICAL_CALCULATORS_GUIDE.md`.
+
+## 14. Calculators from FHIR Data Safety Model
+
+`src/medagent/calculators/fhir_inputs.py` fills the §13 calculators from one patient's FHIR R4
+Bundle (`POST /calculators/{calculator_id}/from-fhir`, `POST /calculators/from-fhir` and the
+read-only MCP tools `calculate_from_fhir` and `check_calculator_readiness`) using the data-driven
+tables in `src/medagent/calculators/fhir_mapping.py`. The following constraints are enforced in
+code:
+
+- **Clinician judgement is never inferred.** Bedside findings, gestalt, grades and ECG reading
+  (e.g. CURB-65 confusion, Wells "PE most likely", HEART history, Child-Pugh ascites) are always
+  `needs_clinician_input`; only an explicit override supplies them, and overrides are labelled
+  `override` in the response (the FHIR evidence they replace stays visible).
+- **No score without every input.** When a required input is `missing` or needs clinician input
+  the status is `incomplete` and `result` is `null`; the calculator runs only through the same
+  validation as §13.
+- **Absence is not assumed.** A diagnosis or medication that the bundle does not mention stays
+  `missing` unless the caller asserts `problem_list_complete` / `medication_list_complete`, and
+  items whose definitions include criteria that codes cannot show (dialysis in the past week,
+  HAS-BLED renal, liver, bleeding and alcohol items) are never made false by absence. A
+  medication list with an unnamed (code-only) current medication cannot confirm an absence.
+- **FHIR status semantics.** Only Observations with status `final`, `amended` or `corrected` are
+  used; `entered-in-error`, `preliminary` and every other status, `dataAbsentReason`, and Quantity
+  comparators (`<`, `<=`, `>=`, `>`: a bound is not a measurement) exclude a value. Conditions
+  that are `refuted` or `entered-in-error` never count; `unconfirmed`, `provisional` or
+  `differential` ones require clinician confirmation; current-state items count only
+  `active`/`recurrence`/`relapse`, history items count resolved history.
+- **Time and units are never guessed.** Values must fall inside bounded lookback windows that end
+  at an explicit `as_of` (values recorded after it are excluded), times need a UTC offset, a
+  date-only time counts from the start of its day, and units convert only through the
+  calculator's own conversions and same-dimension factors (`trials/units.py`); per-code unit
+  rules keep urea and BUN apart. Anything else is excluded with a reason code.
+- **Transparent provenance.** Every input reports its source resource (type and id), code, time,
+  original and converted value, the rule and window used, and every excluded candidate with a
+  reason; a newer excluded value and same-time conflicts are flagged rather than hidden.
+- **PII (§3.5).** The bundle passes the MCP `parse_fhir_bundle` checks (one patient, scope
+  enforcement, HMAC-hashed patient id). Resource ids, displays and units in provenance are
+  de-identified copies (the Patient's own names and identifiers redacted, then the free-text
+  sanitiser); the Patient's id, names and birth date are never returned. Logs carry the
+  calculator id, status, counts and band only; the MCP audit log stores `inputs_hash`,
+  `patient_id_hash` and `patient_ref_hash`. Errors never echo caller values.
+- **No prescribing directives (§3.3).** HTTP results are screened with the
+  `MedicalOutputValidator` patterns (a match returns 422, "result withheld"), and the MCP server
+  screens tool results the same way. Every result carries the mandatory disclaimer (§3.1).
+- **Bounded input.** Bodies up to 8 MiB and 5,000 bundle entries; malformed JSON is a 400, an
+  unknown calculator a 404, invalid arguments, overrides or FHIR data a 422, never a 500.
+
+See `docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md`.

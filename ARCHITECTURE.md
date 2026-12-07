@@ -335,7 +335,7 @@ flowchart LR
     server -- "validate args<br/>(mcp/schema.py)" --> tools["mcp/tools.py"]
     tools --> parser["extraction/fhir_parser.py<br/>+ FhirMedicationRequestAdapter"]
     tools --> checks["safety/* checkers<br/>(patient-context, list, 83 interaction rules)"]
-    tools --> calcs["calculators/ registry<br/>(list_calculators · run_calculator)"]
+    tools --> calcs["calculators/ registry<br/>(list_calculators · run_calculator<br/>calculate_from_fhir · check_calculator_readiness)"]
     tools --> guard["MedicalOutputValidator<br/>ScopeEnforcer · pii_hasher"]
     server -. "hashes + counts" .-> audit[("JSONL audit log")]
     server -. "logs" .-> stderr["STDERR"]
@@ -485,12 +485,47 @@ flowchart LR
   conversions, physiological range, choices, required) generates the per-calculator JSON Schema,
   the listing and the validation, so the documented and enforced input shapes cannot drift.
 - **Import direction.** `medagent.mcp.tools` imports `medagent.calculators` (registry and
-  schemas); the calculators import only `medagent.safety` scorers, `medagent.models` and logging.
+  schemas); the calculators import only `medagent.safety` scorers, `medagent.models` and logging
+  (except the FHIR input mapping, below).
 - **Stable identity.** Calculator ids are stable strings with a version; band ids are stable per
   calculator, so downstream evaluations can pin them.
 
 See [docs/guides/CLINICAL_CALCULATORS_GUIDE.md](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) and
 [SAFETY.md §13](SAFETY.md#13-clinical-calculators-safety-model).
+
+## Calculators from FHIR Data
+
+`calculate_from_fhir` / `check_calculator_readiness` (MCP) and `POST /calculators/{id}/from-fhir`
+/ `POST /calculators/from-fhir` (HTTP) fill the same registry's inputs from one patient's FHIR R4
+Bundle, then call `run_calculator` unchanged:
+
+```mermaid
+flowchart LR
+    req["bundle · as_of · lookback_hours<br/>problem/medication list complete · overrides"] --> parse["MCP parse_fhir_bundle path<br/>one patient · scope · hashed id"]
+    parse --> records["records: Observation values + components<br/>Conditions · current medications"]
+    records --> map["fhir_mapping.py: per input<br/>Patient · LOINC Observation · Condition codes<br/>medication · clinician (never inferred)"]
+    map --> rules["status · window · unit · comparator<br/>history vs current · absence"]
+    rules --> over["overrides win (labelled)"]
+    over --> run{"every required<br/>input known?"}
+    run -->|yes| calc["run_calculator<br/>(§13 validation)"]
+    run -->|no| inc["status incomplete<br/>result null"]
+```
+
+- **Data, not code paths.** `fhir_mapping.py` assigns every input of every calculator exactly one
+  source (a test enforces it); the guide's tables list every code, and a test checks that.
+- **Reuse.** Bundle validation, de-identification and medication naming come from
+  `medagent.mcp.tools` (the `parse_fhir_bundle` path); birth-date ranges, completed years and
+  same-dimension unit factors from `medagent.trials`; value validation from
+  `calculators.base.parse_value`, so overrides follow the `run_calculator` rules.
+- **Import direction.** `fhir_inputs` imports `medagent.mcp.tools` and `medagent.trials`; the MCP
+  handlers import it on use (like `screen_trial_eligibility`), and `fhir_schema` (imported by
+  `medagent.mcp.tools` for the tool schemas) imports only the registry and the mapping tables,
+  so there is no import cycle.
+- **Deterministic and offline.** No terminology server, LLM, network or database; `as_of` (or an
+  injected clock in tests) fixes every window.
+
+See [docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) and
+[SAFETY.md §14](SAFETY.md#14-calculators-from-fhir-data-safety-model).
 
 ---
 

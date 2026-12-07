@@ -493,6 +493,12 @@ provider, network or database, and they run in the API process and the MCP serve
 - **Logging.** The registry logs `calculator_run` (calculator id and band) and
   `calculator_rejected` (calculator id and the number of problems). The wrapped scorers
   keep their existing `<scorer>_scored` events (total and band). Inputs are never logged.
+- **FHIR R4 data.** `calculate_from_fhir` / `POST /calculators/{calculator_id}/from-fhir`
+  fill the same inputs from one patient's FHIR R4 Bundle (LOINC Observations, SNOMED CT /
+  ICD-10-CM Conditions, current medications, `Patient.birthDate` and `gender`) with
+  provenance per input, never infer the clinician inputs, and then call `run_calculator`
+  unchanged; `check_calculator_readiness` / `POST /calculators/from-fhir` list what a bundle
+  can fill. See the [FHIR calculator inputs guide](FHIR_CALCULATOR_INPUTS_GUIDE.md).
 - **CDS Hooks.** Not wired yet; a calculator card is on the roadmap.
 
 ## Safety and limitations
@@ -516,10 +522,13 @@ Deliberately left out of this release:
   audited and exposed; Wells DVT, PESI, SOFA, MELD 3.0, Cockcroft-Gault and CHA2DS2-VA are
   candidates.
 - **CDS Hooks card.** A CHA2DS2-VASc / HAS-BLED card on `order-select` for anticoagulants.
-- **FHIR input mapping.** Filling lab inputs from FHIR `Observation` resources by LOINC code
-  (creatinine, bilirubin, albumin, INR, sodium) with UCUM units.
 - **Trends.** NEWS2 is designed for repeated observations; the calculator scores one set.
 - **Audit trail.** Calculator runs are logged but not persisted to the audit database.
+
+Shipped since the first release: **FHIR input mapping** (2026-12-06) — every calculator can be
+filled from FHIR R4 data with per-input provenance; see the
+[FHIR calculator inputs guide](FHIR_CALCULATOR_INPUTS_GUIDE.md), whose own roadmap lists the
+inputs not mapped yet.
 
 ## Troubleshooting
 
