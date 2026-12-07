@@ -31,6 +31,7 @@ FONT_CANDIDATES = [
     "/System/Library/Fonts/Monaco.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeMono.ttf",
 ]
 
 

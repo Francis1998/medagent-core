@@ -530,6 +530,12 @@ These are read from the environment or `.env` (see [CONFIGURATION.md](../../CONF
 
 ## How this demo was recorded
 
+The shorter [README recording](../../assets/cds-order-coverage.gif) compares the two
+`order-sign` calls in steps 2 and 3 above. Its [text panels](cds-order-coverage.txt) use
+`ORDER=examples/cds_hooks/order-sign.json`, the `SIGN` URL and `H` header from step 2. The
+commands show only the card indicators/topic codes or the missing-prefetch summary. Rebuild
+it from those panels with `python scripts/render_readme_demos.py` (Pillow required).
+
 The GIF is rendered from a real session. `scripts/cds_hooks_demo.sh` prints each command with a
 `$ ` prefix and then runs it verbatim against the API, so
 [`cds_hooks_demo_transcript.txt`](cds_hooks_demo_transcript.txt) holds unedited output (macOS,

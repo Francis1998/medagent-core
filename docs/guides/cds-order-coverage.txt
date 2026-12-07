@@ -1,0 +1,8 @@
+$ curl -fsS "$SIGN" -H "$H" -d @"$ORDER" |
+  jq -r '.cards[] | "\(.indicator): \(.source.topic.code)"'
+critical: interaction
+warning: medication_list
+
+$ jq 'del(.prefetch)' "$ORDER" | curl -fsS "$SIGN" -H "$H" -d @- |
+  jq -r '.cards[] | select(.indicator == "info") | .summary'
+Partial medication-safety screen: missing prefetch patient, activeMedications, allergies, egfr

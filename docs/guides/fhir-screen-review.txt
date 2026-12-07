@@ -1,0 +1,18 @@
+$ python scripts/mcp_stdio_demo.py
+→ tools/call parse_fhir_bundle   (sample_fhir_bundle_polypharmacy.json)
+→ tools/call screen_medications   (arguments = screening_input)
+← 8 findings · highest CRITICAL · escalation_recommended=True
+   not run (missing context): pregnancy, lactation, hepatic_dose
+
+$ MEDAGENT_MCP_AUDIT_LOG="$workdir/calls.jsonl" \
+  python scripts/mcp_stdio_demo.py --bundle "$workdir/incomplete.json"
+screening_input needs changes before screen_medications: 1 current medication(s) could not be named and are missing from screening_input; screening the list unchanged could miss interactions
+$ echo $?
+1
+
+$ jq -r .tool "$MEDAGENT_MCP_AUDIT_LOG"
+parse_fhir_bundle
+screen_medications
+check_drug_interactions
+$ jq -r .tool "$workdir/calls.jsonl"
+parse_fhir_bundle

@@ -120,6 +120,11 @@ The client also stops on a bundle with a next or previous page link. It never fo
 Supply a complete single-patient export, not a page at a time: a check on one page cannot see
 a medication on another.
 
+The README [screening GIF](../../assets/fhir-screen-review.gif) shows [selected lines](fhir-screen-review.txt)
+from step 1 and the incomplete-export commands above. Blank lines separate the panels; each
+shows actual CLI output or audit tool names. With Pillow installed, run
+`python scripts/render_readme_demos.py` from the repository root to rebuild the two README GIFs.
+
 ---
 
 ## 2. Auditable reasoning that fails safe
