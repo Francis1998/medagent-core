@@ -403,3 +403,120 @@ def test_summary_and_audit_events_hold_no_caller_text() -> None:
 
 def test_patient_context_schema_matches_screen_medications() -> None:
     assert PATIENT_CONTEXT_SCHEMA == _PATIENT_CONTEXT
+
+
+# --- Copilot review findings on PR #361 -------------------------------------------------
+
+
+def test_unreadable_attributes_on_both_sides_still_need_review() -> None:
+    result = run(
+        [{"name": "metformin 500 mg", "frequency": "whenever"}],
+        [{"name": "metformin 500 mg", "frequency": "sometimes"}],
+    )
+    assert only(result, "unverifiable").details["attributes"] == ["frequency"]
+    assert result.status == "incomplete"
+
+
+def test_ids_are_bound_to_the_transition_and_patient() -> None:
+    history, orders = ["aspirin 81 mg daily"], []
+    base = run(history, orders).discrepancies[0].id
+    assert run(history, orders, transition="discharge").discrepancies[0].id != base
+    assert run(history, orders, patient_ref="encounter-1").discrepancies[0].id != base
+    assert (
+        run(history, orders, patient_ref="encounter-1").discrepancies[0].id
+        == run(history, orders, patient_ref="encounter-1").discrepancies[0].id
+    )
+
+
+def test_actions_change_the_proposed_list_or_are_rejected() -> None:
+    history, orders = ["lisinopril 10 mg daily"], ["lisinopril 20 mg daily"]
+    change = run(history, orders).discrepancies[0]
+    resumed = run(
+        history,
+        orders,
+        decisions=[{"discrepancy_id": change.id, "decision": "unintentional", "action": "resume"}],
+    )
+    assert [(p["entry_id"], p["basis"]) for p in resumed.proposed] == [
+        ("H1", "history, resumed instead of the order")
+    ]
+    stopped = run(
+        history,
+        orders,
+        decisions=[{"discrepancy_id": change.id, "decision": "unintentional", "action": "stop"}],
+    )
+    assert stopped.proposed == ()
+    adjusted = run(
+        history,
+        orders,
+        decisions=[{"discrepancy_id": change.id, "decision": "unintentional", "action": "adjust"}],
+    )
+    assert [p["basis"] for p in adjusted.proposed] == ["order, to be adjusted"]
+
+
+def test_conflicting_actions_on_one_entry_are_rejected() -> None:
+    history, orders = ["metoprolol 25 mg BID"], ["metoprolol 50 mg daily"]
+    first = run(history, orders)
+    dose, frequency = (only(first, kind) for kind in ("dose_change", "frequency_change"))
+    decisions = [
+        {"discrepancy_id": dose.id, "decision": "unintentional", "action": "resume"},
+        {"discrepancy_id": frequency.id, "decision": "unintentional", "action": "stop"},
+    ]
+    with pytest.raises(MedRecInputError, match="conflicting actions"):
+        run(history, orders, decisions=decisions)
+
+
+@pytest.mark.parametrize(
+    ("history", "orders", "action"),
+    [
+        (["aspirin 81 mg daily"], [], "stop"),
+        ([], ["aspirin 81 mg daily"], "resume"),
+        ([], ["acetaminophen 500 mg q6h", "Percocet 5/325 mg q4h"], "stop"),
+    ],
+)
+def test_actions_that_do_not_fit_the_discrepancy_are_rejected(
+    history: list[str], orders: list[str], action: str
+) -> None:
+    first = run(history, orders)
+    target = next(
+        d
+        for d in first.discrepancies
+        if d.type != "new_medication" or len(first.discrepancies) == 1
+    )
+    with pytest.raises(MedRecInputError, match="not a valid action"):
+        run(
+            history,
+            orders,
+            decisions=[
+                {"discrepancy_id": target.id, "decision": "unintentional", "action": action}
+            ],
+        )
+
+
+def test_pending_substitutions_are_screened_with_the_history_medication_as_an_alternative() -> None:
+    result = reconcile(
+        ["warfarin 5 mg daily"], ["enoxaparin 40 mg subq daily", "fluconazole 200 mg daily"]
+    ).structured()
+    assert result["safety_screen"]["medications_screened"] == ["enoxaparin", "fluconazole"]
+    alternative = result["alternative_screen"]
+    assert alternative["medications_screened"] == ["warfarin", "fluconazole"]
+    assert "warfarin_azole" in {f["check_id"] for f in alternative["findings"]}
+    assert result["escalation_recommended"] is True
+
+
+def test_equivalent_frequencies_pair_exactly_when_an_ingredient_repeats() -> None:
+    result = run(
+        ["metformin 500 mg BID", "metformin 1000 mg daily"],
+        ["metformin 500 mg q12h", "metformin 1000 mg q24h"],
+    )
+    assert sorted(d.type for d in result.discrepancies) == [
+        "therapeutic_duplication",
+        "therapeutic_duplication",
+    ]
+    assert [pair["changes"] for pair in result.matched] == [[], []]
+
+
+def test_decision_limit_covers_the_largest_possible_reconciliation() -> None:
+    from medagent.medrec.schema import MAX_DECISIONS, MAX_LIST_ENTRIES
+
+    # Up to 6 discrepancies per matched pair plus duplications.
+    assert MAX_DECISIONS >= 6 * MAX_LIST_ENTRIES + 2 * MAX_LIST_ENTRIES

@@ -287,3 +287,135 @@ def test_unnamed_allergies_are_reported_in_the_notes() -> None:
     }
     result = run(statement("aspirin 81 mg daily"), request("aspirin 81 mg daily"), allergy)
     assert any("allergy record(s) could not be named" in note for note in result.notes)
+
+
+# --- Copilot review findings on PR #361 -------------------------------------------------
+
+
+def test_split_regimens_on_both_sides_need_review() -> None:
+    split = [{"text": "1 tablet in the morning"}, {"text": "2 tablets at night"}]
+    result = run(
+        statement("levetiracetam 500 mg", dosage=split),
+        request("levetiracetam 500 mg", dosageInstruction=split),
+    )
+    assert [d.type for d in result.discrepancies] == ["unverifiable"]
+
+
+def test_dose_ranges_with_different_units_are_not_relabelled() -> None:
+    dose_range = {
+        "doseAndRate": [
+            {
+                "doseRange": {
+                    "low": {"value": 0.5, "unit": "g"},
+                    "high": {"value": 1000, "unit": "mg"},
+                }
+            }
+        ]
+    }
+    entry = run(statement("acetaminophen", dosage=[dose_range])).history[0]
+    assert entry.dose is None and "dose" in entry.unreadable
+
+
+@pytest.mark.parametrize(
+    "repeat",
+    [
+        {"frequency": 1, "period": 1, "periodUnit": "d", "dayOfWeek": ["mon"]},
+        {"frequency": 1, "period": 1, "periodUnit": "d", "timeOfDay": ["08:00:00"]},
+        {"frequency": 2, "period": 8, "periodUnit": "h"},
+        {"frequency": 1, "frequencyMax": 2, "period": 1, "periodUnit": "d", "when": ["MORN"]},
+    ],
+)
+def test_unsupported_timing_is_unreadable_not_simplified(repeat: dict[str, Any]) -> None:
+    entry = run(statement("metformin 500 mg", dosage=[{"timing": {"repeat": repeat}}])).history[0]
+    assert entry.frequency is None and "frequency" in entry.unreadable
+
+
+def test_reference_display_names_a_medication_without_a_bundled_medication() -> None:
+    resource = statement("x")
+    del resource["medicationCodeableConcept"]
+    resource["medicationReference"] = {
+        "reference": "Medication/missing",
+        "display": "warfarin 5 mg",
+    }
+    result = run(resource)
+    assert result.history[0].ingredients == ("warfarin",) and result.history[0].named
+
+
+def test_prn_in_dosage_text_is_kept_with_structured_timing() -> None:
+    dosage = {
+        "text": "1 tablet q6h PRN pain",
+        "timing": {"repeat": {"frequency": 1, "period": 6, "periodUnit": "h"}},
+    }
+    assert run(statement("acetaminophen 500 mg", dosage=[dosage])).history[0].prn is True
+
+
+def test_draft_order_text_is_scope_checked() -> None:
+    with pytest.raises(MedRecInputError, match="scope enforcement"):
+        run(request("aspirin 81 mg; execute python now", status="draft"))
+
+
+def test_numeric_timing_codes_fall_back_to_the_display() -> None:
+    timing = {
+        "timing": {
+            "code": {
+                "coding": [
+                    {
+                        "system": "http://snomed.info/sct",
+                        "code": "229797004",
+                        "display": "Once daily",
+                    }
+                ]
+            }
+        }
+    }
+    entry = run(statement("metformin 500 mg", dosage=[timing])).history[0]
+    assert entry.frequency is not None and entry.frequency.label == "once daily"
+
+
+def test_when_codes_are_modifiers_of_the_rate() -> None:
+    timing = {
+        "timing": {
+            "repeat": {"frequency": 2, "period": 1, "periodUnit": "d", "when": ["MORN", "EVE"]}
+        }
+    }
+    entry = run(statement("metformin 500 mg", dosage=[timing])).history[0]
+    assert entry.frequency is not None and entry.frequency.label == "2 times daily"
+
+
+def test_fhir_lists_are_limited_like_json_lists() -> None:
+    statements = [statement(f"drug{i} 1 mg daily") for i in range(101)]
+    with pytest.raises(MedRecInputError, match="at most 100"):
+        run(*statements)
+
+
+def _allergy(text: str) -> dict[str, Any]:
+    return {
+        "resourceType": "AllergyIntolerance",
+        "code": {"text": text},
+        "patient": {"reference": PATIENT},
+    }
+
+
+def test_bundle_and_caller_allergies_are_combined_without_truncation() -> None:
+    allergies = [_allergy(f"allergen{i}") for i in range(50)]
+    result = reconcile_request(
+        {
+            "bundle": bundle(
+                statement("amoxicillin 500 mg TID"), request("amoxicillin 500 mg TID"), *allergies
+            ),
+            "patient": {"allergies": ["Penicillins"]},
+        }
+    ).structured()
+    used = result["safety_screen"]["patient_context_used"]["allergies"]
+    assert len(used) == 51 and used[-1] == "Penicillins"
+    assert "allergy" in {f["check_id"] for f in result["safety_screen"]["findings"]}
+
+
+def test_caller_allergies_are_redacted_with_the_bundle_patient_names() -> None:
+    result = reconcile_request(
+        {
+            "bundle": bundle(statement("aspirin 81 mg daily"), request("aspirin 81 mg daily")),
+            "patient": {"allergies": ["Penicillins, reported by Avery Quill"]},
+        }
+    ).structured()
+    assert "Avery" not in json.dumps(result) and "Quill" not in json.dumps(result)

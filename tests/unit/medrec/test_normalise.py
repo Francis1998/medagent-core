@@ -184,7 +184,8 @@ def test_ambiguous_and_unreadable_parts_are_reported_not_guessed() -> None:
 
 def test_dose_field_overrides_the_name_and_bad_fields_are_reported() -> None:
     parsed = entry({"name": "metformin 500 mg tablet", "dose": "about two"})
-    assert parsed.dose is not None and parsed.dose.basis == "strength"
+    # A dose that was given but cannot be read stays unknown (never one unit of the strength).
+    assert parsed.dose is None and "dose" in parsed.unreadable
     assert "the dose field could not be read as one amount with a unit" in parsed.issues
     assert entry({"name": "x", "route": "intergalactic"}).issues == (
         "the route field was not recognised",
@@ -222,3 +223,53 @@ def test_decimal_comma_amounts_are_reported_not_misread() -> None:
     assert parsed.dose is None and parsed.strength is None
     assert any("without a unit" in issue for issue in parsed.issues)
     assert dose_text("metformin 1,000 mg") == "1000 mg"
+
+
+# --- Copilot review findings on PR #361 -------------------------------------------------
+
+
+def test_leading_zero_decimal_comma_is_not_read_as_thousands() -> None:
+    parsed = entry("digoxin 0,125 mg daily")
+    assert parsed.dose is None and parsed.strength is None
+    assert any("without a unit" in issue for issue in parsed.issues)
+
+
+@pytest.mark.parametrize("dose", ["1½ tablets", "1 1/2 tablets", "1.5 tablets"])
+def test_mixed_number_doses_are_combined(dose: str) -> None:
+    assert dose_text({"name": "metformin 500 mg tablet", "dose": dose}) == "750 mg"
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("twice-daily", "twice daily"),
+        ("three-times-daily", "3 times daily"),
+        ("twice-weekly", "twice weekly"),
+    ],
+)
+def test_hyphenated_frequencies_are_not_split_like_combination_names(text: str, label: str) -> None:
+    frequency = entry(f"metformin 500 mg {text}").frequency
+    assert frequency is not None and frequency.label == label
+
+
+def test_combination_strengths_stay_paired_with_their_ingredients() -> None:
+    written = entry("oxycodone-acetaminophen 5/325 mg").strength
+    swapped = entry("oxycodone-acetaminophen 325/5 mg").strength
+    brand = entry("Percocet 5/325 mg").strength
+    rxnorm = entry("Acetaminophen 325 MG / Oxycodone Hydrochloride 5 MG Oral Tablet").strength
+    assert written is not None and swapped is not None and brand is not None and rxnorm is not None
+    assert written.key == brand.key == rxnorm.key
+    assert written.key != swapped.key
+    assert (
+        written.text == "325/5 mg"
+    )  # in the order of the ingredient label (acetaminophen / oxycodone)
+
+
+def test_distinct_times_of_day_do_not_collapse_into_once_daily() -> None:
+    parsed = entry("metoprolol 25 mg in the morning and at night")
+    assert parsed.frequency is None and "frequency" in parsed.unreadable
+
+
+def test_oxycontin_keeps_its_extended_release_formulation() -> None:
+    parsed = entry("OxyContin 20 mg BID")
+    assert parsed.ingredients == ("oxycodone",) and parsed.release == "extended"
