@@ -269,3 +269,21 @@ def test_non_integer_fhir_timing_is_not_misread() -> None:
     timing = {"timing": {"repeat": {"frequency": 1.5, "period": 1, "periodUnit": "d"}}}
     result = run(statement("metformin 500 mg", dosage=[timing]))
     assert result.history[0].frequency is None
+
+
+@pytest.mark.parametrize("relation", ["next", "previous", "prev"])
+def test_paginated_bundles_are_rejected_because_the_lists_would_be_partial(relation: str) -> None:
+    paged = bundle(statement("aspirin 81 mg daily"), request("aspirin 81 mg daily"))
+    paged["link"] = [{"relation": relation, "url": "https://fhir.example.org/Bundle?page=2"}]
+    with pytest.raises(MedRecInputError, match="paginated"):
+        reconcile_request({"bundle": paged})
+
+
+def test_unnamed_allergies_are_reported_in_the_notes() -> None:
+    allergy = {
+        "resourceType": "AllergyIntolerance",
+        "code": {"coding": [{"system": "http://snomed.info/sct", "code": "91936005"}]},
+        "patient": {"reference": PATIENT},
+    }
+    result = run(statement("aspirin 81 mg daily"), request("aspirin 81 mg daily"), allergy)
+    assert any("allergy record(s) could not be named" in note for note in result.notes)
