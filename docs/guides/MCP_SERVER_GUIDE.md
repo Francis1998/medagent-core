@@ -460,7 +460,7 @@ returns the summary `Glasgow Coma Scale: 13 points -> Mild or no impairment (13-
 (RFC 3339 date-time with a UTC offset; default now), `lookback_hours` (`vital_signs` 24 h,
 `laboratory` 168 h, `troponin` 24 h by default, bounded), `problem_list_complete` (assert the
 bundle holds the complete problem list, so unmatched history inputs become false instead of
-missing when every Condition can be classified), `overrides` (clinician values in the
+missing when every Condition can be classified and has a subject), `overrides` (clinician values in the
 `run_calculator` input format; they always win and are labelled) and `patient_ref`. The result
 has `status` (`complete` or `incomplete`), `inputs` (per input: `status`, `value`, `unit`,
 `source`, `rule`, `evidence` with resource id, code, time, original and converted value,
