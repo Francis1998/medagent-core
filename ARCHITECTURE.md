@@ -162,14 +162,14 @@ src/medagent/
 
 | Task | Preferred Provider | Fallback Chain | Rationale |
 |---|---|---|---|
-| Differential diagnosis | Claude Opus 5.5 | GPT-6.2 Sol → Gemini 4 Argon → Kimi K3.1 Pro | Best long-form reasoning |
+| Differential diagnosis | Claude Opus 5.5 | GPT-6.2 Sol → Gemini 4 Neon → Kimi K3.1 Pro | Best long-form reasoning |
 | Drug interaction lookup | GPT-6.2 Sol | Claude → Gemini → Kimi | Best structured JSON adherence |
-| Entity resolution | Gemini 4 Argon (`GOOGLE_MODEL=gemini-4-hydrogen` for lower latency) | GPT-6.2 Sol → Claude → Kimi | Short classification |
+| Entity resolution | Gemini 4 Neon (`GOOGLE_MODEL=gemini-4-hydrogen` for lower latency) | GPT-6.2 Sol → Claude → Kimi | Short classification |
 
 Adapters never send sampling parameters or a thinking override to Claude, omit `temperature` for
 model families that fix it (GPT-5+/o-series, Gemini 3+/4, Kimi K2.6/K2.7/K3), and size every
 request with `LLM_MAX_OUTPUT_TOKENS`, which includes reasoning tokens. Documented
-alternatives such as GPT-6.2 Astra, Claude Fable 5.2 and Gemini 4 Carbon, Neon or Hydrogen get the
+alternatives such as GPT-6.2 Astra, Claude Fable 5.2 and Gemini 4 Carbon or Hydrogen get the
 same shaping — see [CONFIGURATION.md](CONFIGURATION.md#sampling-parameter-compatibility).
 
 The OpenAI adapter has two request paths, chosen when it is built from its model (`OPENAI_MODEL` by

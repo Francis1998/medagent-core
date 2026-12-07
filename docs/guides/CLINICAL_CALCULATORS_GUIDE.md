@@ -445,7 +445,7 @@ reference implementation. Four existing scorers were wrong; each was fixed test-
 | CURB-65 | Lim 2003; MedCalc-Bench `curb_65.py` | Correct. BUN is converted exactly (7 mmol/L = 19.6 mg/dL); MedCalc-Bench and MDCalc use the rounded "BUN > 19 mg/dL". |
 | CHA2DS2-VASc | Lip 2010; MedCalc-Bench | Correct weights and Lip 2010 bands; the sex-modifier reading of later guidelines is a listed limitation. |
 | HAS-BLED | Pisters 2010; MedCalc-Bench | Correct (elderly is age > 65). |
-| HEART | Six 2008; MedCalc-Bench | Correct; troponin points use the ratio to the upper reference limit (<= 1, <= 3, > 3). |
+| HEART | Six 2008; MedCalc-Bench | Correct; troponin points compare the troponin with the upper reference limit (<= 1x, <= 3x, > 3x ULN) exactly in decimal, so a troponin of exactly 3x the ULN (0.135 with a ULN of 0.045 ng/mL) scores +1. **Bug fixed after release:** the binary float ratio (0.135 / 0.045 = 3.0000000000000004) scored it +2. |
 | Wells PE | Wells 2000 | **Bug fixed:** a score of exactly 6.0 was banded high; Wells 2000 defines moderate as 2.0-6.0 and high as > 6.0. |
 | PERC | Kline 2004; MedCalc-Bench | Correct criteria; the calculator reports the published negative/positive reading instead of the scorer's extra `near_miss` label. |
 | qSOFA | Seymour 2016 | Correct; the calculator reports the published < 2 / >= 2 reading. |

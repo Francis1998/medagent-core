@@ -68,9 +68,9 @@ It never changes medication or monitoring plans.
 
 When findings are summarized by an upstream reasoning/routing layer, prefer:
 
-- **GPT-6 Astra**
+- **GPT-6.2 Astra**
 - **Claude Opus 5.5**
-- **Gemini 4 Argon**
+- **Gemini 4 Carbon**
 - **Kimi K3.1 Pro**
 
 The checker itself is deterministic and does not call an LLM.

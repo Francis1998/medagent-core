@@ -243,6 +243,43 @@ def test_heart_criteria(changes: dict[str, Any], criterion: str, expected: int) 
 
 
 @pytest.mark.parametrize(
+    ("troponin", "troponin_uln", "expected"),
+    [
+        # Exactly 3x the ULN is "1-3x ULN" (+1), although 0.135 / 0.045 and 0.069 / 0.023
+        # are 3.0000000000000004 in binary floating point.
+        (0.135, 0.045, 1),
+        (0.069, 0.023, 1),
+        (0.136, 0.045, 2),
+        (0.045, 0.045, 0),
+        (0.046, 0.045, 1),
+    ],
+)
+def test_heart_troponin_is_compared_to_exact_multiples_of_the_uln(
+    troponin: float, troponin_uln: float, expected: int
+) -> None:
+    result = run_calculator(
+        "heart", {**HEART_BASE, "troponin": troponin, "troponin_uln": troponin_uln}
+    )
+    assert points(result, "troponin") == expected
+
+
+def test_heart_troponin_of_exactly_three_times_the_uln_keeps_the_low_band() -> None:
+    result = run_calculator(
+        "heart",
+        {
+            **HEART_BASE,
+            "history": "moderately_suspicious",
+            "ecg": "nonspecific_repolarization",
+            "troponin": 0.135,
+            "troponin_uln": 0.045,
+        },
+    )
+    assert (result["score"], result["interpretation"]["band"]) == (3, "low")
+    troponin = next(c for c in result["components"] if c["criterion"] == "troponin")
+    assert troponin["rule"] == "troponin / troponin_uln = 3.00 > 1 and <= 3: +1"
+
+
+@pytest.mark.parametrize(
     ("changes", "score", "band"),
     [
         ({}, 0, "low"),

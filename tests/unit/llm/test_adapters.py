@@ -28,10 +28,38 @@ def test_settings_default_models_use_current_stack() -> None:
 
     assert configured_settings.openai_model == "gpt-6.2-sol"
     assert configured_settings.anthropic_model == "claude-opus-5-5"
-    assert configured_settings.google_model == "gemini-4-argon"
+    assert configured_settings.google_model == "gemini-4-neon"
     assert configured_settings.kimi_model == "kimi-k3.1-pro"
     assert configured_settings.kimi_base_url == "https://api.moonshot.ai/v1"
     assert configured_settings.llm_max_output_tokens == 32_768
+
+
+@pytest.mark.asyncio()
+async def test_deprecated_gemini_4_argon_stays_configurable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``GOOGLE_MODEL=gemini-4-argon`` is still accepted and sent as configured.
+
+    Google deprecated Gemini 4 Argon on 2026-12-01 and from 2026-12-15 serves every request
+    to it with Gemini 4 Carbon, so the default moved to ``gemini-4-neon``; the old id is not
+    rewritten client-side, and the response names the model Google reports.
+    """
+    import google.genai as genai
+
+    monkeypatch.setenv("GOOGLE_MODEL", "gemini-4-argon")
+    assert Settings(_env_file=None).google_model == "gemini-4-argon"
+
+    reply = MagicMock(text="Differential: pneumonia.", model_version="gemini-4-carbon")
+    generate_content = AsyncMock(return_value=reply)
+    fake_client = MagicMock()
+    fake_client.aio.models.generate_content = generate_content
+    monkeypatch.setattr(genai, "Client", MagicMock(return_value=fake_client))
+
+    response = await GoogleAdapter(api_key="k", model="gemini-4-argon").complete("cough")
+
+    assert generate_content.await_args.kwargs["model"] == "gemini-4-argon"
+    assert generate_content.await_args.kwargs["config"].temperature is None
+    assert response.model == "gemini-4-carbon"
 
 
 class TestAdapterMetadata:
@@ -119,6 +147,80 @@ class TestGoogleAdapterModernSDK:
         assert call_kwargs["contents"] == "chest pain workup"
         assert response.content == "Differential includes community-acquired pneumonia."
         assert response.model == "gemini-3.1-pro-preview"
+
+    @pytest.mark.asyncio()
+    async def test_google_adapter_reports_the_serving_model_usage_and_finish_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The audit trail names the Gemini model that answered, not only the one requested.
+
+        Google serves deprecated ids with their replacements: every ``gemini-4-argon`` request
+        with ``gemini-4-carbon`` from 2026-12-15, and ``gemini-2.5-pro`` with
+        ``gemini-3.8-flash`` since 2026-12-01. Thinking tokens count as completion tokens, as
+        on the other adapters, and an answer cut off by the budget keeps Gemini's reason.
+        """
+        import google.genai as genai
+        from google.genai import types
+
+        served = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        role="model", parts=[types.Part(text="Differential: pneumonia.")]
+                    ),
+                    finish_reason=types.FinishReason.MAX_TOKENS,
+                )
+            ],
+            model_version="gemini-4-carbon",
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=1_200, candidates_token_count=300, thoughts_token_count=900
+            ),
+        )
+        fake_client = MagicMock()
+        fake_client.aio.models.generate_content = AsyncMock(return_value=served)
+        monkeypatch.setattr(genai, "Client", MagicMock(return_value=fake_client))
+        router = MedicalRouter(google=GoogleAdapter(api_key="k", model="gemini-4-argon"))
+
+        await router.route_differential("cough and fever")
+        response = await GoogleAdapter(api_key="k", model="gemini-4-argon").complete("cough")
+
+        assert router.last_model_used == "google/gemini-4-carbon"
+        assert response.content == "Differential: pneumonia."
+        assert response.model == "gemini-4-carbon"
+        assert (response.prompt_tokens, response.completion_tokens) == (1_200, 1_200)
+        assert response.finish_reason == "max_tokens"
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize(
+        "candidates",
+        [
+            [
+                {
+                    "content": {"role": "model", "parts": [{"text": "Pneumonia."}]},
+                }
+            ],
+            [],
+        ],
+        ids=["no-finish-reason", "no-candidates"],
+    )
+    async def test_google_adapter_falls_back_to_the_configured_model(
+        self, monkeypatch: pytest.MonkeyPatch, candidates: list[dict[str, Any]]
+    ) -> None:
+        """A response without model version, usage or finish reason keeps the old defaults."""
+        import google.genai as genai
+        from google.genai import types
+
+        bare = types.GenerateContentResponse.model_validate({"candidates": candidates})
+        fake_client = MagicMock()
+        fake_client.aio.models.generate_content = AsyncMock(return_value=bare)
+        monkeypatch.setattr(genai, "Client", MagicMock(return_value=fake_client))
+
+        response = await GoogleAdapter(api_key="k", model="gemini-4-neon").complete("cough")
+
+        assert response.content == ("Pneumonia." if candidates else "")
+        assert response.model == "gemini-4-neon"
+        assert (response.prompt_tokens, response.completion_tokens) == (0, 0)
+        assert response.finish_reason == "stop"
 
 
 # Request fields that must never reach a model that fixes or rejects sampling.

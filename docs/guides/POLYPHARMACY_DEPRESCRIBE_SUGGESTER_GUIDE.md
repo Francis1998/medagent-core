@@ -10,8 +10,8 @@
 polypharmacy heuristics that apply at **any age** — **RESEARCH USE ONLY**.
 It never modifies medications and **never auto-stops** therapy.
 
-Prefer frontier reasoning models when summarizing findings: **GPT-6 Astra**,
-**Claude Opus 5.5**, **Gemini 4 Argon**, **Kimi K3.1 Pro**.
+Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**,
+**Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ## Gap vs GeriatricDeprescribingChecker
 

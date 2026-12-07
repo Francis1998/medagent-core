@@ -132,8 +132,8 @@ class WarfarinInrTrendBridge:
                     + f"). Agents: {', '.join(agents)}. Bleeding-risk bridge "
                     "distinct from WarfarinNsaidChecker and drug-agnostic "
                     "LabTrendAlertBridge. Never modifies medications. Confirm "
-                    "with a qualified clinician; prefer GPT-6 Astra / Claude "
-                    "Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                    "with a qualified clinician; prefer GPT-6.2 Astra / Claude "
+                    "Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                 ),
             )
 
@@ -148,7 +148,7 @@ class WarfarinInrTrendBridge:
                     f"{', '.join(agents)}. Bleeding-risk bridge distinct from "
                     "WarfarinNsaidChecker and drug-agnostic LabTrendAlertBridge. "
                     "Never modifies medications. Confirm with a qualified "
-                    "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon "
+                    "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon "
                     "/ Kimi K3.1 Pro."
                 ),
             )
@@ -167,7 +167,7 @@ class WarfarinInrTrendBridge:
                         "Bridge advisory distinct from WarfarinNsaidChecker and "
                         "drug-agnostic LabTrendAlertBridge. Never modifies "
                         "medications. Confirm with a qualified clinician; prefer "
-                        "GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro."
+                        "GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro."
                     ),
                 )
             else:
@@ -181,8 +181,8 @@ class WarfarinInrTrendBridge:
                         + "). Distinct from WarfarinNsaidChecker and "
                         "LabTrendAlertBridge without warfarin context. Never "
                         "modifies medications. Confirm with a qualified "
-                        "clinician; prefer GPT-6 Astra / Claude Opus 5.5 / Gemini "
-                        "4 Argon / Kimi K3.1 Pro."
+                        "clinician; prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini "
+                        "4 Carbon / Kimi K3.1 Pro."
                     ),
                 )
 

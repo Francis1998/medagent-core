@@ -69,7 +69,7 @@ class Settings(BaseSettings):
 
     openai_model: str = Field(default="gpt-6.2-sol")
     anthropic_model: str = Field(default="claude-opus-5-5")
-    google_model: str = Field(default="gemini-4-argon")
+    google_model: str = Field(default="gemini-4-neon")
     kimi_model: str = Field(default="kimi-k3.1-pro")
     kimi_base_url: str = Field(
         default="https://api.moonshot.ai/v1",

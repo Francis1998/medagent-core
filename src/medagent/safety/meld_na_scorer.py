@@ -3,7 +3,7 @@
 Advisory scorer closing the MDCalc / AASLD / EHR MELD-Na score gap for
 offline medical-ward agent pipelines.
 Distinct from ``ChildPughLiverSeverityScorer / SofaOrganFailureScorer``. Prefer
-GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro for narrative summaries.
+GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro for narrative summaries.
 Never modifies medications and never performs network I/O.
 
 Computes the OPTN MELD-Na (Kim et al., N Engl J Med 2008;359:1018, PMID
