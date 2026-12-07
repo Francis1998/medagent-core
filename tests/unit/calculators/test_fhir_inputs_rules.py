@@ -164,6 +164,14 @@ def test_vital_signs_older_than_the_window_are_stale_unless_the_window_is_widene
     assert "window 48 h" in widened["rule"]
 
 
+def test_the_window_boundary_is_exact_to_the_second() -> None:
+    at_limit = only(run("perc", obs("8867-4", 88, "/min", "2026-12-05T09:00:00Z")), "heart_rate")
+    assert at_limit["status"] == "filled"
+    beyond = only(run("perc", obs("8867-4", 88, "/min", "2026-12-05T08:59:50Z")), "heart_rate")
+    assert beyond["status"] == "missing"
+    assert beyond["excluded"][0]["reason"] == "outside_window"
+
+
 def test_labs_use_a_seven_day_window_by_default() -> None:
     old = obs("2160-0", 1.1, "mg/dL", "2026-11-28T08:00:00Z")
     assert only(run("ckd_epi_2021", old), "creatinine")["excluded"][0]["reason"] == (
