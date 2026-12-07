@@ -2,18 +2,11 @@
 
 > **⚠️ RESEARCH USE ONLY — NOT FDA-cleared — NOT for clinical deployment**
 
-**A safety-first clinical decision-support research agent.** An explicit, auditable state machine
-ranks diagnostic hypotheses with Bayesian scoring and escalates to a human when confidence is low
-or the evidence conflicts. Every output carries a mandatory disclaimer, and every completed
-`/analyze` run is written to a durable audit log. A library of 300 deterministic safety modules
-backs it. 13 medication-screening checks and 83 interaction rules run offline from any MCP host —
-Claude Desktop, Claude Code, Cursor or VS Code — and from EHR order workflows through an HL7
-[CDS Hooks 2.0](docs/guides/CDS_HOOKS_GUIDE.md) service (`order-sign`, `order-select`). A
-research-only [clinical-trial pre-screen](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md) ranks structured
-trial definitions against a FHIR patient with criterion-level evidence, over MCP and HTTP, and 13
-audited [clinical calculators](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) (CURB-65, CHA2DS2-VASc,
-HEART, NEWS2, MELD-Na, CKD-EPI 2021, …) turn raw values with units into cited, criterion-level
-scores, so LLM agents call tested code instead of doing clinical arithmetic.
+MedAgent has two research workflows. **Screen a synthetic medication list** with deterministic
+rules over MCP and inspect what was checked, what was skipped, and why. Or **study a reasoning
+run** through `POST /analyze`: the state machine ranks hypotheses with Bayesian scoring and can
+escalate to human review rather than return an answer. The offline screen does not use that
+state machine or call an LLM.
 
 <p align="left">
   <a href="https://github.com/Francis1998/medagent-core/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Francis1998/medagent-core/actions/workflows/ci.yml/badge.svg"></a>
@@ -25,7 +18,7 @@ scores, so LLM agents call tested code instead of doing clinical arithmetic.
   <a href="#quality-gates"><img alt="Ruff" src="https://img.shields.io/badge/lint-ruff-46a2f1.svg"></a>
   <a href="#quality-gates"><img alt="mypy" src="https://img.shields.io/badge/types-mypy-2a6db2.svg"></a>
   <a href="SAFETY.md"><img alt="Research Use Only" src="https://img.shields.io/badge/use-research%20only-red.svg"></a>
-  <a href="#current-model-stack"><img alt="LLM routing" src="https://img.shields.io/badge/LLM-GPT--6.2%20Sol%20%7C%20Claude%20Opus%205.5%20%7C%20Gemini%204%20Neon%20%7C%20Kimi%20K3.1%20Pro-purple.svg"></a>
+  <a href="#current-model-stack"><img alt="LLM adapters: GPT, Claude, Gemini and Kimi" src="https://img.shields.io/badge/LLM-GPT%20%7C%20Claude%20%7C%20Gemini%20%7C%20Kimi-purple.svg"></a>
 </p>
 
 ![medagent MCP server: real stdio session in both protocol eras](assets/mcp_server_demo.gif)
@@ -36,27 +29,46 @@ screening input, which yields 8 findings; then a legacy MCP client connects. See
 
 ---
 
-## The Problem
+## Quick Start
 
-Clinical AI is broken in a predictable way. Most LLM-wrapper "pipelines" used in health-AI research today:
+**Review a synthetic FHIR export.** With Python 3.10+ in a POSIX shell, install once, then run
+the real stdio client and server. No `.env`, model key, FHIR service, or network is needed
+**at runtime**. Use the shipped fixture, not a patient record.
 
-- Feed patient data into `generate()` and return raw text — **no audit trail, no intermediate state**
-- Cannot explain *why* they reached a conclusion — **no evidence chain**
-- Surface drug interaction warnings from a single database — **one-source = unvalidated**
-- Never say "I don't know" — **no confidence calibration, no escalation**
-- Log patient names and MRNs to LLM APIs in plain text — **PII leakage**
-- Wrap everything in a `try/except` and call it production — **no safety enforcement**
+```bash
+git clone https://github.com/Francis1998/medagent-core.git
+cd medagent-core
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
+export PII_HASH_SALT="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export MEDAGENT_MCP_AUDIT_LOG="$(mktemp)"
+python scripts/mcp_stdio_demo.py
+```
 
-The result: every health-AI team re-invents the same safety plumbing for months before they can test a single hypothesis. And every team makes the same mistakes.
+The client passes the parsed export to `screen_medications`. Look for these two lines:
 
-`medagent-core` is the production-grade, open-source reference implementation that solves these problems — auditably, testably, and without black-box magic.
+```text
+← 8 findings · highest CRITICAL · escalation_recommended=True
+   not run (missing context): pregnancy, lactation, hepatic_dose
+```
+
+**Inspect the evidence** with `jq -r '.tool' "$MEDAGENT_MCP_AUDIT_LOG"` (optional `jq`).
+You should see `parse_fhir_bundle`, `screen_medications`, then `check_drug_interactions` from
+the separate legacy-client example. Without the audit setting, MCP does not write a file.
+Skipped checks are unknown, not negative findings. [Give the same client an incomplete export](docs/guides/USE_CASES.md#what-if-the-export-is-incomplete)
+and compare the audit: it should stop after parsing.
+
+For a portfolio review, [trace an HTTP escalation into SQLite](docs/guides/USE_CASES.md#2-auditable-reasoning-that-fails-safe)
+or [choose another research workflow](#use-cases). `scripts/demo.py` is a **simulated**
+walkthrough; its sample scores are not results from a live model.
 
 ---
 
 ## Safety-first architecture
 
-Every request walks an explicit state machine, and each stage has a code-enforced safety control.
-Every completed run ends in the audit log, whether it produced an answer or escalated to a human.
+An accepted `/analyze` request walks an explicit state machine. Completed runs, including
+escalations, are scheduled for persistence to the audit database; write failures are logged.
 MCP tool calls are audited when `--audit-log` or `MEDAGENT_MCP_AUDIT_LOG` is set; CDS Hooks calls,
 cards and feedback, and HTTP trial pre-screens, always are, with hashes, ids and codes only.
 
@@ -86,16 +98,7 @@ Stage details and timeouts are in [Architecture](#architecture--observe--decide-
 
 ---
 
-## Quick Start
-
-About 60 seconds from clone to a real, offline safety screen, with no API keys:
-
-```bash
-git clone https://github.com/Francis1998/medagent-core && cd medagent-core
-pip install -e ".[dev]"
-python scripts/mcp_stdio_demo.py               # real MCP stdio session: FHIR → de-identified screen → findings
-python scripts/demo.py --case all --no-delay   # simulated walkthrough of the OUTPUT and ESCALATE paths
-```
+## Other ways to run MedAgent
 
 **Use it from an MCP host** (Claude Desktop, Claude Code, Cursor or VS Code; setup for each is in
 the [MCP guide](docs/guides/MCP_SERVER_GUIDE.md#connect-a-client)):
@@ -241,322 +244,22 @@ its evidence comes from its own auditable retrieval. See
 
 ## Live Demos
 
-**Clinical reasoning pipeline — STEMI chest pain case:**
-
-![medagent pipeline demo](assets/demo_pipeline.svg)
-
-**Drug interaction screening — warfarin + amiodarone polypharmacy:**
-
-![medagent drug interaction demo](assets/demo_drugcheck.svg)
-
-**QTc DDI panel — azithromycin + amiodarone and methadone + ondansetron:**
-
-![medagent QTc DDI demo](assets/qtc_ddi_demo.gif)
-![HasBledBleedRiskScorer](assets/has_bled_bleed_risk_demo.gif)
-![Cha2ds2VascStrokeRiskScorer](assets/cha2ds2_vasc_stroke_risk_demo.gif)
-![CapriniVteRiskScorer](assets/caprini_vte_risk_demo.gif)
-![OttawaAnkleRuleScorer](assets/ottawa_ankle_rule_demo.gif)
-![PsiPortPneumoniaScorer](assets/psi_port_pneumonia_demo.gif)
-![PercPeExclusionScorer](assets/perc_pe_exclusion_demo.gif)
-![SanFranciscoSyncopeRuleScorer](assets/san_francisco_syncope_rule_demo.gif)
-![Abcd2TiaRiskScorer](assets/abcd2_tia_risk_demo.gif)
-![RevisedGenevaPeScorer](assets/revised_geneva_pe_demo.gif)
-![RansonPancreatitisScorer](assets/ranson_pancreatitis_demo.gif)
-![MeldNaScorer](assets/meld_na_demo.gif)
-![BodeCopdScorer](assets/bode_copd_demo.gif)
-![PesiPeSeverityScorer](assets/pesi_pe_severity_demo.gif)
-![ApacheIiLiteScorer](assets/apache_ii_lite_demo.gif)
-![RockallGiBleedScorer](assets/rockall_gi_bleed_demo.gif)
-![CiwaArWithdrawalScorer](assets/ciwa_ar_withdrawal_demo.gif)
-![KillipClassScorer](assets/killip_class_demo.gif)
-![HuntHessSahScorer](assets/hunt_hess_sah_demo.gif)
-![GraceAcsScorer](assets/grace_acs_demo.gif)
-![WfnsSahScorer](assets/wfns_sah_demo.gif)
-![NexusCspineScorer](assets/nexus_cspine_demo.gif)
-![Crb65PneumoniaScorer](assets/crb65_pneumonia_demo.gif)
-![GlasgowBlatchfordScorer](assets/glasgow_blatchford_demo.gif)
-![OttawaKneeRuleScorer](assets/ottawa_knee_rule_demo.gif)
-![KampalaTraumaScorer](assets/kampala_trauma_demo.gif)
-![PecarnHeadTraumaScorer](assets/pecarn_head_trauma_demo.gif)
-![LrinecNecfascScorer](assets/lrinec_necfasc_demo.gif)
-![CanadianCspineRuleScorer](assets/canadian_cspine_rule_demo.gif)
-![TimiUaNstemiScorer](assets/timi_ua_nstemi_demo.gif)
-![NihssStrokeScorer](assets/nihss_stroke_demo.gif)
-![WellsDvtProbabilityScorer](assets/wells_dvt_probability_demo.gif)
-![AlvaradoAppendicitisScorer](assets/alvarado_appendicitis_demo.gif)
-![PaduaVteRiskScorer](assets/padua_vte_risk_demo.gif)
-![News2EarlyWarningScorer](assets/news2_early_warning_demo.gif)
-![QSofaSepsisScreenScorer](assets/qsofa_sepsis_screen_demo.gif)
-![CentorStrepPharyngitisScorer](assets/centor_strep_pharyngitis_demo.gif)
-![GcsNeurologicStatusScorer](assets/gcs_neurologic_status_demo.gif)
-![SofaOrganFailureScorer](assets/sofa_organ_failure_demo.gif)
-![HeartScoreAcsScorer](assets/heart_score_acs_demo.gif)
-![Curb65PneumoniaScorer](assets/curb65_pneumonia_demo.gif)
-![WellsPeProbabilityScorer](assets/wells_pe_probability_demo.gif)
-![ChildPughLiverSeverityScorer](assets/child_pugh_liver_severity_demo.gif)
-
-**Taper-schedule advisory — chronic opioid, Z-drug, SSRI/SNRI, and PPI review flags:**
-
-![medagent taper schedule demo](assets/taper_schedule_demo.gif)
-
-**Anticoagulation bleeding-risk — warfarin + aspirin and DOAC + NSAID pairs:**
-
-![medagent anticoagulation bleeding demo](assets/anticoag_bleeding_demo.gif)
-
-**INR / TTR monitoring cadence — overdue INR and low TTR on warfarin:**
-
-![medagent INR TTR monitoring demo](assets/inr_ttr_demo.gif)
-**Beers 2023 update deltas — expanded sulfonylurea avoid, SNRI caution, opioid × gabapentinoid:**
-
-![medagent Beers 2023 delta demo](assets/beers_2023_delta_demo.gif)
-**Renal + hepatic + lactation panel — organ dose caution with breastfeeding risk:**
-
-![medagent renal hepatic lactation demo](assets/renal_hepatic_lactation_demo.gif)
-
-![NsaidAceiAkiPanel](assets/nsaid_acei_aki_panel_demo.gif)
-
-![CorticosteroidNsaidGiBleedPanel](assets/corticosteroid_nsaid_gi_bleed_panel_demo.gif)
-
-**ESCALATE trigger — ambiguous B-symptoms, confidence 0.38 < 0.60:**
-
-![medagent escalation demo](assets/demo_escalation.svg)
-
-**Multi-LLM routing — provider failover across OpenAI, Anthropic, Google, and Kimi** (illustrative recording; current defaults are GPT-6.2 Sol, Claude Opus 5.5, Gemini 4 Neon, and Kimi K3.1 Pro — see [CONFIGURATION.md](CONFIGURATION.md)):
-
-![medagent LLM routing demo](assets/demo_llm_routing.svg)
-
-**FHIR intake — raw PII redaction before model calls:**
-
-![medagent FHIR intake demo](assets/demo_fhir_intake.svg)
-
-**Finite-state machine — inspectable state transitions:**
-
-![medagent state transition demo](assets/demo_state_transitions.svg)
-
-**Evaluation harness — MedQA-style and drug-interaction regression checks:**
-
-![medagent benchmark demo](assets/demo_benchmarks.svg)
-
-**Audit trace — replayable session history with hashed inputs:**
-
-![medagent audit trace demo](assets/demo_audit_trace.svg)
-
-Run demos locally — no API keys needed:
-```bash
-git clone https://github.com/Francis1998/medagent-core
-cd medagent-core && pip install -e ".[dev]"
-python scripts/demo.py --case all
-```
-
----
+Replay the [MCP screen](#quick-start), follow a synthetic order through
+[CDS Hooks cards and feedback](docs/guides/CDS_HOOKS_GUIDE.md#quickstart), or read
+the [trial pre-screen HTTP transcript](docs/guides/trial_eligibility_demo_transcript.txt).
+Individual checker recordings are in the [panel catalog](docs/SAFETY_PANEL_CATALOG.md)
+and [guides](docs/guides/).
 
 ## Use Cases
 
-### 1. Emergency Department Triage Research
-
-**The problem:** ED physicians see 150+ patients per shift. High-acuity presentations require fast differential generation, but cognitive load causes anchoring errors — the first plausible diagnosis becomes the only one considered.
-
-**How medagent-core helps:**
-- Ingests triage FHIR data (vitals, chief complaint, prior diagnoses, meds) in under 2 seconds
-- Runs biomedical NER to extract symptoms, medications, and lab values simultaneously
-- Queries PubMed for top relevant papers on each candidate diagnosis
-- Returns a ranked differential with explicit evidence FOR and AGAINST each hypothesis
-- If confidence < 0.6 → automatically flags for senior physician review (ESCALATE)
-
-```
-Input:  65M, chest pain radiating to left arm, Troponin-I 2.4 ng/mL, ST elevation II/III/aVF
-Output: #1 STEMI Inferior (0.89) · #2 NSTEMI (0.61) · #3 Aortic Dissection (0.34)
-        Drug interaction: aspirin + metoprolol → MODERATE bradycardia [2 sources]
-        → Recommend: immediate cardiology consult · primary PCI evaluation
-```
-
-**Research angle:** Study whether AI-assisted triage reduces time-to-diagnosis or anchoring errors in retrospective ED datasets.
-
----
-
-### 2. Polypharmacy Safety — Automatic Interaction Screening
-
-**The problem:** The average 65+ patient takes 5+ medications. Drug-drug interactions cause ~125,000 deaths per year in the US. Manual review is impractical at scale; existing tools surface too many false positives because they check only one database.
-
-**How medagent-core helps:**
-- Queries **both** RxNorm Interaction API **and** OpenFDA drug labels simultaneously
-- Only surfaces a warning when **both sources independently confirm** the interaction
-- Classifies severity: CRITICAL / HIGH / MODERATE / LOW with mechanism and clinical consequence
-- Source attribution enables pharmacist verification before any clinical action
-
-```python
-# Real case: warfarin + amiodarone co-prescription
-POST /drug-interactions
-{ "medications": ["warfarin 5mg", "amiodarone 200mg", "aspirin 81mg", "omeprazole 20mg"] }
-
-→ CRITICAL: warfarin + amiodarone — CYP2C9 inhibition → 3-5× INR elevation
-            → VALIDATED ✓ (rxnorm + openfda)
-→ MODERATE: warfarin + aspirin — additive anticoagulation + GI mucosal damage
-→ MODERATE: omeprazole + warfarin — CYP2C19 inhibition, modest INR increase
-```
-
-**Research angle:** Benchmark false positive/negative rates vs DrugBank ground truth using the included `scripts/eval_drugbank.py`.
-
----
-
-### 3. Clinical AI Reliability Benchmarking
-
-**The problem:** The research community lacks a reproducible, open framework for measuring how well LLMs perform clinical reasoning — and critically, *where* they fail. Published papers benchmark on USMLE but omit prompting strategy, confidence calibration, and failure mode analysis.
-
-**How medagent-core helps:**
-- `scripts/eval_medqa.py` runs the full agent pipeline on MedQA USMLE-style questions
-- Logs per-question reasoning traces (not just accuracy) enabling qualitative failure analysis
-- Compares reasoning quality across GPT-6.2 Sol, Claude Opus 5.5, Gemini 4 Neon, and Kimi K3.1 Pro with identical prompts
-- Bayesian confidence score measures calibration: does high confidence correlate with correctness?
-- ESCALATE events reveal what the model *doesn't know* — the most clinically important failure mode
-
-```bash
-# Compare GPT-6.2 Sol vs Claude Opus 5.5 on USMLE-style questions:
-ANTHROPIC_API_KEY=sk-ant-... python scripts/eval_medqa.py --max-samples 100
-OPENAI_API_KEY=sk-...       python scripts/eval_medqa.py --max-samples 100
-# Results in results/medqa_eval.json for side-by-side comparison
-```
-
----
-
-### 4. Drug Discovery — Literature Mining and Evidence Synthesis
-
-**The problem:** Biomedical researchers need to synthesise evidence across hundreds of PubMed papers when evaluating a drug candidate or mechanism. Manual review takes weeks; generic RAG pipelines lack biomedical domain awareness and can't construct explicit evidence chains.
-
-**How medagent-core helps:**
-- Extracts MeSH terms from clinical entities using scispaCy NER (not keyword search)
-- Queries PubMed ESearch/EFetch with structured MeSH queries for higher precision
-- Hybrid BM25 + dense retrieval over an ingested local corpus of abstracts
-- Evidence chain builder annotates which retrieved papers support each hypothesis with strength scores
-- All evidence is source-attributed for direct citation
-
-```bash
-# Ingest PubMed abstracts on a target mechanism:
-python scripts/ingest_kb.py \
-  --pubmed-terms "KRAS G12C inhibitor" "sotorasib resistance" "MAPK pathway" \
-  --max-per-term 50
-
-# Query the agent for an evidence synthesis:
-POST /analyze
-{ "query": "What is the evidence for sotorasib resistance mechanisms in KRAS G12C NSCLC?" }
-```
-
----
-
-### 5. Health-AI Pipeline Development — Reference Architecture
-
-**The problem:** Every health-AI engineering team rebuilds the same safety infrastructure from scratch: PII de-identification, LLM fallback chains, output validation, audit logging, confidence gating. This is months of work done repeatedly with inconsistent safety guarantees.
-
-**How medagent-core helps — use it as your starting point:**
-
-```python
-# Add a new LLM provider in ~50 lines:
-class MyProviderAdapter(BaseLLMAdapter):
-    @property
-    def provider_name(self) -> str:
-        return "myprovider"
-
-    async def complete(self, prompt: str, **kwargs: Any) -> LLMResponse: ...
-
-
-# Register it → automatically joins the medical routing fallback chain
-
-
-# Add a new retrieval source:
-async def search(entities: list[ClinicalEntity]) -> list[RetrievedDocument]: ...
-
-
-# Add to RetrievalOrchestrator → runs in parallel with PubMed + local KB
-```
-
-All safety infrastructure (PII hashing, disclaimer injection, dual-source drug validation, ESCALATE gating) is production-hardened and covered by 322 unit tests. You inherit it for free.
-
----
-
-### 6. AI Safety Research in High-Stakes Domains
-
-**The problem:** AI safety researchers studying failure modes in high-stakes applications need realistic, instrumented systems where agent behaviour can be inspected, modified, and adversarially tested. Most clinical AI is closed-source.
-
-**How medagent-core helps:**
-- The ESCALATE mechanism is a novel studied safety pattern: what triggers it, what happens after, and whether it correctly identifies genuine uncertainty — all observable
-- Every state transition, confidence score, evidence item, and uncertainty flag is persisted to the audit log
-- Jailbreak and scope-violation detection in `ScopeEnforcer` can be extended and stress-tested
-- HMAC-SHA256 PII hashing with configurable salts enables privacy-preserving research on real cohort data
-- Adversarial prompt handling is isolated to `safety/scope_enforcer.py` with explicit test coverage
-
-**Research angle:** Study the conditions under which the ESCALATE gate fails, measure confidence calibration under distribution shift, or evaluate jailbreak resistance against biomedical adversarial prompts.
-
----
-
-### 7. Medical Education — Explicit Differential Reasoning
-
-**The problem:** Medical students learning clinical reasoning struggle to understand *why* a diagnosis is ranked above another. The reasoning chain is implicit in a clinician's head. AI-generated explicit differential reasoning chains could be a novel educational resource.
-
-**How medagent-core helps:**
-- Returns ranked hypotheses with evidence FOR and AGAINST each — the exact structure used in clinical case discussions
-- Uncertainty flags teach the "know what you don't know" principle
-- ESCALATE trigger illustrates the critical skill of recognising diagnostic limits
-- Eval scripts support USMLE-style case analysis at scale for curriculum development
-
-```bash
-# Test on a clinical case:
-python scripts/demo.py --case escalate
-# Shows a case where the agent correctly recognises it cannot determine the diagnosis
-# and explicitly refuses to produce a recommendation — the right clinical behaviour
-```
-
----
-
-### 8. Clinical-Trial Pre-Screening Research
-
-**The problem:** Recruitment stalls on manual chart review, and LLM trial matchers such as
-[TrialGPT](https://github.com/ncbi-nlp/TrialGPT) explain criterion by criterion but need a hosted
-model and infer facts a note does not mention. Teams evaluating them lack a reproducible,
-explainable baseline that never guesses.
-
-**How medagent-core helps:**
-- Encodes trials as ClinicalTrials.gov `eligibilityModule` + typed criteria (format 1.0), keeping
-  anything it cannot express as `free_text` for humans
-- Evaluates a FHIR patient offline with criterion-level evidence pointers and explicit
-  `insufficient_data` for missing facts; ranks trials deterministically with the reason spelled out
-- Same evaluator over MCP and HTTP, with hashes-only audit rows and the mandatory disclaimer
-
-```bash
-python -c "import json; from medagent.trials.screening import screen_trials; \
-print(screen_trials(json.load(open('examples/trials/patient-bundle.json')), \
-json.load(open('examples/trials/example-trials.json')), as_of='2026-11-12').summary())"
-```
-
-**Research angle:** Use the structured pre-screen as a deterministic reference when measuring an LLM
-matcher's criterion-level agreement, or study how record completeness shifts `insufficient_data`
-across patient groups.
-
----
-
-### 9. Tool-Augmented Clinical Calculation
-
-**The problem:** [MedCalc-Bench](https://github.com/ncbi-nlp/MedCalc-Bench) (NeurIPS 2024) shows
-that LLMs misapply cut-offs, skip unit conversions and slip on arithmetic when they compute
-clinical scores themselves, and that deterministic calculators fix most of it.
-
-**How medagent-core helps:**
-- 13 audited calculators take raw values with explicit units, convert them (BUN mg/dL to urea
-  mmol/L, µmol/L to mg/dL, °F to °C) and reject missing, out-of-range or ambiguous inputs
-- Every result lists each criterion's points and the rule that fired, the published band, the
-  DOI/PMID and the calculator's limitations, with the mandatory disclaimer
-- The same registry over MCP (`list_calculators`, `run_calculator`) and HTTP (`/calculators`), so
-  an agent on GPT-6.2 Sol, Claude Opus 5.5, Gemini 4 Neon or Kimi K3.1 Pro calls tested code
-
-```bash
-python -c "from medagent.calculators import run_calculator; \
-print(run_calculator('ckd_epi_2021', {'creatinine': {'value': 1.3, 'unit': 'mg/dL'}, \
-'age': 67, 'sex': 'female'})['details'])"   # {'egfr_rounded': 45}
-```
-
-**Research angle:** Compare an LLM's unaided scores with tool-augmented runs on MedCalc-Bench-style
-notes, or measure how often a model invents a missing criterion once absence must be stated.
-
----
+| Research question | Run it | Evidence to inspect |
+|---|---|---|
+| Was the medication list complete enough to screen? | [Compare two synthetic FHIR exports](docs/guides/USE_CASES.md#what-if-the-export-is-incomplete) | The complete export yields findings and skipped checks. With an unresolved medication reference the client stops; the JSONL contains only the parse call. |
+| What happens when reasoning cannot produce hypotheses? | [Exercise `/analyze` without a model key](docs/guides/USE_CASES.md#2-auditable-reasoning-that-fails-safe) | Compare the `ESCALATE` response to the row for that session in SQLite. Retrieval can use the network. |
+| Can I reconstruct the review of a synthetic draft order? | [Post an order and return feedback](docs/guides/CDS_HOOKS_GUIDE.md#quickstart) | Use a card UUID to join the card and feedback records. No order is changed. |
+| Which trial criteria still need a human? | [Rank four fictional trials](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md#quickstart-offline) | Read `open_criteria` and the evidence for each decision, not just the first-ranked trial. |
+| Did the calculation use the supplied units? | [Run a deterministic calculator](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) | Inspect the unit conversion, criterion points, citation and limitations. |
+| What did an evaluation **not** measure? | [Grade recorded answers offline](docs/guides/RUBRIC_EVAL_GUIDE.md) | Read the JSON/Markdown report for ungraded criteria alongside scores. |
 
 ## Architecture — Observe → Decide → Act
 

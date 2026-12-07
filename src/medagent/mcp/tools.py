@@ -1197,6 +1197,14 @@ def _parse_fhir_bundle(arguments: dict[str, Any]) -> ToolOutput:
         screening_patient["egfr"] = egfr.lowest
     screening_input = {"medications": medications, "patient": screening_patient}
     issues = validate(screening_input, _SCREEN_INPUT, "screening_input")
+    links = bundle.get("link")
+    if isinstance(links, list) and any(
+        isinstance(link, dict) and link.get("relation") in ("next", "previous", "prev")
+        for link in links
+    ):
+        issues.append(
+            "FHIR bundle is paginated; supply a complete single-patient export before screening"
+        )
     if adapted.skipped_count:
         issues.append(
             f"{adapted.skipped_count} current medication(s) could not be named and are missing "
@@ -1800,8 +1808,9 @@ TOOLS: tuple[ToolSpec, ...] = (
             "Parse a single patient's FHIR R4 Bundle (Patient, Condition, MedicationRequest, "
             "MedicationStatement, Observation, AllergyIntolerance) into de-identified patient "
             "context: hashed patient id, age, current medications, allergies, labs and a "
-            "screening_input object ready for screen_medications. Identifiers and the raw "
-            "bundle are never returned. RESEARCH USE ONLY."
+            "screening_input object. Pass it to screen_medications only when "
+            "screening_input_issues is empty. Identifiers and the raw bundle are never "
+            "returned. RESEARCH USE ONLY."
         ),
         input_schema={
             "type": "object",

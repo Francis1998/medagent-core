@@ -2,7 +2,8 @@
 
 > **⚠️ RESEARCH USE ONLY. NOT for clinical deployment.**
 
-Get the agent running locally in under 5 minutes.
+For a first run, [screen a synthetic FHIR export and inspect its audit](README.md#quick-start).
+That path needs no `.env`, API server or provider account. The steps below also cover the HTTP API.
 
 ---
 
@@ -11,7 +12,7 @@ Get the agent running locally in under 5 minutes.
 - Python 3.10+
 - [uv](https://github.com/astral-sh/uv) or pip
 - Docker & Docker Compose (optional)
-- At least one LLM API key (OpenAI, Anthropic, or Google)
+- A provider key **only** for live LLM reasoning (OpenAI, Anthropic, Google or Kimi)
 
 ---
 
@@ -22,19 +23,17 @@ Get the agent running locally in under 5 minutes.
 ```bash
 git clone https://github.com/Francis1998/medagent-core.git
 cd medagent-core
+python -m venv .venv
+. .venv/bin/activate
 
-# With uv (recommended):
-uv pip install -e ".[dev]"
-
-# With pip:
-pip install -e ".[dev]"
+python -m pip install -e ".[dev]"   # or: uv pip install -e ".[dev]"
 ```
 
 ### 2. Configure
 
 ```bash
 cp .env.example .env
-# Edit .env — set at least one LLM API key and change PII_HASH_SALT
+# Edit .env: set a random PII_HASH_SALT; leave provider keys blank for key-free runs.
 ```
 
 ### 3. Build the sample knowledge base
@@ -46,13 +45,16 @@ python scripts/ingest_kb.py --sample
 ### 4. Start the API server
 
 ```bash
-uvicorn medagent.api.main:app --host 0.0.0.0 --port 8000 --reload
-# equivalent console script: medagent --host 0.0.0.0 --port 8000 --reload
+medagent --host 127.0.0.1 --port 8000
 ```
 
 The API is now running at http://localhost:8000. Open http://localhost:8000/docs for the interactive Swagger UI.
 
-### 5. Send a clinical query
+### 5. Send a synthetic research query
+
+Unlike the MCP demo, `/analyze` can query external retrieval services even without an LLM key.
+For this example, without a key the expected result is escalation rather than a model answer.
+Use synthetic data only.
 
 ```bash
 curl -X POST http://localhost:8000/analyze \

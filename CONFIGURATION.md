@@ -13,7 +13,11 @@ All configuration is managed through environment variables loaded from a `.env` 
 | `GOOGLE_API_KEY` | Optional | Google AI Studio key (Gemini 4 Neon; Neon and Carbon need a paid-tier key) |
 | `KIMI_API_KEY` | Optional | Kimi/Moonshot API key (Kimi K3.1 Pro) |
 
-The agent falls back gracefully — for a differential diagnosis, if Claude is unavailable it routes to GPT-6.2 Sol, then Gemini, then Kimi. With no keys configured, the reasoning engine uses heuristic-only fallback (lower accuracy).
+These keys are optional for the MCP demo, CDS Hooks, calculators and trial pre-screening: those
+paths do not call a model. The [example configuration](.env.example) leaves all four blank.
+For a differential, the reasoning router tries Claude, OpenAI, Gemini, then Kimi. If no model
+answers, the reasoning engine falls back to extracted entities; missing hypotheses or low
+confidence cause escalation. Blank provider keys do **not** disable network retrieval in `/analyze`.
 
 ## LLM Model Overrides
 
