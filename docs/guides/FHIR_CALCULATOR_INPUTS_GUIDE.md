@@ -330,11 +330,13 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
   used and the response says `"as_of_source": "server_clock"`. Set it to the presentation time
   for presentation scores (CURB-65, HEART, Wells PE) and for retrospective research.
 - The time of a reading is `effectiveDateTime`, else `effectivePeriod.end`, else
-  `effectivePeriod.start`, else `effectiveInstant`, else `issued` (when the result was
-  released, as the trial pre-screen also uses it). A date-time without a UTC offset is
-  invalid FHIR and is not guessed (`no_effective_time`); a date without a time counts from
-  the start of that day in `as_of`'s offset, the earliest moment it can denote, so it never
-  looks more recent than it is; a year or year-month is `imprecise_effective_time`.
+  `effectivePeriod.start`, else `effectiveInstant`. `issued` (when the result was released) is
+  used only when the Observation has no `effective[x]` at all, and the evidence `detail` says
+  so; an unusable effective time is reported, never replaced by the later release time. A
+  date-time without a UTC offset is invalid FHIR and is not guessed (`no_effective_time`); a
+  date without a time counts from the start of that day in `as_of`'s offset, the earliest
+  moment it can denote, so it never looks more recent than it is; a year or year-month is
+  `imprecise_effective_time`.
 - Windows end at `as_of` and are set per category in `lookback_hours`:
 
 | Category | Inputs | Default | Allowed |
@@ -719,7 +721,7 @@ Deliberately left out of this release:
 | `not_final` exclusions | The result is `preliminary` (or `registered`, `unknown`, missing status). Wait for the final result or send the value as an override after review. |
 | `unsupported_unit` | The unit is missing or not convertible (e.g. a urea mass concentration). Fix the unit in the source or send an override with a supported unit. |
 | `comparator` | The value is a bound (`<0.01`). Decide the value clinically and send it as an override. |
-| `no_effective_time` | The time has no UTC offset, or there is no `effective[x]`/`issued`. FHIR requires an offset whenever a time is given. |
+| `no_effective_time` | The effective time has no UTC offset or is not a date, or there is neither `effective[x]` nor `issued`. FHIR requires an offset whenever a time is given. |
 | History items `missing` although the patient has none | Set `problem_list_complete: true` if the bundle holds the complete problem list. |
 | `needs_clinician_input` on dialysis / HAS-BLED items | They are positive-only; answer them as overrides. |
 | `sex` `missing` | `Patient.gender` is `other`, `unknown` or absent; review and send `sex` as an override. |

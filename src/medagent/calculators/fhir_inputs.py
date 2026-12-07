@@ -196,18 +196,29 @@ def _moment(value: Any, element: str, tz: timezone) -> Moment | str | None:
 
 
 def _observation_moment(resource: Mapping[str, Any], tz: timezone) -> Moment | str:
-    """effective[x] (dateTime, period end or start, instant), else ``issued``."""
+    """effective[x] (dateTime, period end or start, instant), else ``issued``.
+
+    ``issued`` (when the result was released) is used only when the Observation has
+    no effective[x] at all: an unusable effective time is reported, never replaced
+    by a later release time that would make the reading look more recent.
+    """
     period = resource.get("effectivePeriod")
     period = period if isinstance(period, dict) else {}
-    candidates = (
-        ("effectiveDateTime", resource.get("effectiveDateTime")),
-        ("effectivePeriod.end", period.get("end")),
-        ("effectivePeriod.start", period.get("start")),
-        ("effectiveInstant", resource.get("effectiveInstant")),
-        ("issued", resource.get("issued")),
-    )
+    effective = [
+        (element, value)
+        for element, value in (
+            ("effectiveDateTime", resource.get("effectiveDateTime")),
+            ("effectivePeriod.end", period.get("end")),
+            ("effectivePeriod.start", period.get("start")),
+            ("effectiveInstant", resource.get("effectiveInstant")),
+        )
+        if value is not None
+    ]
+    if not effective:
+        issued = _moment(resource.get("issued"), "issued", tz)
+        return issued if issued is not None else "no_effective_time"
     problem = "no_effective_time"
-    for element, value in candidates:
+    for element, value in effective:
         parsed = _moment(value, element, tz)
         if isinstance(parsed, Moment):
             return parsed
@@ -222,13 +233,14 @@ def _observation_moment(resource: Mapping[str, Any], tz: timezone) -> Moment | s
 
 
 def _decimal(value: Any) -> Decimal | None:
+    """A JSON number as a Decimal; None for non-numbers and values no float can hold."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
     try:
+        if not math.isfinite(float(value)):
+            return None
         return Decimal(str(value))
-    except InvalidOperation:
+    except (InvalidOperation, OverflowError):
         return None
 
 
@@ -667,7 +679,9 @@ def _excluded(reading: ObservationRecord, reason: str, detail: str, as_of: datet
 def _plain(value: Decimal | None) -> float | int | None:
     if value is None:
         return None
-    return int(value) if value == value.to_integral_value() else float(value)
+    if value == value.to_integral_value() and abs(value) < 2**53:
+        return int(value)
+    return float(value)
 
 
 def _canonical(
@@ -745,26 +759,34 @@ def _check_reading(
     if converted is None:
         return _excluded(reading, "unsupported_unit", "unit missing or not convertible", as_of)
     canonical, unit = converted
+    out_of_range = _excluded(
+        reading, "out_of_range", f"outside the calculator's range ({spec.range_text()})", as_of
+    )
     rounded = False
     if spec.kind == "integer":
-        whole = int(Decimal(str(canonical)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+        try:
+            whole = int(Decimal(str(canonical)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+        except InvalidOperation:  # too large to round: far outside every range
+            return out_of_range
         rounded = whole != canonical
         canonical = whole
     if (spec.minimum is not None and canonical < spec.minimum) or (
         spec.maximum is not None and canonical > spec.maximum
     ):
-        detail = f"outside the calculator's range ({spec.range_text()})"
-        return _excluded(reading, "out_of_range", detail, as_of)
+        return out_of_range
     return _Reading(reading, moment, age, canonical, unit, rounded)
 
 
 def _evidence(reading: _Reading) -> Evidence:
     record = reading.record
-    detail = None
+    notes = []
     if record.panel_code is not None:
-        detail = f"component of Observation {record.panel_code}"
+        notes.append(f"component of Observation {record.panel_code}")
+    if reading.moment.element == "issued":
+        notes.append("time from issued (no effective[x])")
     if reading.rounded:
-        detail = (detail + "; " if detail else "") + "rounded half-up to a whole number"
+        notes.append("rounded half-up to a whole number")
+    detail = "; ".join(notes) or None
     return Evidence(
         resource_type="Observation",
         resource_id=record.resource_id,
