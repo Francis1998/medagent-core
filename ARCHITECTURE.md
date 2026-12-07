@@ -101,11 +101,20 @@ src/medagent/
 │   ├── registry.py        # CALCULATORS, catalogue(), describe_calculator(), run_calculator()
 │   └── schema.py          # MCP / OpenAPI JSON Schemas
 │
+├── medrec/                # Research-only medication reconciliation (deterministic, offline)
+│   ├── vocabulary.py      # Units, routes, forms, frequencies, aliases, class data, high-alert set
+│   ├── normalise.py       # Entry → MedEntry: ingredient, formulation, strength/dose, route, frequency
+│   ├── fhir.py            # Bundle → history (MedicationStatement) + orders (MedicationRequest)
+│   ├── engine.py          # pair, classify discrepancies, apply decisions, proposed list, screen
+│   ├── schema.py          # MCP / OpenAPI JSON Schemas
+│   └── audit.py           # medication_reconciliation_audit table (hashes, ids, codes, counts)
+│
 └── api/
     ├── main.py            # FastAPI app, lifespan, /analyze, /drug-interactions, /health
     ├── cds_hooks.py       # /cds-services router, path-scoped opt-in CORS, background audit writes
     ├── trials.py          # POST /trials/eligibility, 400/413/422 errors, background audit writes
     ├── calculators.py     # GET /calculators, GET/POST /calculators/{id}, 400/404/413/422 errors
+    ├── medrec.py          # POST /medication-reconciliation, 400/413/422 errors, background audit writes
     └── schemas.py         # API-layer request/response schemas (separate from domain models)
 ```
 
@@ -336,6 +345,7 @@ flowchart LR
     tools --> parser["extraction/fhir_parser.py<br/>+ FhirMedicationRequestAdapter"]
     tools --> checks["safety/* checkers<br/>(patient-context, list, 83 interaction rules)"]
     tools --> calcs["calculators/ registry<br/>(list_calculators · run_calculator<br/>calculate_from_fhir · check_calculator_readiness)"]
+    tools --> medrec["medrec/ engine<br/>(reconcile_medications)"]
     tools --> guard["MedicalOutputValidator<br/>ScopeEnforcer · pii_hasher"]
     server -. "hashes + counts" .-> audit[("JSONL audit log")]
     server -. "logs" .-> stderr["STDERR"]
@@ -526,6 +536,45 @@ flowchart LR
 
 See [docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) and
 [SAFETY.md §14](SAFETY.md#14-calculators-from-fhir-data-safety-model).
+
+---
+
+## Medication Reconciliation
+
+`reconcile_medications` (MCP) and `POST /medication-reconciliation` (HTTP) share
+`medagent.medrec.engine.reconcile_request`; it never touches the agent, an LLM or the network,
+and only the HTTP route writes (de-identified) audit rows:
+
+```mermaid
+flowchart LR
+    mcp["MCP tools/call<br/>reconcile_medications"] --> validate["schema · scope enforcer<br/>de-identification"]
+    http["POST /medication-reconciliation<br/>8 MiB · 400/413/422"] --> validate
+    validate --> fhir["medrec/fhir.py<br/>parse_fhir_bundle policy<br/>status · intent · doNotPerform"]
+    validate --> norm["medrec/normalise.py<br/>ingredient · units · route<br/>frequency · PRN · formulation"]
+    fhir --> norm
+    norm --> detect["engine.detect<br/>pair by ingredient<br/>9 discrepancy types · ids"]
+    detect --> decide["apply clinician decisions<br/>incomplete until all decided"]
+    decide --> screen["proposed list →<br/>screen_medications"]
+    screen --> mcp
+    screen --> http
+    http -. "hashes · ids · codes" .-> audit[("medication_reconciliation_audit")]
+```
+
+- **Stateless decisions.** Decisions are sent back with the lists; discrepancy ids are
+  HMAC-derived from the content of the entries involved, so the same lists always produce the
+  same ids and nothing needs to be stored between calls.
+- **Reuse, don't duplicate.** Ingredient matching uses the repository's whole-token convention,
+  its alias maps and its class data (`DuplicateTherapyChecker`, the ARB panel); FHIR input reuses
+  `parse_fhir_bundle`'s single-patient check, status and `doNotPerform` policy, naming and
+  de-identification; the proposed list is screened by the unchanged `screen_medications` handler.
+- **Import direction.** `medagent.mcp.tools` imports only `medagent.medrec.schema` and imports the
+  engine lazily inside the tool handler, because the engine reuses `medagent.mcp.tools` (the same
+  pattern as the trial pre-screen).
+- **Never guessed.** Normalisation leaves unreadable parts empty with an `issues` entry, and the
+  engine turns comparisons it cannot make into `unverifiable` discrepancies.
+
+See [docs/guides/MEDICATION_RECONCILIATION_GUIDE.md](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md)
+and [SAFETY.md §15](SAFETY.md#15-medication-reconciliation-safety-model).
 
 ---
 

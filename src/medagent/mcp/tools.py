@@ -47,6 +47,8 @@ from medagent.extraction.fhir_parser import (
 from medagent.llm.validator import redact_prohibited_language
 from medagent.logging_config import get_logger
 from medagent.mcp.schema import validate
+from medagent.medrec.schema import RECONCILE_INPUT_SCHEMA as _MEDREC_INPUT
+from medagent.medrec.schema import RECONCILE_OUTPUT_SCHEMA as _MEDREC_OUTPUT
 from medagent.models import HepaticFunction, Medication, Severity
 from medagent.safety.acei_arb_duplication_checker import AceiArbDuplicationChecker
 from medagent.safety.allergy_checker import AllergyChecker
@@ -1721,6 +1723,18 @@ def _screen_trial_eligibility(arguments: dict[str, Any]) -> ToolOutput:
     return ToolOutput(screening.structured(), screening.summary())
 
 
+def _reconcile_medications(arguments: dict[str, Any]) -> ToolOutput:
+    """Reconcile a medication history with orders and screen the proposed list."""
+    # Imported on use: medagent.medrec reuses this module's FHIR normalisation and screen.
+    from medagent.medrec.engine import MedRecInputError, reconcile_request
+
+    try:
+        reconciliation = reconcile_request(arguments)
+    except MedRecInputError as exc:
+        raise ToolInputError(str(exc)) from None
+    return ToolOutput(reconciliation.structured(), reconciliation.summary())
+
+
 def _list_calculators(arguments: dict[str, Any]) -> ToolOutput:
     """Catalogue the deterministic clinical calculators with their input specs."""
     try:
@@ -1912,6 +1926,24 @@ TOOLS: tuple[ToolSpec, ...] = (
         },
         output_schema=_FHIR_OUTPUT,
         handler=_parse_fhir_bundle,
+    ),
+    ToolSpec(
+        name="reconcile_medications",
+        title="Medication reconciliation (history vs orders)",
+        description=(
+            "Compare a pre-admission medication history with admission, transfer or discharge "
+            "orders (plain lists, or a FHIR R4 Bundle: MedicationStatement = history, "
+            "MedicationRequest = orders). Classifies every discrepancy (omission, new "
+            "medication, dose / frequency / route / formulation change, therapeutic "
+            "duplication or substitution, unverifiable) with a stable id, explanation and "
+            "severity hint; each stays unresolved until a clinician decision (intentional with "
+            "a reason, unintentional with resume / adjust / stop, or needs_clarification) is "
+            "sent back in decisions. Screens the proposed reconciled list with "
+            "screen_medications. Never resolves anything automatically. RESEARCH USE ONLY."
+        ),
+        input_schema=_MEDREC_INPUT,
+        output_schema=_MEDREC_OUTPUT,
+        handler=_reconcile_medications,
     ),
     ToolSpec(
         name="run_calculator",

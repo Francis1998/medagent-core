@@ -1,0 +1,43 @@
+{
+  "transition": "admission",
+  "history": [
+    "metoprolol tartrate 25 mg PO BID",
+    "lisinopril 10 mg PO daily",
+    "atorvastatin 40 mg PO qhs",
+    "warfarin 5 mg PO daily",
+    {
+      "name": "metformin 1000 mg tablet",
+      "dose": "1 tablet",
+      "route": "by mouth",
+      "frequency": "twice daily"
+    },
+    "omeprazole 20 mg DR capsule daily"
+  ],
+  "orders": [
+    "Toprol XL 50 mg PO daily",
+    "lisinopril 20 mg PO daily",
+    "simvastatin 20 mg PO at bedtime",
+    "enoxaparin 40 mg subq daily",
+    {
+      "name": "acetaminophen 500 mg tablet",
+      "dose": "2 tablets",
+      "route": "PO",
+      "frequency": "q6h",
+      "prn": true
+    },
+    "Percocet 5/325 mg 1 tab PO q4h PRN",
+    {
+      "name": "metformin 1 g",
+      "route": "PO",
+      "frequency": "BID",
+      "status": "on-hold"
+    }
+  ],
+  "patient": {
+    "age": 76,
+    "egfr": 38,
+    "allergies": [
+      "Penicillins"
+    ]
+  }
+}
