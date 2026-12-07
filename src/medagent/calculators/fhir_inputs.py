@@ -1,0 +1,1679 @@
+"""Fill clinical calculator inputs from FHIR R4 data, with provenance (RESEARCH USE ONLY).
+
+:func:`calculate_from_fhir` maps one patient's Bundle onto a calculator's inputs
+using the tables in :mod:`medagent.calculators.fhir_mapping`, reports where every
+value came from (resource, code, time, original and converted value), which
+values were excluded and why, which inputs are missing and which need clinician
+input, applies explicit overrides (which always win and are labelled), and runs
+the calculator only when every required input is known. :func:`calculator_readiness`
+reports, for every calculator, what the same bundle can fill.
+
+The bundle first goes through the MCP ``parse_fhir_bundle`` path (one patient,
+scope enforcement, hashed patient id). Every string taken from the bundle is a
+de-identified copy (the Patient's own names and identifiers are redacted, then
+``sanitise_clinical_text``); Patient.birthDate is used only to derive the age.
+Logs carry the calculator id, status and counts only.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
+
+from medagent.calculators.base import (
+    Calculator,
+    CalculatorInputError,
+    InputSpec,
+    UnknownCalculatorError,
+    _unit_key,
+    fmt_number,
+    parse_value,
+)
+from medagent.calculators.fhir_mapping import (
+    ABSENT_NEEDS_CLINICIAN,
+    ICD10CM,
+    LOINC,
+    LOOKBACK_CATEGORIES,
+    MAPPINGS,
+    SCORE_UNITS,
+    SNOMED,
+    ClinicianSource,
+    CodeSet,
+    ConditionSource,
+    MedicationSource,
+    ObservationSource,
+    PatientSource,
+    ReferenceHighSource,
+    Source,
+)
+from medagent.calculators.registry import CALCULATORS, get_calculator, run_calculator
+from medagent.logging_config import get_logger
+from medagent.mcp.schema import validate
+from medagent.mcp.tools import (
+    TOOLS_BY_NAME,
+    ToolInputError,
+    _clean_text,
+    _patient_redactor,
+    _prepare_medication_resources,
+    _require_single_patient,
+    _select_medication_resources,
+)
+from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
+from medagent.safety.fhir_medication_request_adapter import FhirMedicationRequestAdapter
+from medagent.safety.pii_hasher import hash_pii
+from medagent.trials.facts import _birth_range, _quantity_unit, code_key, completed_years
+from medagent.trials.screening import _has_lone_surrogate, canonical_json
+from medagent.trials.units import convert
+
+logger = get_logger(__name__)
+
+MAX_REPORTED_PROBLEMS = 20
+MAX_LISTED_PER_INPUT = 20
+INPUT_STATUSES = ("filled", "override", "defaulted", "missing", "needs_clinician_input")
+EXCLUSION_REASONS = (
+    "entered_in_error",
+    "not_final",
+    "data_absent",
+    "no_numeric_value",
+    "comparator",
+    "unsupported_unit",
+    "out_of_range",
+    "no_effective_time",
+    "imprecise_effective_time",
+    "after_as_of",
+    "outside_window",
+    "conflict",
+    "refuted",
+    "unconfirmed",
+    "inactive",
+    "no_clinical_status",
+)
+_FINAL_STATUSES = frozenset({"final", "amended", "corrected"})
+_OBSERVATION_STATUSES = frozenset(
+    {"registered", "preliminary", *_FINAL_STATUSES, "cancelled", "entered-in-error", "unknown"}
+)
+_CLINICAL_ACTIVE = frozenset({"active", "recurrence", "relapse"})
+_CLINICAL_INACTIVE = frozenset({"inactive", "remission", "resolved"})
+_VERIFICATION = frozenset(
+    {"unconfirmed", "provisional", "differential", "confirmed", "refuted", "entered-in-error"}
+)
+_UNCONFIRMED = frozenset({"unconfirmed", "provisional", "differential"})
+_FHIR_ID = re.compile(r"[A-Za-z0-9\-.]{1,64}")
+_DATE_TIME = re.compile(
+    r"([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]+)?)?"
+    r"(Z|[+-][0-9]{2}:[0-9]{2})?)?)?)?"
+)
+_RANGE_TYPES = frozenset({"normal"})
+_DISPLAY_LIMIT = 120
+
+
+class FhirCalculatorInputError(ValueError):
+    """A request the caller can correct (HTTP 422, MCP ``isError``).
+
+    Messages are fixed text plus schema paths, input names and counts; they never
+    contain caller-supplied values.
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+# ---------------------------------------------------------------------------
+# Times
+# ---------------------------------------------------------------------------
+
+
+def _offset(text: str) -> timezone:
+    if text == "Z":
+        return timezone.utc
+    sign = -1 if text[0] == "-" else 1
+    return timezone(sign * timedelta(hours=int(text[1:3]), minutes=int(text[4:6])))
+
+
+def parse_instant(value: Any) -> datetime | None:
+    """An RFC 3339 date-time with a UTC offset (``as_of``), else None."""
+    match = _DATE_TIME.fullmatch(value) if isinstance(value, str) else None
+    if match is None or match[4] is None or match[7] is None:
+        return None
+    try:
+        return datetime(
+            int(match[1]),
+            int(match[2]),
+            int(match[3]),
+            int(match[4]),
+            int(match[5]),
+            int(match[6] or 0),
+            tzinfo=_offset(match[7]),
+        )
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Moment:
+    """When a value was recorded: an aware instant (day precision = local midnight)."""
+
+    at: datetime
+    precision: str
+    element: str
+
+    def text(self) -> str:
+        if self.precision == "day":
+            return self.at.date().isoformat()
+        return self.at.isoformat()
+
+
+def _moment(value: Any, element: str, tz: timezone) -> Moment | str | None:
+    """Parse a FHIR date/dateTime/instant: a Moment, a problem code, or None when absent.
+
+    A date without a time is placed at the start of that day in ``as_of``'s offset,
+    the earliest moment it can denote, so it never looks more recent than it is.
+    """
+    if value is None:
+        return None
+    match = _DATE_TIME.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return "no_effective_time"
+    if match[3] is None:
+        return "imprecise_effective_time"
+    try:
+        if match[4] is None:
+            day = date(int(match[1]), int(match[2]), int(match[3]))
+            return Moment(datetime(day.year, day.month, day.day, tzinfo=tz), "day", element)
+        if match[7] is None:
+            return "no_effective_time"  # FHIR requires a UTC offset with a time
+        instant = parse_instant(value)
+    except ValueError:
+        return "no_effective_time"
+    return Moment(instant, "time", element) if instant is not None else "no_effective_time"
+
+
+def _observation_moment(resource: Mapping[str, Any], tz: timezone) -> Moment | str:
+    """effective[x] (dateTime, period end or start, instant), else ``issued``."""
+    period = resource.get("effectivePeriod")
+    period = period if isinstance(period, dict) else {}
+    candidates = (
+        ("effectiveDateTime", resource.get("effectiveDateTime")),
+        ("effectivePeriod.end", period.get("end")),
+        ("effectivePeriod.start", period.get("start")),
+        ("effectiveInstant", resource.get("effectiveInstant")),
+        ("issued", resource.get("issued")),
+    )
+    problem = "no_effective_time"
+    for element, value in candidates:
+        parsed = _moment(value, element, tz)
+        if isinstance(parsed, Moment):
+            return parsed
+        if parsed == "imprecise_effective_time":
+            problem = parsed
+    return problem
+
+
+# ---------------------------------------------------------------------------
+# Bundle records
+# ---------------------------------------------------------------------------
+
+
+def _decimal(value: Any) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    try:
+        return Decimal(str(value))
+    except InvalidOperation:
+        return None
+
+
+def _status_code(concept: Any, allowed: frozenset[str]) -> str | None:
+    """The first recognised status code of a CodeableConcept; 'unrecognized' or None."""
+    codings = concept.get("coding") if isinstance(concept, dict) else None
+    codes = [
+        coding["code"].strip().lower()
+        for coding in (codings if isinstance(codings, list) else [])
+        if isinstance(coding, dict) and isinstance(coding.get("code"), str)
+    ]
+    if not codes:
+        return None
+    return next((code for code in codes if code in allowed), "unrecognized")
+
+
+@dataclass(frozen=True)
+class ObservationRecord:
+    """One numeric reading: an Observation value or one of its components."""
+
+    resource_id: str | None
+    code: str
+    display: str | None
+    panel_code: str | None
+    status: str | None
+    moment: Moment | str
+    value: Decimal | None
+    has_value: bool
+    comparator: str | None
+    unit: str | None
+    unit_label: str | None
+    data_absent: bool
+    reference_high: Decimal | None
+    reference_high_unit: str | None
+    reference_high_unit_label: str | None
+
+
+@dataclass(frozen=True)
+class ConditionRecord:
+    """A Condition with its matchable codes and statuses."""
+
+    resource_id: str | None
+    codings: tuple[tuple[str, str, str | None], ...]
+    clinical_status: str | None
+    verification_status: str | None
+    recorded: Moment | None
+
+
+@dataclass(frozen=True)
+class MedicationRecord:
+    """A current medication named by text or display."""
+
+    resource_type: str
+    resource_id: str | None
+    name: str
+    tokens: frozenset[str]
+    status: str | None
+    recorded: Moment | None
+
+
+@dataclass
+class PatientRecord:
+    """Everything the mapping may read from one patient's bundle."""
+
+    as_of: datetime
+    patient_id_hash: str
+    patient: dict[str, Any] | None
+    observations: dict[str, list[ObservationRecord]] = field(default_factory=dict)
+    conditions: list[ConditionRecord] = field(default_factory=list)
+    medications: list[MedicationRecord] = field(default_factory=list)
+    unnamed_medications: int = 0
+    notes: list[str] = field(default_factory=list)
+
+
+class _Reader:
+    """Builds records from validated bundle entries, with de-identified output copies."""
+
+    def __init__(self, clean: Callable[[str], str], tz: timezone) -> None:
+        self._clean = clean
+        self._tz = tz
+
+    def text(self, value: Any) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        cleaned = self._clean(value)[:_DISPLAY_LIMIT]
+        return cleaned or None
+
+    def resource_id(self, resource: Mapping[str, Any]) -> str | None:
+        value = resource.get("id")
+        if not isinstance(value, str) or not _FHIR_ID.fullmatch(value):
+            return None
+        return self.text(value)
+
+    @staticmethod
+    def loinc_codes(concept: Any) -> list[tuple[str, str | None]]:
+        """(LOINC code, display) pairs of a CodeableConcept, codes upper-cased."""
+        codings = concept.get("coding") if isinstance(concept, dict) else None
+        found: list[tuple[str, str | None]] = []
+        for coding in codings if isinstance(codings, list) else []:
+            if not isinstance(coding, dict):
+                continue
+            key = code_key(coding.get("system"), coding.get("code"))
+            if key is not None and key[0] == LOINC:
+                display = coding.get("display")
+                found.append((key[1], display if isinstance(display, str) else None))
+        return found
+
+    def _reading(
+        self,
+        element: Mapping[str, Any],
+        *,
+        resource: Mapping[str, Any],
+        code: str,
+        display: Any,
+        panel_code: str | None,
+        status: str | None,
+        moment: Moment | str,
+    ) -> ObservationRecord:
+        quantity = element.get("valueQuantity")
+        quantity = quantity if isinstance(quantity, dict) else {}
+        value = _decimal(quantity.get("value"))
+        if value is None and "valueInteger" in element:
+            value = _decimal(element.get("valueInteger"))
+        has_value = value is not None
+        comparator = quantity.get("comparator")
+        unit = _quantity_unit(quantity) if quantity else None
+        high: Decimal | None = None
+        high_unit: str | None = None
+        ranges = element.get("referenceRange")
+        for entry in ranges if isinstance(ranges, list) else []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("high"), dict):
+                continue
+            range_type = _status_code(entry.get("type"), _RANGE_TYPES)
+            if range_type not in (None, "normal"):
+                continue
+            high = _decimal(entry["high"].get("value"))
+            high_unit = _quantity_unit(entry["high"])
+            break
+        return ObservationRecord(
+            resource_id=self.resource_id(resource),
+            code=code,
+            display=self.text(display),
+            panel_code=panel_code,
+            status=status,
+            moment=moment,
+            value=value,
+            has_value=has_value,
+            comparator=comparator if isinstance(comparator, str) else None,
+            unit=unit,
+            unit_label=self.text(unit),
+            data_absent=element.get("dataAbsentReason") is not None,
+            reference_high=high,
+            reference_high_unit=high_unit,
+            reference_high_unit_label=self.text(high_unit),
+        )
+
+    def observations(self, resource: Mapping[str, Any]) -> list[ObservationRecord]:
+        """Readings of an Observation: its own value and each LOINC-coded component."""
+        raw_status = resource.get("status")
+        status = raw_status.strip().lower() if isinstance(raw_status, str) else None
+        if status is not None and status not in _OBSERVATION_STATUSES:
+            status = "unrecognized"
+        moment = _observation_moment(resource, self._tz)
+        own = self.loinc_codes(resource.get("code"))
+        readings = [
+            self._reading(
+                resource,
+                resource=resource,
+                code=code,
+                display=display or _concept_text(resource.get("code")),
+                panel_code=None,
+                status=status,
+                moment=moment,
+            )
+            for code, display in own
+        ]
+        components = resource.get("component")
+        for component in components if isinstance(components, list) else []:
+            if not isinstance(component, dict):
+                continue
+            for code, display in self.loinc_codes(component.get("code")):
+                readings.append(
+                    self._reading(
+                        component,
+                        resource=resource,
+                        code=code,
+                        display=display or _concept_text(component.get("code")),
+                        panel_code=own[0][0] if own else None,
+                        status=status,
+                        moment=moment,
+                    )
+                )
+        return readings
+
+    def condition(self, resource: Mapping[str, Any]) -> ConditionRecord:
+        concept = resource.get("code")
+        codings = concept.get("coding") if isinstance(concept, dict) else None
+        found: list[tuple[str, str, str | None]] = []
+        for coding in codings if isinstance(codings, list) else []:
+            if not isinstance(coding, dict):
+                continue
+            key = code_key(coding.get("system"), coding.get("code"))
+            if key is not None and key[0] in (SNOMED, ICD10CM):
+                found.append((key[0], key[1], self.text(coding.get("display"))))
+        recorded: Moment | None = None
+        period = resource.get("onsetPeriod")
+        for element, value in (
+            ("onsetDateTime", resource.get("onsetDateTime")),
+            ("onsetPeriod.start", period.get("start") if isinstance(period, dict) else None),
+            ("recordedDate", resource.get("recordedDate")),
+        ):
+            parsed = _moment(value, element, self._tz)
+            if isinstance(parsed, Moment):
+                recorded = parsed
+                break
+        return ConditionRecord(
+            resource_id=self.resource_id(resource),
+            codings=tuple(found),
+            clinical_status=_status_code(
+                resource.get("clinicalStatus"), _CLINICAL_ACTIVE | _CLINICAL_INACTIVE
+            ),
+            verification_status=_status_code(resource.get("verificationStatus"), _VERIFICATION),
+            recorded=recorded,
+        )
+
+    def medication_moment(self, resource: Mapping[str, Any]) -> Moment | None:
+        period = resource.get("effectivePeriod")
+        for element, value in (
+            ("authoredOn", resource.get("authoredOn")),
+            ("effectiveDateTime", resource.get("effectiveDateTime")),
+            ("effectivePeriod.start", period.get("start") if isinstance(period, dict) else None),
+            ("dateAsserted", resource.get("dateAsserted")),
+        ):
+            parsed = _moment(value, element, self._tz)
+            if isinstance(parsed, Moment):
+                return parsed
+        return None
+
+
+def _concept_text(concept: Any) -> str | None:
+    text = concept.get("text") if isinstance(concept, dict) else None
+    return text if isinstance(text, str) else None
+
+
+def read_patient_record(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
+    """Validate ``bundle`` through the MCP FHIR path and read the mapping's records.
+
+    Raises:
+        FhirCalculatorInputError: When the bundle is rejected (several patients,
+            out-of-scope text, unexpected structure).
+    """
+    try:
+        return _read(bundle, as_of)
+    except ToolInputError as exc:
+        # Messages are fixed text plus counts (see medagent.mcp.tools); no caller text.
+        raise FhirCalculatorInputError("fhir_rejected", f"FHIR data rejected: {exc}") from None
+    except (AttributeError, LookupError, TypeError, ValueError) as exc:
+        raise FhirCalculatorInputError(
+            "fhir_rejected",
+            "FHIR data could not be parsed: a resource has an unexpected structure "
+            f"({type(exc).__name__}).",
+        ) from None
+
+
+def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
+    parsed = TOOLS_BY_NAME["parse_fhir_bundle"].handler({"bundle": dict(bundle)}).structured
+    entries: list[dict[str, Any]] = list(bundle.get("entry", []))
+    patient = _require_single_patient(entries)
+    redact_patient = _patient_redactor(patient)
+
+    def clean(text: str) -> str:
+        return _clean_text(redact_patient(text))
+
+    tz = as_of.tzinfo if isinstance(as_of.tzinfo, timezone) else timezone.utc
+    reader = _Reader(clean, tz)
+    record = PatientRecord(
+        as_of=as_of, patient_id_hash=str(parsed["patient_id_hash"]), patient=patient
+    )
+    for entry in entries:
+        resource = entry.get("resource", {})
+        resource_type = resource.get("resourceType")
+        if resource_type == "Observation":
+            for reading in reader.observations(resource):
+                record.observations.setdefault(reading.code, []).append(reading)
+        elif resource_type == "Condition":
+            record.conditions.append(reader.condition(resource))
+
+    selected, medication_notes = _select_medication_resources(entries, include_proposed=False)
+    record.notes.extend(medication_notes)
+    for entry, prepared in zip(
+        selected, _prepare_medication_resources(selected, entries), strict=True
+    ):
+        name, _, _ = FhirMedicationRequestAdapter._extract_name(prepared)
+        cleaned = reader.text(name)
+        if not isinstance(name, str) or not cleaned:
+            record.unnamed_medications += 1
+            continue
+        resource = entry.get("resource", {})
+        status = resource.get("status")
+        record.medications.append(
+            MedicationRecord(
+                resource_type=str(resource.get("resourceType")),
+                resource_id=reader.resource_id(resource),
+                name=cleaned,
+                tokens=frozenset(re.findall(r"[a-z0-9]+", name.lower())),
+                status=status.lower() if isinstance(status, str) else None,
+                recorded=reader.medication_moment(resource),
+            )
+        )
+    if record.unnamed_medications:
+        record.notes.append(
+            f"{record.unnamed_medications} current medication(s) could not be named (code-only "
+            "or unresolvable reference), so medication inputs cannot confirm an absence"
+        )
+    return record
+
+
+# ---------------------------------------------------------------------------
+# Input reports
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """A resource behind an input value, or one that was excluded (``reason`` set)."""
+
+    resource_type: str
+    resource_id: str | None = None
+    system: str | None = None
+    code: str | None = None
+    display: str | None = None
+    time: str | None = None
+    age_hours: float | None = None
+    status: str | None = None
+    value: Any = None
+    unit: str | None = None
+    converted_value: Any = None
+    converted_unit: str | None = None
+    reason: str | None = None
+    detail: str | None = None
+
+    def structured(self) -> dict[str, Any]:
+        return {
+            "resource_type": self.resource_type,
+            "resource_id": self.resource_id,
+            "system": self.system,
+            "code": self.code,
+            "display": self.display,
+            "time": self.time,
+            "age_hours": self.age_hours,
+            "status": self.status,
+            "value": self.value,
+            "unit": self.unit,
+            "converted_value": self.converted_value,
+            "converted_unit": self.converted_unit,
+            "reason": self.reason,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True)
+class InputReport:
+    """How one calculator input was filled (or why it was not)."""
+
+    name: str
+    label: str
+    status: str
+    rule: str
+    value: Any = None
+    unit: str | None = None
+    source: str | None = None
+    evidence: tuple[Evidence, ...] = ()
+    excluded: tuple[Evidence, ...] = ()
+    valid_candidates: int = 0
+    reason: str | None = None
+    note: str | None = None
+    selected: ObservationRecord | None = None
+
+    @property
+    def known(self) -> bool:
+        return self.status in ("filled", "override", "defaulted")
+
+    def structured(self) -> dict[str, Any]:
+        excluded = self.excluded[:MAX_LISTED_PER_INPUT]
+        return {
+            "name": self.name,
+            "label": self.label,
+            "status": self.status,
+            "value": self.value,
+            "unit": self.unit,
+            "source": self.source,
+            "rule": self.rule,
+            "evidence": [item.structured() for item in self.evidence[:MAX_LISTED_PER_INPUT]],
+            "excluded": [item.structured() for item in excluded],
+            "excluded_count": len(self.excluded),
+            "valid_candidates": self.valid_candidates,
+            "reason": self.reason,
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """A reading that passed every check, with its canonical value."""
+
+    record: ObservationRecord
+    moment: Moment
+    age_hours: float
+    canonical: Any
+    unit: str | None
+    rounded: bool
+
+
+def _age_hours(as_of: datetime, moment: Moment) -> float:
+    return round((as_of - moment.at).total_seconds() / 3600, 2)
+
+
+def _excluded(reading: ObservationRecord, reason: str, detail: str, as_of: datetime) -> Evidence:
+    moment = reading.moment if isinstance(reading.moment, Moment) else None
+    return Evidence(
+        resource_type="Observation",
+        resource_id=reading.resource_id,
+        system=LOINC,
+        code=reading.code,
+        display=reading.display,
+        time=moment.text() if moment else None,
+        age_hours=_age_hours(as_of, moment) if moment else None,
+        status=reading.status,
+        value=_plain(reading.value),
+        unit=reading.unit_label,
+        reason=reason,
+        detail=detail,
+    )
+
+
+def _plain(value: Decimal | None) -> float | int | None:
+    if value is None:
+        return None
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _canonical(
+    spec: InputSpec, source: ObservationSource, allowed: tuple[str, ...] | None, reading: Any
+) -> tuple[Any, str | None] | None:
+    """The reading's value in the calculator's unit, or None when the unit is unsupported."""
+    value: Decimal = reading.value
+    unit: str | None = reading.unit
+    blank = unit is None or not unit.strip()
+    if source.keep_recorded_unit:
+        if blank or convert(value, unit, "ng/L") is None:
+            return None
+        return float(value), reading.unit_label
+    if source.dimensionless:
+        if blank or _unit_key(str(unit)) in {_unit_key(u) for u in SCORE_UNITS}:
+            return float(value), None
+        return (float(value), None) if convert(value, unit, "1") is not None else None
+    if blank:
+        return None
+    units = [u for u in spec.units if allowed is None or u.symbol in allowed]
+    key = _unit_key(str(unit))
+    for candidate in units:
+        keys = candidate.keys()
+        if candidate.symbol == spec.unit:
+            keys |= {_unit_key(s) for s in source.unit_synonyms}
+        if key in keys:
+            return candidate.to_canonical(float(value)), spec.unit
+    for candidate in units:
+        converted = convert(value, unit, candidate.symbol)
+        if converted is not None:
+            return candidate.to_canonical(float(converted)), spec.unit
+    return None
+
+
+def _check_reading(
+    spec: InputSpec,
+    source: ObservationSource,
+    allowed: tuple[str, ...] | None,
+    reading: ObservationRecord,
+    as_of: datetime,
+    window: int,
+) -> _Reading | Evidence:
+    """Accept a reading, or explain (reason code + fixed detail) why it is excluded."""
+    status = reading.status
+    if status == "entered-in-error":
+        return _excluded(reading, "entered_in_error", "Observation.status entered-in-error", as_of)
+    if not isinstance(reading.moment, Moment):
+        detail = (
+            "effective time is a partial date (year or month only)"
+            if reading.moment == "imprecise_effective_time"
+            else "no effective[x] or issued time with a valid date (a time needs a UTC offset)"
+        )
+        return _excluded(reading, reading.moment, detail, as_of)
+    moment = reading.moment
+    if moment.at > as_of:
+        return _excluded(reading, "after_as_of", "recorded after as_of", as_of)
+    age = _age_hours(as_of, moment)
+    if age > window:
+        detail = f"recorded {fmt_number(age)} h before as_of; the {source.category} window is "
+        return _excluded(reading, "outside_window", f"{detail}{window} h", as_of)
+    if status not in _FINAL_STATUSES:
+        detail = f"Observation.status {status or 'missing'} is not final, amended or corrected"
+        return _excluded(reading, "not_final", detail, as_of)
+    if reading.data_absent:
+        return _excluded(reading, "data_absent", "dataAbsentReason is present", as_of)
+    if reading.value is None:
+        return _excluded(
+            reading, "no_numeric_value", "no numeric valueQuantity or valueInteger", as_of
+        )
+    if reading.comparator is not None:
+        shown = reading.comparator if reading.comparator in ("<", "<=", ">=", ">") else "other"
+        detail = f"valueQuantity.comparator {shown}: the value is a bound, not a measurement"
+        return _excluded(reading, "comparator", detail, as_of)
+    converted = _canonical(spec, source, allowed, reading)
+    if converted is None:
+        return _excluded(reading, "unsupported_unit", "unit missing or not convertible", as_of)
+    canonical, unit = converted
+    rounded = False
+    if spec.kind == "integer":
+        whole = int(Decimal(str(canonical)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+        rounded = whole != canonical
+        canonical = whole
+    if (spec.minimum is not None and canonical < spec.minimum) or (
+        spec.maximum is not None and canonical > spec.maximum
+    ):
+        detail = f"outside the calculator's range ({spec.range_text()})"
+        return _excluded(reading, "out_of_range", detail, as_of)
+    return _Reading(reading, moment, age, canonical, unit, rounded)
+
+
+def _evidence(reading: _Reading) -> Evidence:
+    record = reading.record
+    detail = None
+    if record.panel_code is not None:
+        detail = f"component of Observation {record.panel_code}"
+    if reading.rounded:
+        detail = (detail + "; " if detail else "") + "rounded half-up to a whole number"
+    return Evidence(
+        resource_type="Observation",
+        resource_id=record.resource_id,
+        system=LOINC,
+        code=record.code,
+        display=record.display,
+        time=reading.moment.text(),
+        age_hours=reading.age_hours,
+        status=record.status,
+        value=_plain(record.value),
+        unit=record.unit_label,
+        converted_value=reading.canonical,
+        converted_unit=reading.unit,
+        detail=detail,
+    )
+
+
+_QUALITY_REASONS = frozenset(
+    {"not_final", "data_absent", "no_numeric_value", "comparator", "unsupported_unit"}
+    | {"out_of_range", "conflict"}
+)
+
+
+@dataclass(frozen=True)
+class MappingOptions:
+    """Request options shared by every input of one evaluation."""
+
+    lookback_hours: Mapping[str, int]
+    problem_list_complete: bool = False
+    medication_list_complete: bool = False
+
+
+def _sort_excluded(items: Iterable[Evidence]) -> tuple[Evidence, ...]:
+    """Most recent first; items without a time last."""
+    listed = list(items)
+    timed = sorted(
+        (item for item in listed if item.age_hours is not None),
+        key=lambda item: item.age_hours or 0.0,
+    )
+    return (*timed, *(item for item in listed if item.age_hours is None))
+
+
+def _resolve_observation(
+    spec: InputSpec, source: ObservationSource, record: PatientRecord, options: MappingOptions
+) -> InputReport:
+    window = options.lookback_hours[source.category]
+    rule = f"{source.describe()}; window {window} h"
+    valid: list[_Reading] = []
+    excluded: list[Evidence] = []
+    for code in source.codes:
+        for reading in record.observations.get(code.code.upper(), []):
+            outcome = _check_reading(spec, source, code.units, reading, record.as_of, window)
+            if isinstance(outcome, Evidence):
+                excluded.append(outcome)
+            else:
+                valid.append(outcome)
+    base = InputReport(
+        spec.name, spec.label, "missing", rule, source="Observation", valid_candidates=len(valid)
+    )
+    if not valid:
+        reason = (
+            f"no valid Observation (LOINC {', '.join(source.code_values)}) in the last {window} h"
+        )
+        return replace(base, excluded=_sort_excluded(excluded), reason=reason)
+    valid.sort(key=lambda item: item.moment.at)
+    pick = valid[-1] if source.select == "latest" else valid[0]
+    tied = [item for item in valid if item.moment.at == pick.moment.at]
+    if len({item.canonical for item in tied}) > 1:
+        conflict = [
+            replace(
+                _evidence(item),
+                reason="conflict",
+                detail="a different value was recorded at the same time",
+            )
+            for item in tied
+        ]
+        return replace(
+            base,
+            excluded=_sort_excluded([*conflict, *excluded]),
+            reason="conflicting values were recorded at the same time; supply an override",
+        )
+    competing = [
+        item
+        for item in excluded
+        if item.reason in _QUALITY_REASONS
+        and item.age_hours is not None
+        and (
+            item.age_hours < pick.age_hours
+            if source.select == "latest"
+            else item.age_hours > pick.age_hours
+        )
+    ]
+    note = None
+    if competing:
+        which = "newer" if source.select == "latest" else "earlier"
+        reasons = ", ".join(sorted({item.reason or "" for item in competing}))
+        note = f"{len(competing)} {which} Observation(s) were excluded ({reasons}); review them"
+    return replace(
+        base,
+        status="filled",
+        value=pick.canonical,
+        unit=pick.unit,
+        evidence=(_evidence(pick),),
+        excluded=_sort_excluded(excluded),
+        note=note,
+        selected=pick.record,
+    )
+
+
+def _resolve_reference_high(
+    spec: InputSpec, source: ReferenceHighSource, reports: Mapping[str, InputReport]
+) -> InputReport:
+    rule = source.describe()
+    base = InputReport(spec.name, spec.label, "missing", rule, source="Observation")
+    target = reports.get(source.of)
+    reading = target.selected if target is not None else None
+    if target is None or target.status != "filled" or reading is None:
+        return replace(base, reason=f"no {source.of} Observation was selected")
+    if reading.reference_high is None:
+        return replace(
+            base,
+            reason=f"the selected {source.of} Observation has no referenceRange.high; supply "
+            f"{spec.name} in the {source.of} unit",
+        )
+    converted = (
+        convert(reading.reference_high, reading.reference_high_unit, reading.unit)
+        if reading.reference_high_unit and reading.unit
+        else None
+    )
+    if converted is None:
+        return replace(
+            base,
+            reason=f"the referenceRange.high unit is missing or cannot be converted to the "
+            f"{source.of} unit",
+        )
+    value = float(converted)
+    if (spec.minimum is not None and value < spec.minimum) or (
+        spec.maximum is not None and value > spec.maximum
+    ):
+        return replace(base, reason=f"the referenceRange.high is outside {spec.range_text()}")
+    moment = reading.moment if isinstance(reading.moment, Moment) else None
+    evidence = Evidence(
+        resource_type="Observation",
+        resource_id=reading.resource_id,
+        system=LOINC,
+        code=reading.code,
+        display=reading.display,
+        time=moment.text() if moment else None,
+        status=reading.status,
+        value=_plain(reading.reference_high),
+        unit=reading.reference_high_unit_label,
+        converted_value=value,
+        converted_unit=target.unit,
+        detail="referenceRange.high of the Observation selected for " + source.of,
+    )
+    return replace(base, status="filled", value=value, unit=target.unit, evidence=(evidence,))
+
+
+def _icd_key(code: str) -> str:
+    return code.replace(".", "").strip().upper()
+
+
+def _code_set_match(code_set: CodeSet, system: str, code: str) -> bool:
+    if system == SNOMED:
+        return any(code == concept for concept, _ in code_set.snomed)
+    if system != ICD10CM:
+        return False
+    key = _icd_key(code)
+    if any(key.startswith(_icd_key(prefix)) for prefix in code_set.icd10cm_exclude):
+        return False
+    if any(key.startswith(_icd_key(prefix)) for prefix, _ in code_set.icd10cm):
+        return True
+    return any(start <= key[:3] <= end for start, end, _ in code_set.icd10cm_ranges)
+
+
+def _condition_evidence(
+    condition: ConditionRecord, coding: tuple[str, str, str | None], as_of: datetime
+) -> Evidence:
+    system, code, display = coding
+    recorded = condition.recorded
+    return Evidence(
+        resource_type="Condition",
+        resource_id=condition.resource_id,
+        system=system,
+        code=code,
+        display=display,
+        time=recorded.text() if recorded else None,
+        age_hours=_age_hours(as_of, recorded) if recorded else None,
+        status=condition.clinical_status,
+        value=True,
+    )
+
+
+def _resolve_condition(
+    spec: InputSpec, source: ConditionSource, record: PatientRecord, options: MappingOptions
+) -> InputReport:
+    base = InputReport(spec.name, spec.label, "missing", source.describe(), source="Condition")
+    counted: list[Evidence] = []
+    excluded: list[Evidence] = []
+    ambiguous = False
+    for condition in record.conditions:
+        coding = next(
+            (c for c in condition.codings if _code_set_match(source.code_set, c[0], c[1])), None
+        )
+        if coding is None:
+            continue
+        evidence = _condition_evidence(condition, coding, record.as_of)
+        verification = condition.verification_status
+        clinical = condition.clinical_status
+        problem: tuple[str, str] | None = None
+        if verification in ("entered-in-error", "refuted"):
+            reason = "entered_in_error" if verification == "entered-in-error" else "refuted"
+            problem = (reason, f"verificationStatus {verification}")
+        elif verification in _UNCONFIRMED:
+            problem = ("unconfirmed", f"verificationStatus {verification} is not confirmed")
+        elif condition.recorded is not None and condition.recorded.at > record.as_of:
+            problem = ("after_as_of", "onset or recordedDate after as_of")
+        elif not source.history and clinical in _CLINICAL_INACTIVE:
+            problem = ("inactive", f"clinicalStatus {clinical}: not a current diagnosis")
+        elif not source.history and clinical not in _CLINICAL_ACTIVE:
+            problem = ("no_clinical_status", "clinicalStatus missing or unrecognized")
+        if problem is None:
+            counted.append(evidence)
+        else:
+            ambiguous = ambiguous or problem[0] in ("unconfirmed", "no_clinical_status")
+            excluded.append(replace(evidence, value=None, reason=problem[0], detail=problem[1]))
+    base = replace(base, excluded=_sort_excluded(excluded), valid_candidates=len(counted))
+    if counted:
+        return replace(base, status="filled", value=True, evidence=tuple(counted))
+    label = source.code_set.label
+    if ambiguous:
+        return replace(
+            base,
+            status="needs_clinician_input",
+            reason=f"a matching Condition ({label}) is unconfirmed or has no clinicalStatus; "
+            "confirm it and supply an override",
+        )
+    if source.absent == ABSENT_NEEDS_CLINICIAN:
+        return replace(
+            base,
+            status="needs_clinician_input",
+            reason=f"no matching Condition ({label}), and the definition has criteria coded "
+            f"diagnoses cannot show: {spec.description}",
+        )
+    if options.problem_list_complete:
+        return replace(
+            base,
+            status="filled",
+            value=False,
+            source="problem_list",
+            note=f"no matching Condition ({label}) among {len(record.conditions)} Condition "
+            "resource(s); false because the caller asserted problem_list_complete",
+        )
+    return replace(
+        base,
+        reason=f"no matching Condition ({label}); absence is not assumed - set "
+        "problem_list_complete when the bundle holds the complete problem list, or override",
+    )
+
+
+def _resolve_medication(
+    spec: InputSpec, source: MedicationSource, record: PatientRecord, options: MappingOptions
+) -> InputReport:
+    base = InputReport(
+        spec.name, spec.label, "missing", source.describe(), source="MedicationRequest"
+    )
+    ingredients = frozenset(source.ingredients)
+    matched = [
+        Evidence(
+            resource_type=medication.resource_type,
+            resource_id=medication.resource_id,
+            display=medication.name,
+            time=medication.recorded.text() if medication.recorded else None,
+            age_hours=(
+                _age_hours(record.as_of, medication.recorded) if medication.recorded else None
+            ),
+            status=medication.status,
+            value=True,
+        )
+        for medication in record.medications
+        if medication.tokens & ingredients
+    ]
+    if matched:
+        return replace(
+            base,
+            status="filled",
+            value=True,
+            source=matched[0].resource_type,
+            evidence=tuple(matched),
+            valid_candidates=len(matched),
+        )
+    if options.medication_list_complete and not record.unnamed_medications:
+        return replace(
+            base,
+            status="filled",
+            value=False,
+            source="medication_list",
+            note=f"no current medication names {source.label} among {len(record.medications)} "
+            "named current medication(s); false because the caller asserted "
+            "medication_list_complete",
+        )
+    if record.unnamed_medications:
+        reason = (
+            f"{record.unnamed_medications} current medication(s) could not be named, so the "
+            f"absence of {source.label} cannot be confirmed; supply an override"
+        )
+    else:
+        reason = (
+            f"no current medication names {source.label}; absence is not assumed - set "
+            "medication_list_complete when the bundle holds the complete medication list, "
+            "or override"
+        )
+    return replace(base, reason=reason)
+
+
+def _resolve_patient(spec: InputSpec, source: PatientSource, record: PatientRecord) -> InputReport:
+    base = InputReport(spec.name, spec.label, "missing", source.describe(), source="Patient")
+    patient = record.patient
+    if patient is None:
+        return replace(base, reason="the bundle has no Patient resource")
+    # The Patient's own id is an identifier: the response carries patient_id_hash instead.
+    if source.field == "sex":
+        gender = patient.get("gender")
+        if gender in ("female", "male"):
+            evidence = Evidence("Patient", display="Patient.gender", value=gender)
+            return replace(base, status="filled", value=gender, evidence=(evidence,))
+        shown = gender if gender in ("other", "unknown") else "absent"
+        return replace(
+            base,
+            reason=f"Patient.gender is {shown}; the published equation or score uses female or "
+            "male - supply sex as an override after clinical review",
+        )
+    on = record.as_of.date()
+    birth = _birth_range(patient.get("birthDate"), on)
+    if birth is None:
+        return replace(base, reason="no usable Patient.birthDate on or before as_of")
+    youngest, oldest = completed_years(birth.latest, on), completed_years(birth.earliest, on)
+    if youngest != oldest:
+        return replace(
+            base,
+            reason=f"Patient.birthDate is a partial date: the age at as_of is {youngest} to "
+            f"{oldest} years; supply age as an override",
+        )
+    if (spec.minimum is not None and youngest < spec.minimum) or (
+        spec.maximum is not None and youngest > spec.maximum
+    ):
+        return replace(
+            base,
+            reason=f"the age at as_of ({youngest} years) is outside this calculator's range "
+            f"({spec.range_text()})",
+        )
+    evidence = Evidence(
+        "Patient",
+        display="Patient.birthDate (not returned)",
+        time=on.isoformat(),
+        converted_value=youngest,
+        converted_unit="years",
+        detail="completed years at as_of",
+    )
+    return replace(base, status="filled", value=youngest, unit="years", evidence=(evidence,))
+
+
+def _resolve_clinician(spec: InputSpec, source: ClinicianSource) -> InputReport:
+    return InputReport(
+        spec.name,
+        spec.label,
+        "needs_clinician_input",
+        source.describe(),
+        reason=f"{source.why}; never inferred from FHIR data - supply it as an override",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Evaluation
+# ---------------------------------------------------------------------------
+
+
+def _resolve(
+    calculator: Calculator, record: PatientRecord, options: MappingOptions
+) -> dict[str, InputReport]:
+    """Map every input of ``calculator`` from the record (no overrides)."""
+    mapping = MAPPINGS[calculator.id]
+    reports: dict[str, InputReport] = {}
+    for spec in calculator.inputs:
+        source: Source = mapping[spec.name]
+        if isinstance(source, PatientSource):
+            reports[spec.name] = _resolve_patient(spec, source, record)
+        elif isinstance(source, ObservationSource):
+            reports[spec.name] = _resolve_observation(spec, source, record, options)
+        elif isinstance(source, ConditionSource):
+            reports[spec.name] = _resolve_condition(spec, source, record, options)
+        elif isinstance(source, MedicationSource):
+            reports[spec.name] = _resolve_medication(spec, source, record, options)
+        elif isinstance(source, ClinicianSource):
+            reports[spec.name] = _resolve_clinician(spec, source)
+        else:
+            reports[spec.name] = InputReport(spec.name, spec.label, "missing", source.describe())
+    for spec in calculator.inputs:
+        source = mapping[spec.name]
+        if isinstance(source, ReferenceHighSource):
+            reports[spec.name] = _resolve_reference_high(spec, source, reports)
+    for spec in calculator.inputs:
+        report = reports[spec.name]
+        if not spec.required and not report.known:
+            reports[spec.name] = replace(
+                report,
+                status="defaulted",
+                value=spec.default,
+                source="default",
+                reason=None,
+                note=f"the calculator default ({spec.default}) is used; {report.reason}",
+            )
+    return reports
+
+
+def _shown(value: Any, unit: str | None) -> str:
+    text = (
+        fmt_number(value)
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else (str(value).lower() if isinstance(value, bool) else str(value))
+    )
+    return f"{text} {unit}" if unit else text
+
+
+def _apply_overrides(
+    calculator: Calculator, reports: dict[str, InputReport], overrides: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Replace mapped values with the caller's overrides; return the raw override values.
+
+    Raises:
+        FhirCalculatorInputError: Unknown input names or invalid values (never echoed).
+    """
+    specs = {spec.name: spec for spec in calculator.inputs}
+    problems: list[str] = []
+    if any(name not in specs for name in overrides):
+        problems.append(f"overrides has unexpected properties (allowed: {', '.join(specs)})")
+    raw_values: dict[str, Any] = {}
+    for name, raw in overrides.items():
+        spec = specs.get(name)
+        if spec is None:
+            continue
+        parsed = parse_value(spec, raw, f"overrides.{name}")
+        if isinstance(parsed, str):
+            problems.append(parsed)
+            continue
+        value, _ = parsed
+        report = reports[name]
+        note = None
+        if report.status == "filled":
+            note = (
+                "the override equals the value mapped from FHIR"
+                if report.value == value and type(report.value) is type(value)
+                else f"the override replaces the value mapped from FHIR "
+                f"({_shown(report.value, report.unit)})"
+            )
+        reports[name] = replace(
+            report,
+            status="override",
+            value=value,
+            unit=spec.unit,
+            source="override",
+            reason=None,
+            note=note,
+        )
+        raw_values[name] = raw
+    if problems:
+        shown = problems[:MAX_REPORTED_PROBLEMS]
+        raise FhirCalculatorInputError(
+            "invalid_overrides", "Invalid overrides: " + "; ".join(shown)
+        )
+    mapping = MAPPINGS[calculator.id]
+    for spec in calculator.inputs:
+        source = mapping[spec.name]
+        if not isinstance(source, ReferenceHighSource):
+            continue
+        target, report = reports[source.of], reports[spec.name]
+        if target.status == "override" and report.status != "override":
+            reports[spec.name] = replace(
+                report,
+                status="needs_clinician_input",
+                value=None,
+                unit=None,
+                reason=f"{source.of} was overridden; supply {spec.name} in the same unit",
+            )
+        elif report.status == "override" and target.status == "filled" and target.unit:
+            reports[spec.name] = replace(
+                report, note=f"must use the unit of the FHIR {source.of} value ({target.unit})"
+            )
+    return raw_values
+
+
+def _run(
+    calculator: Calculator, reports: Mapping[str, InputReport], raw_overrides: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The calculator result when every required input is known, else None."""
+    if any(spec.required and not reports[spec.name].known for spec in calculator.inputs):
+        return None
+    raw: dict[str, Any] = {}
+    for spec in calculator.inputs:
+        report = reports[spec.name]
+        if report.status == "override":
+            raw[spec.name] = raw_overrides[spec.name]
+        elif report.status == "filled":
+            raw[spec.name] = (
+                {"value": report.value, "unit": spec.unit}
+                if spec.requires_explicit_unit
+                else report.value
+            )
+    try:
+        return run_calculator(calculator.id, raw)
+    except CalculatorInputError as exc:
+        raise FhirCalculatorInputError("invalid_overrides", str(exc)) from None
+
+
+def _names(reports: Mapping[str, InputReport], status: str) -> list[str]:
+    return [name for name, report in reports.items() if report.status == status]
+
+
+# ---------------------------------------------------------------------------
+# Requests
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Request:
+    as_of: datetime
+    as_of_source: str
+    options: MappingOptions
+    inputs_hash: str
+    patient_ref_hash: str | None
+
+
+def _parse_request(
+    arguments: Mapping[str, Any],
+    schema: Mapping[str, Any],
+    path: str,
+    clock: Callable[[], datetime] | None,
+) -> _Request:
+    problems = validate(dict(arguments), dict(schema), path)
+    if problems:
+        shown = problems[:MAX_REPORTED_PROBLEMS]
+        more = len(problems) - len(shown)
+        raise FhirCalculatorInputError(
+            "invalid_arguments",
+            "Invalid arguments: " + "; ".join(shown) + (f"; and {more} more" if more else ""),
+        )
+    if _has_lone_surrogate(arguments):
+        raise FhirCalculatorInputError(
+            "invalid_arguments",
+            "Invalid arguments: strings must be valid Unicode (no unpaired surrogates).",
+        )
+    if "as_of" in arguments:
+        as_of = parse_instant(arguments["as_of"])
+        if as_of is None:
+            raise FhirCalculatorInputError(
+                "invalid_arguments",
+                f"Invalid arguments: {path}.as_of must be a valid date-time with a UTC offset.",
+            )
+        source = "request"
+    else:
+        as_of = (clock or _utc_now)().astimezone(timezone.utc).replace(microsecond=0)
+        source = "server_clock"
+    requested = arguments.get("lookback_hours") or {}
+    lookback = {
+        name: int(requested.get(name, default))
+        for name, (default, _) in LOOKBACK_CATEGORIES.items()
+    }
+    patient_ref = arguments.get("patient_ref")
+    return _Request(
+        as_of=as_of,
+        as_of_source=source,
+        options=MappingOptions(
+            lookback_hours=lookback,
+            problem_list_complete=bool(arguments.get("problem_list_complete", False)),
+            medication_list_complete=bool(arguments.get("medication_list_complete", False)),
+        ),
+        inputs_hash=hash_pii(canonical_json(dict(arguments))),
+        patient_ref_hash=hash_pii(patient_ref) if isinstance(patient_ref, str) else None,
+    )
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _common(request: _Request, record: PatientRecord) -> dict[str, Any]:
+    return {
+        "as_of": request.as_of.isoformat(),
+        "as_of_source": request.as_of_source,
+        "patient_id_hash": record.patient_id_hash,
+        "patient_ref_hash": request.patient_ref_hash,
+        "inputs_hash": request.inputs_hash,
+        "options": {
+            "lookback_hours": dict(request.options.lookback_hours),
+            "problem_list_complete": request.options.problem_list_complete,
+            "medication_list_complete": request.options.medication_list_complete,
+        },
+    }
+
+
+@dataclass(frozen=True)
+class FhirCalculation:
+    """One calculator mapped from FHIR data, with the result when complete."""
+
+    calculator: Calculator
+    request: _Request
+    record: PatientRecord
+    reports: Mapping[str, InputReport]
+    result: dict[str, Any] | None
+
+    @property
+    def status(self) -> str:
+        return "complete" if self.result is not None else "incomplete"
+
+    def structured(self) -> dict[str, Any]:
+        """The JSON result (``CALCULATE_OUTPUT_SCHEMA``)."""
+        calculator = self.calculator
+        return {
+            "calculator": {
+                "id": calculator.id,
+                "name": calculator.name,
+                "version": calculator.version,
+            },
+            "status": self.status,
+            **_common(self.request, self.record),
+            "inputs": {name: report.structured() for name, report in self.reports.items()},
+            "filled": _names(self.reports, "filled"),
+            "overrides": _names(self.reports, "override"),
+            "defaulted": _names(self.reports, "defaulted"),
+            "missing": _names(self.reports, "missing"),
+            "needs_clinician_input": _names(self.reports, "needs_clinician_input"),
+            "result": self.result,
+            "data_notes": list(self.record.notes),
+            "network_used": False,
+            "disclaimer": MANDATORY_DISCLAIMER,
+        }
+
+    def summary(self) -> str:
+        """Human-readable text block for MCP clients; ends with the disclaimer."""
+        reports = self.reports
+        head = (
+            f"medagent calculate_from_fhir: {self.calculator.name} is {self.status} as of "
+            f"{self.request.as_of.isoformat()} for patient {self.record.patient_id_hash[:12]}… "
+            f"(hashed): {len(_names(reports, 'filled'))} input(s) from FHIR, "
+            f"{len(_names(reports, 'override'))} override(s)."
+        )
+        lines = [head]
+        for report in reports.values():
+            if report.status in ("filled", "override", "defaulted"):
+                origin = report.source or report.status
+                if report.evidence and report.evidence[0].time:
+                    origin += f" {report.evidence[0].time}"
+                lines.append(f"  {report.name} = {_shown(report.value, report.unit)} ({origin})")
+        missing = _names(reports, "missing")
+        clinician = _names(reports, "needs_clinician_input")
+        if missing:
+            lines.append("  missing: " + ", ".join(missing))
+        if clinician:
+            lines.append("  needs clinician input: " + ", ".join(clinician))
+        if self.result is not None:
+            band = self.result["interpretation"]
+            lines.append(
+                f"Result: {fmt_number(self.result['score'])} {self.result['score_unit']} -> "
+                f"{band['label']} ({band['range']}). {band['description']}"
+            )
+        else:
+            lines.append(
+                "No score: supply the missing and clinician inputs as overrides (or widen the "
+                "lookback windows) and call again."
+            )
+        lines.append(
+            "Verify every input against the chart; not a substitute for clinical judgement."
+        )
+        lines.append(MANDATORY_DISCLAIMER)
+        return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class CalculatorReadiness:
+    """Which calculators one bundle can fill without overrides."""
+
+    request: _Request
+    record: PatientRecord
+    calculators: tuple[tuple[Calculator, Mapping[str, InputReport]], ...]
+
+    @property
+    def ready(self) -> list[str]:
+        return [
+            calculator.id
+            for calculator, reports in self.calculators
+            if all(reports[s.name].known for s in calculator.inputs if s.required)
+        ]
+
+    def structured(self) -> dict[str, Any]:
+        """The JSON result (``READINESS_OUTPUT_SCHEMA``)."""
+        ready = set(self.ready)
+        return {
+            **_common(self.request, self.record),
+            "count": len(self.calculators),
+            "ready": [
+                calculator.id for calculator, _ in self.calculators if calculator.id in ready
+            ],
+            "calculators": [
+                {
+                    "id": calculator.id,
+                    "name": calculator.name,
+                    "category": calculator.category,
+                    "status": "ready" if calculator.id in ready else "incomplete",
+                    "filled": _names(reports, "filled"),
+                    "defaulted": _names(reports, "defaulted"),
+                    "missing": _names(reports, "missing"),
+                    "needs_clinician_input": _names(reports, "needs_clinician_input"),
+                }
+                for calculator, reports in self.calculators
+            ],
+            "data_notes": list(self.record.notes),
+            "network_used": False,
+            "disclaimer": MANDATORY_DISCLAIMER,
+        }
+
+    def summary(self) -> str:
+        """Human-readable text block for MCP clients; ends with the disclaimer."""
+        ready = self.ready
+        lines = [
+            f"medagent check_calculator_readiness: {len(ready)} of {len(self.calculators)} "
+            f"calculator(s) can run from this bundle as of {self.request.as_of.isoformat()} "
+            f"without overrides: {', '.join(ready) or 'none'}."
+        ]
+        for calculator, reports in self.calculators:
+            if calculator.id in ready:
+                continue
+            gaps = [
+                *(f"{name} (missing)" for name in _names(reports, "missing")),
+                *(f"{name} (clinician)" for name in _names(reports, "needs_clinician_input")),
+            ]
+            lines.append(f"  {calculator.id}: needs {', '.join(gaps)}")
+        lines.append(
+            "Call calculate_from_fhir with overrides for the listed inputs to compute a score."
+        )
+        lines.append(MANDATORY_DISCLAIMER)
+        return "\n".join(lines)
+
+
+def calculate_from_fhir_request(
+    arguments: Mapping[str, Any],
+    *,
+    calculator_id: str | None = None,
+    path: str = "arguments",
+    clock: Callable[[], datetime] | None = None,
+) -> FhirCalculation:
+    """Map and (when complete) compute one calculator from a request.
+
+    Args:
+        arguments: ``CALCULATE_INPUT_SCHEMA`` arguments (MCP), or the HTTP body
+            (``FROM_FHIR_BODY_SCHEMA``) when ``calculator_id`` comes from the path.
+        calculator_id: The calculator, when it is not part of ``arguments``.
+        path: Prefix for validation messages (``arguments`` or ``body``).
+        clock: Returns the current time when ``as_of`` is omitted (tests inject it).
+
+    Raises:
+        UnknownCalculatorError: If ``calculator_id`` is not registered.
+        FhirCalculatorInputError: Invalid arguments, overrides or FHIR data; messages
+            never contain caller-supplied values.
+    """
+    from medagent.calculators.fhir_schema import CALCULATE_INPUT_SCHEMA, FROM_FHIR_BODY_SCHEMA
+
+    if calculator_id is None:
+        schema = CALCULATE_INPUT_SCHEMA
+        request = _parse_request(arguments, schema, path, clock)
+        calculator = get_calculator(str(arguments["calculator_id"]))
+    else:
+        calculator = get_calculator(calculator_id)
+        request = _parse_request(arguments, FROM_FHIR_BODY_SCHEMA, path, clock)
+    record = read_patient_record(arguments["bundle"], request.as_of)
+    reports = _resolve(calculator, record, request.options)
+    raw_overrides = _apply_overrides(calculator, reports, arguments.get("overrides") or {})
+    result = _run(calculator, reports, raw_overrides)
+    calculation = FhirCalculation(calculator, request, record, reports, result)
+    logger.info(
+        "calculator_from_fhir",
+        calculator=calculator.id,
+        status=calculation.status,
+        filled=len(_names(reports, "filled")),
+        overrides=len(raw_overrides),
+        missing=len(_names(reports, "missing")),
+        needs_clinician_input=len(_names(reports, "needs_clinician_input")),
+        band=result["interpretation"]["band"] if result is not None else None,
+    )
+    return calculation
+
+
+def calculator_readiness_request(
+    arguments: Mapping[str, Any],
+    *,
+    path: str = "arguments",
+    clock: Callable[[], datetime] | None = None,
+) -> CalculatorReadiness:
+    """Report, for every calculator, which inputs ``arguments["bundle"]`` can fill.
+
+    Raises:
+        FhirCalculatorInputError: Invalid arguments or FHIR data (never echoed).
+    """
+    from medagent.calculators.fhir_schema import READINESS_INPUT_SCHEMA
+
+    request = _parse_request(arguments, READINESS_INPUT_SCHEMA, path, clock)
+    record = read_patient_record(arguments["bundle"], request.as_of)
+    readiness = CalculatorReadiness(
+        request,
+        record,
+        tuple((calc, _resolve(calc, record, request.options)) for calc in CALCULATORS),
+    )
+    logger.info(
+        "calculator_fhir_readiness",
+        calculators=len(readiness.calculators),
+        ready=len(readiness.ready),
+    )
+    return readiness
+
+
+def _arguments(
+    bundle: Mapping[str, Any],
+    as_of: datetime | str | None,
+    lookback_hours: Mapping[str, int] | None,
+    problem_list_complete: bool,
+    medication_list_complete: bool,
+    patient_ref: str | None,
+) -> dict[str, Any]:
+    arguments: dict[str, Any] = {"bundle": dict(bundle)}
+    if as_of is not None:
+        arguments["as_of"] = as_of.isoformat() if isinstance(as_of, datetime) else as_of
+    if lookback_hours:
+        arguments["lookback_hours"] = dict(lookback_hours)
+    if problem_list_complete:
+        arguments["problem_list_complete"] = True
+    if medication_list_complete:
+        arguments["medication_list_complete"] = True
+    if patient_ref is not None:
+        arguments["patient_ref"] = patient_ref
+    return arguments
+
+
+def calculate_from_fhir(
+    calculator_id: str,
+    bundle: Mapping[str, Any],
+    *,
+    as_of: datetime | str | None = None,
+    overrides: Mapping[str, Any] | None = None,
+    lookback_hours: Mapping[str, int] | None = None,
+    problem_list_complete: bool = False,
+    medication_list_complete: bool = False,
+    patient_ref: str | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> FhirCalculation:
+    """Fill ``calculator_id``'s inputs from one patient's FHIR R4 Bundle and compute it.
+
+    Args:
+        calculator_id: Registered calculator id (see ``list_calculators``).
+        bundle: FHIR R4 Bundle with one patient's resources.
+        as_of: Evaluation time (aware datetime or RFC 3339 text); default now (UTC).
+        overrides: Clinician-supplied input values; they always win and are labelled.
+        lookback_hours: Window per category (``vital_signs``, ``laboratory``, ``troponin``).
+        problem_list_complete: The bundle holds the complete problem list.
+        medication_list_complete: The bundle holds every current medication.
+        patient_ref: Optional caller reference, hashed for audit linkage only.
+        clock: Current-time source used when ``as_of`` is omitted.
+
+    Returns:
+        Per-input values with provenance, missing and clinician inputs, and the
+        calculator result when every required input is known.
+
+    Raises:
+        UnknownCalculatorError: If ``calculator_id`` is not registered.
+        FhirCalculatorInputError: Invalid arguments, overrides or FHIR data.
+    """
+    arguments = _arguments(
+        bundle, as_of, lookback_hours, problem_list_complete, medication_list_complete, patient_ref
+    )
+    if overrides:
+        arguments["overrides"] = dict(overrides)
+    return calculate_from_fhir_request(arguments, calculator_id=calculator_id, clock=clock)
+
+
+def calculator_readiness(
+    bundle: Mapping[str, Any],
+    *,
+    as_of: datetime | str | None = None,
+    lookback_hours: Mapping[str, int] | None = None,
+    problem_list_complete: bool = False,
+    medication_list_complete: bool = False,
+    patient_ref: str | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> CalculatorReadiness:
+    """Report which calculators one patient's FHIR R4 Bundle can fill.
+
+    Arguments are those of :func:`calculate_from_fhir` without the calculator and overrides.
+    """
+    arguments = _arguments(
+        bundle, as_of, lookback_hours, problem_list_complete, medication_list_complete, patient_ref
+    )
+    return calculator_readiness_request(arguments, clock=clock)
+
+
+__all__ = [
+    "EXCLUSION_REASONS",
+    "CalculatorReadiness",
+    "FhirCalculation",
+    "FhirCalculatorInputError",
+    "UnknownCalculatorError",
+    "calculate_from_fhir",
+    "calculate_from_fhir_request",
+    "calculator_readiness",
+    "calculator_readiness_request",
+]

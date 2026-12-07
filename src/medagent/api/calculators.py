@@ -4,10 +4,15 @@
 ``GET /calculators/{calculator_id}`` returns one full specification (units,
 conversions, ranges, JSON Schema, bands, citations, limitations) and
 ``POST /calculators/{calculator_id}`` computes it from ``{"inputs": {...}}``
-with the same code as the MCP tool ``run_calculator``. Malformed JSON is a 400,
-an unknown id a 404, a body over 64 KiB a 413 and missing, malformed or
-out-of-range inputs a 422; error responses and logs never echo caller values.
-Never a treatment recommendation.
+with the same code as the MCP tool ``run_calculator``.
+``POST /calculators/{calculator_id}/from-fhir`` fills the inputs from one
+patient's FHIR R4 Bundle with per-input provenance (MCP ``calculate_from_fhir``)
+and ``POST /calculators/from-fhir`` reports which calculators the bundle can
+fill (MCP ``check_calculator_readiness``). Malformed JSON is a 400, an unknown
+id a 404, a body over 64 KiB (8 MiB for FHIR requests) a 413 and missing,
+malformed or out-of-range inputs, invalid overrides or rejected FHIR data a
+422; error responses and logs never echo caller values. Never a treatment
+recommendation.
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from medagent.calculators import (
     CATEGORIES,
@@ -27,6 +33,17 @@ from medagent.calculators import (
     get_calculator,
     run_calculator,
 )
+from medagent.calculators.fhir_inputs import (
+    FhirCalculatorInputError,
+    calculate_from_fhir_request,
+    calculator_readiness_request,
+)
+from medagent.calculators.fhir_schema import (
+    CALCULATE_OUTPUT_SCHEMA,
+    FROM_FHIR_BODY_SCHEMA,
+    READINESS_INPUT_SCHEMA,
+    READINESS_OUTPUT_SCHEMA,
+)
 from medagent.calculators.schema import LIST_OUTPUT_SCHEMA, RUN_OUTPUT_SCHEMA
 from medagent.llm.validator import MedicalOutputValidationError, MedicalOutputValidator
 from medagent.logging_config import get_logger
@@ -35,6 +52,7 @@ logger = get_logger(__name__)
 
 CALCULATORS_PATH = "/calculators"
 MAX_REQUEST_BYTES = 64 * 1024
+MAX_FHIR_REQUEST_BYTES = 8 * 1024 * 1024
 WITHHELD_DETAIL = (
     "Result withheld: it matched prohibited prescription language (SAFETY.md §3.3). "
     "Escalate to a licensed clinician."
@@ -59,18 +77,16 @@ def _reject_json_constant(name: str) -> Any:
     raise ValueError(f"Non-standard JSON constant: {name}")
 
 
-async def _read_json(request: Request) -> Any:
-    """Read and decode a JSON body of at most ``MAX_REQUEST_BYTES``."""
+async def _read_json(request: Request, limit: int = MAX_REQUEST_BYTES) -> Any:
+    """Read and decode a JSON body of at most ``limit`` bytes."""
     declared = request.headers.get("content-length", "")
-    too_large = HTTPException(
-        status_code=413, detail=f"Request body exceeds {MAX_REQUEST_BYTES} bytes."
-    )
-    if declared.isdigit() and int(declared) > MAX_REQUEST_BYTES:
+    too_large = HTTPException(status_code=413, detail=f"Request body exceeds {limit} bytes.")
+    if declared.isdigit() and int(declared) > limit:
         raise too_large
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
-        if len(body) > MAX_REQUEST_BYTES:
+        if len(body) > limit:
             raise too_large
     try:
         return json.loads(bytes(body), parse_constant=_reject_json_constant)
@@ -95,6 +111,27 @@ def _strings(value: Any) -> list[str]:
 
 def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail=str(UnknownCalculatorError()))
+
+
+def _guarded(result: dict[str, Any], event: str, **fields: Any) -> JSONResponse:
+    """Return ``result`` unless it contains prohibited prescription language (SAFETY.md §3.3)."""
+    try:
+        for text in _strings(result):
+            _OUTPUT_GUARD.check_prohibited_language(text)
+    except MedicalOutputValidationError:
+        logger.error(event, **fields)
+        raise HTTPException(status_code=422, detail=WITHHELD_DETAIL) from None
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+async def _fhir_body(request: Request, calculator_id: str | None) -> dict[str, Any]:
+    body = await _read_json(request, MAX_FHIR_REQUEST_BYTES)
+    if not isinstance(body, dict):
+        logger.warning(
+            "calculator_from_fhir_rejected", calculator=calculator_id, reason="not_an_object"
+        )
+        raise HTTPException(status_code=422, detail="The request body must be a JSON object.")
+    return body
 
 
 @router.get(
@@ -130,6 +167,88 @@ async def get_calculator_spec(calculator_id: str) -> JSONResponse:
         return JSONResponse(describe_calculator(calculator_id))
     except UnknownCalculatorError:
         raise _not_found() from None
+
+
+_FHIR_ERRORS: dict[int | str, dict[str, Any]] = {
+    400: {"description": "The body is not valid JSON."},
+    413: {"description": "The body exceeds 8 MiB."},
+    422: {"description": "Invalid arguments or overrides, or rejected FHIR data."},
+}
+
+
+# Registered before POST /{calculator_id} so that "from-fhir" is never read as an id.
+@router.post(
+    "/from-fhir",
+    summary="Which calculators can one patient's FHIR bundle fill? (research use only)",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": READINESS_INPUT_SCHEMA}},
+        }
+    },
+    responses={
+        200: {
+            "description": "Per calculator: ready or incomplete, with missing and clinician "
+            "inputs.",
+            "content": {"application/json": {"schema": READINESS_OUTPUT_SCHEMA}},
+        },
+        **_FHIR_ERRORS,
+    },
+)
+async def calculators_from_fhir(request: Request) -> JSONResponse:
+    """Report, for every calculator, which inputs the bundle fills and which it cannot.
+
+    Uses the same mapping as ``POST /calculators/{calculator_id}/from-fhir``; no scores.
+    """
+    body = await _fhir_body(request, None)
+    try:
+        readiness = await run_in_threadpool(calculator_readiness_request, body, path="body")
+    except FhirCalculatorInputError as exc:
+        logger.warning("calculator_from_fhir_rejected", reason=exc.reason)
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return _guarded(readiness.structured(), "calculator_from_fhir_withheld")
+
+
+@router.post(
+    "/{calculator_id}/from-fhir",
+    summary="Compute one calculator from a FHIR R4 Bundle with provenance (research use only)",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": FROM_FHIR_BODY_SCHEMA}},
+        }
+    },
+    responses={
+        200: {
+            "description": "Inputs with provenance, missing and clinician inputs, and the "
+            "result when complete (status incomplete: no score).",
+            "content": {"application/json": {"schema": CALCULATE_OUTPUT_SCHEMA}},
+        },
+        404: {"description": "Unknown calculator id."},
+        **_FHIR_ERRORS,
+    },
+)
+async def compute_calculator_from_fhir(calculator_id: str, request: Request) -> JSONResponse:
+    """Fill the calculator's inputs from the bundle and compute it when every input is known.
+
+    Clinician-judgement inputs are never inferred: they stay ``needs_clinician_input``
+    until supplied in ``overrides``, which always win over FHIR values.
+    """
+    try:
+        get_calculator(calculator_id)
+    except UnknownCalculatorError:
+        raise _not_found() from None
+    body = await _fhir_body(request, calculator_id)
+    try:
+        calculation = await run_in_threadpool(
+            calculate_from_fhir_request, body, calculator_id=calculator_id, path="body"
+        )
+    except FhirCalculatorInputError as exc:
+        logger.warning("calculator_from_fhir_rejected", calculator=calculator_id, reason=exc.reason)
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return _guarded(
+        calculation.structured(), "calculator_from_fhir_withheld", calculator=calculator_id
+    )
 
 
 @router.post(

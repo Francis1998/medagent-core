@@ -401,29 +401,28 @@ def parse_inputs(calculator: Calculator, raw_inputs: Any) -> ParsedInputs:
                 values[spec.name] = spec.default
                 echo[spec.name] = {"value": spec.default, "defaulted": True}
             continue
-        raw = raw_inputs[spec.name]
-        if spec.kind == "boolean":
-            if not isinstance(raw, bool):
-                problems.append(f"{path} must be true or false")
-                continue
-            values[spec.name] = raw
-            echo[spec.name] = {"value": raw}
-        elif spec.kind == "choice":
-            allowed_values = [choice.value for choice in spec.choices]
-            if not isinstance(raw, str) or raw not in allowed_values:
-                problems.append(f"{path} must be one of {', '.join(allowed_values)}")
-                continue
-            values[spec.name] = raw
-            echo[spec.name] = {"value": raw}
-        else:
-            parsed = _parse_quantity(spec, raw, path)
-            if isinstance(parsed, str):
-                problems.append(parsed)
-                continue
-            values[spec.name], echo[spec.name] = parsed
+        parsed = parse_value(spec, raw_inputs[spec.name], path)
+        if isinstance(parsed, str):
+            problems.append(parsed)
+            continue
+        values[spec.name], echo[spec.name] = parsed
     if problems:
         raise CalculatorInputError(calculator.id, problems)
     return ParsedInputs(values, echo)
+
+
+def parse_value(spec: InputSpec, raw: Any, path: str) -> tuple[Any, dict[str, Any]] | str:
+    """Validate one raw value: (canonical value, echo), or a problem that never echoes it."""
+    if spec.kind == "boolean":
+        if not isinstance(raw, bool):
+            return f"{path} must be true or false"
+        return raw, {"value": raw}
+    if spec.kind == "choice":
+        allowed_values = [choice.value for choice in spec.choices]
+        if not isinstance(raw, str) or raw not in allowed_values:
+            return f"{path} must be one of {', '.join(allowed_values)}"
+        return raw, {"value": raw}
+    return _parse_quantity(spec, raw, path)
 
 
 # ---------------------------------------------------------------------------
