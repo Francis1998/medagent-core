@@ -25,6 +25,7 @@ from medagent.logging_config import get_logger
 from medagent.mcp.schema import validate
 from medagent.mcp.tools import TOOLS_BY_NAME, ToolInputError, _clean_text, _enforce_scope
 from medagent.medrec import vocabulary as vocab
+from medagent.medrec.fhir import read_bundle
 from medagent.medrec.normalise import HISTORY, ORDERS, Dose, Frequency, MedEntry, normalise_entry
 from medagent.medrec.schema import (
     DISCREPANCY_STATUSES,
@@ -971,8 +972,6 @@ def reconcile_request(arguments: Mapping[str, Any], *, path: str = "arguments") 
     try:
         _enforce_scope(_free_text(arguments))
         if has_bundle:
-            from medagent.medrec.fhir import read_bundle
-
             lists = read_bundle(arguments["bundle"])
             history_items: list[Any] = lists.history
             order_items: list[Any] = lists.orders

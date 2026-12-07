@@ -40,7 +40,7 @@ _UNIT_TOKENS = sorted(
 _UNITS = "|".join(re.escape(unit) for unit in _UNIT_TOKENS)
 _PER = "|".join(re.escape(unit) for unit in sorted(vocab.PER_UNITS, key=len, reverse=True))
 _AMOUNT = re.compile(
-    rf"(?<![\w.])(?P<first>{_NUMBER})"
+    rf"(?<![\w.,])(?P<first>{_NUMBER})"
     rf"(?:\s*(?P<sep>/|-|to)\s*(?P<rest>(?:{_NUMBER})(?:\s*/\s*(?:{_NUMBER}))*))?"
     rf"\s*(?P<unit>{_UNITS})(?![a-z0-9µμ])"
     rf"(?:\s*/\s*(?P<per_value>{_NUMBER})?\s*(?P<per_unit>{_PER})(?![a-z0-9]))?"
