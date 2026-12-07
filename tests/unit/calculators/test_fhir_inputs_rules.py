@@ -212,6 +212,23 @@ def test_date_only_times_count_from_the_start_of_the_day_and_issued_is_a_fallbac
     issued = obs("2160-0", 1.1, "mg/dL", None, issued="2026-12-06T08:00:00Z")
     report = only(run("ckd_epi_2021", issued), "creatinine")
     assert report["evidence"][0]["time"] == "2026-12-06T08:00:00+00:00"
+    assert report["evidence"][0]["detail"] == "time from issued (no effective[x])"
+
+
+@pytest.mark.parametrize("effective", ["2026-12-06T07:00:00", "2026-12", "yesterday"])
+def test_an_unusable_effective_time_is_never_replaced_by_issued(effective: str) -> None:
+    # issued is when the result was released; it would make the reading look more recent.
+    reading = obs("8867-4", 88, "/min", effective, issued="2026-12-06T08:00:00Z")
+    report = only(run("perc", reading), "heart_rate")
+    assert report["status"] == "missing"
+    assert report["excluded"][0]["reason"] in ("no_effective_time", "imprecise_effective_time")
+
+
+@pytest.mark.parametrize("value", [10**400, 1e300, -1e300], ids=["int-10e400", "1e300", "-1e300"])
+def test_absurdly_large_values_are_excluded_instead_of_crashing(value: float) -> None:
+    report = only(run("perc", obs("8867-4", value, "/min")), "heart_rate")
+    assert report["status"] == "missing"
+    assert report["excluded"][0]["reason"] in ("no_numeric_value", "out_of_range")
 
 
 # --- FHIR status semantics --------------------------------------------------------------
