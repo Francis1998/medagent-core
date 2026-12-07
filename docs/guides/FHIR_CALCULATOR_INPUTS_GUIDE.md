@@ -394,7 +394,10 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
    the troponin and its limit are both normalised to ng/L before they are compared, bounded
    and passed on.
 6. Values are never rounded: a non-integral value for a whole-number input is
-   `not_whole_number`.
+   `not_whole_number`. The text summary, override notes and rules show the mapped values
+   exactly (`creatinine = 1.900452 mg/dL` for 168 µmol/L), and an `outside_window` detail
+   keeps the decimals that put the age beyond the window (24 h 10 s is
+   `recorded 24.003 h before as_of; the vital_signs window is 24 h`, never `24 h`).
 
 ### Conditions: history and current diagnoses
 
@@ -653,7 +656,7 @@ With `"overrides": {"confusion": false}` the score is computed and the override 
 ```text
 complete: CURB-65 3 -> High risk; overrides: confusion
   0  confusion false: 0
-  1  urea 9.28 mmol/L > 7: +1
+  1  urea 9.282 mmol/L > 7: +1
   0  respiratory_rate 24 /min < 30: 0
   1  systolic_bp 98 mmHg >= 90; diastolic_bp 58 mmHg <= 60: +1
   1  age 72 years >= 65: +1

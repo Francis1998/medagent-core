@@ -165,12 +165,15 @@ _NEWS2_HR = (
     (130, 2, "111-130"),
     (INF, 3, ">= 131"),
 )
+# The RCP chart labels these 35.1-36.0, 36.1-38.0, 38.1-39.0 and >= 39.1 for readings to 0.1 °C;
+# a converted °F reading falls between them (96.9 °F is 36.055556 °C), so the rule states the
+# interval actually compared.
 _NEWS2_TEMP = (
     (35.0, 3, "<= 35.0"),
-    (36.0, 1, "35.1-36.0"),
-    (38.0, 0, "36.1-38.0"),
-    (39.0, 1, "38.1-39.0"),
-    (INF, 2, ">= 39.1"),
+    (36.0, 1, "> 35.0 and <= 36.0"),
+    (38.0, 0, "> 36.0 and <= 38.0"),
+    (39.0, 1, "> 38.0 and <= 39.0"),
+    (INF, 2, "> 39.0"),
 )
 
 

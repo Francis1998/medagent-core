@@ -31,6 +31,8 @@ from medagent.calculators.base import (
     InputSpec,
     UnknownCalculatorError,
     _unit_key,
+    fmt_beside,
+    fmt_exact,
     fmt_number,
     parse_value,
 )
@@ -907,7 +909,9 @@ def _check_reading(
         detail = "a date without a time on the as_of date could be later than as_of"
         return _excluded(reading, "imprecise_effective_time", detail, record)
     if as_of - moment.at > timedelta(hours=window):
-        age = fmt_number(_age_hours(as_of, moment))
+        # Exact, and never rounded onto the window: 24 h 10 s is "24.003 h", not "24 h".
+        hours = Decimal((as_of - moment.at) // timedelta(microseconds=1)) / 3_600_000_000
+        age = fmt_beside(hours, (window,), trim=True)
         detail = f"recorded {age} h before as_of; the {source.category} window is {window} h"
         return _excluded(reading, "outside_window", detail, record)
     if status not in _FINAL_STATUSES:
@@ -1458,7 +1462,7 @@ def _resolve(
 
 def _shown(value: Any, unit: str | None) -> str:
     text = (
-        fmt_number(value)
+        fmt_exact(value)
         if isinstance(value, (int, float)) and not isinstance(value, bool)
         else (str(value).lower() if isinstance(value, bool) else str(value))
     )

@@ -85,7 +85,7 @@ def test_run_calculator_returns_structured_derivations(modern: bool) -> None:
     assert validate(structured, TOOLS_BY_NAME["run_calculator"].output_schema, "result") == []
     assert structured["score"] == 5
     assert structured["interpretation"]["band"] == "severe"
-    assert structured["components"][1]["rule"] == "urea 9.28 mmol/L > 7: +1"
+    assert structured["components"][1]["rule"] == "urea 9.282 mmol/L > 7: +1"
     assert result["content"][0]["text"].startswith("CURB-65")
     assert "RESEARCH USE ONLY" in result["content"][0]["text"]
     assert json.loads(result["content"][1]["text"]) == structured

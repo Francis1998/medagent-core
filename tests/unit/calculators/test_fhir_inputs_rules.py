@@ -520,7 +520,7 @@ def test_overrides_win_over_fhir_values_and_are_labelled() -> None:
     result = run("ckd_epi_2021", *labs(), overrides={"creatinine": {"value": 1.2, "unit": "mg/dL"}})
     report = only(result, "creatinine")
     assert (report["status"], report["value"], report["source"]) == ("override", 1.2, "override")
-    assert report["note"] == "the override replaces the value mapped from FHIR (1.9 mg/dL)"
+    assert report["note"] == ("the override replaces the value mapped from FHIR (1.900452 mg/dL)")
     assert report["evidence"][0]["value"] == 168
     assert result["overrides"] == ["creatinine"]
     assert result["result"]["inputs"]["creatinine"]["value"] == 1.2

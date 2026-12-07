@@ -44,7 +44,7 @@ def test_curb65_worked_example_converts_bun_and_scores_every_criterion() -> None
         "reported": {"value": 26, "unit": "mg/dL"},
     }
     assert [c["points"] for c in result["components"]] == [1, 1, 1, 1, 1]
-    assert result["components"][1]["rule"] == "urea 9.28 mmol/L > 7: +1"
+    assert result["components"][1]["rule"] == "urea 9.282 mmol/L > 7: +1"
 
 
 @pytest.mark.parametrize(
