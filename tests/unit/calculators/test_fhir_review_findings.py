@@ -10,6 +10,7 @@ from medagent.calculators.fhir_inputs import (
     FhirCalculatorInputError,
     calculate_from_fhir,
     calculate_from_fhir_request,
+    calculator_readiness,
 )
 from tests.unit.calculators.fhir_builders import (
     AS_OF,
@@ -262,3 +263,61 @@ def test_wells_malignancy_needs_treatment_evidence_but_shows_the_diagnosis() -> 
     assert cancer["status"] == "needs_clinician_input"
     assert cancer["evidence"][0]["code"] == "C34.90"
     assert "6 months" in cancer["reason"]
+
+
+# --- review follow-up: resources without a subject ---------------------------------------------
+
+
+def _subjectless(resource: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in resource.items() if key != "subject"}
+
+
+def test_a_subjectless_diagnosis_is_never_turned_into_false_by_a_complete_problem_list() -> None:
+    # CHA2DS2-VASc was "complete" with stroke false (score 2 instead of 4) for this bundle.
+    stroke = _subjectless(condition(ICD10CM, "I63.9"))
+    result = run("cha2ds2_vasc", stroke, **COMPLETE)
+    item = report(result, "stroke_tia_thromboembolism")
+    assert (item["status"], item["value"]) == ("needs_clinician_input", None)
+    assert [excluded["reason"] for excluded in item["excluded"]] == ["no_subject"]
+    assert item["excluded"][0]["code"] == "I63.9"
+    assert result["status"] == "incomplete"
+    assert result["result"] is None
+
+
+def test_subjectless_conditions_stop_a_complete_problem_list_from_proving_absence() -> None:
+    asthma = _subjectless(condition(ICD10CM, "J45.909"))
+    result = run("cha2ds2_vasc", condition(ICD10CM, "I10"), asthma, **COMPLETE)
+    diabetes = report(result, "diabetes")
+    assert diabetes["status"] == "missing"
+    assert "subject" in diabetes["reason"]
+    assert report(result, "hypertension")["value"] is True
+    assert any("subject" in note for note in result["data_notes"])
+
+
+def test_readiness_never_counts_a_subjectless_diagnosis_as_absent() -> None:
+    stroke = _subjectless(condition(ICD10CM, "I63.9"))
+    readiness = calculator_readiness(
+        bundle(stroke), as_of=AS_OF, problem_list_complete=True
+    ).structured()
+    assert "cha2ds2_vasc" not in readiness["ready"]
+
+
+def test_subjectless_readings_and_medications_are_listed_but_never_used() -> None:
+    older = obs("8867-4", 88, "/min", "2026-12-06T06:00:00Z")
+    newer = _subjectless(obs("8867-4", 130, "/min", "2026-12-06T08:00:00Z"))
+    heart = report(run("perc", older, newer), "heart_rate")
+    assert heart["value"] == 88
+    assert [excluded["reason"] for excluded in heart["excluded"]] == ["no_subject"]
+    assert heart["note"] == "1 newer Observation(s) were excluded (no_subject); review them"
+    aspirin = _subjectless(medication("Aspirin 81 mg tablet"))
+    antiplatelet = report(run("has_bled", aspirin), "antiplatelet_or_nsaid")
+    assert antiplatelet["status"] == "needs_clinician_input"
+    assert [excluded["reason"] for excluded in antiplatelet["excluded"]] == ["no_subject"]
+
+
+def test_a_resource_for_another_patient_rejects_the_whole_bundle() -> None:
+    # Guard: resources that reference a different patient are never silently dropped.
+    elsewhere = {**condition(ICD10CM, "I63.9"), "subject": {"reference": "Patient/someone-else"}}
+    with pytest.raises(FhirCalculatorInputError) as raised:
+        run("cha2ds2_vasc", elsewhere, **COMPLETE)
+    assert raised.value.reason == "fhir_rejected"
