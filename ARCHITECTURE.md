@@ -574,7 +574,7 @@ flowchart LR
   engine turns comparisons it cannot make into `unverifiable` discrepancies.
 
 See [docs/guides/MEDICATION_RECONCILIATION_GUIDE.md](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md)
-and [SAFETY.md §14](SAFETY.md#14-medication-reconciliation-safety-model).
+and [SAFETY.md §15](SAFETY.md#15-medication-reconciliation-safety-model).
 
 ---
 
