@@ -17,6 +17,7 @@ from medagent.calculators.base import (
     Evaluation,
     InputSpec,
     checked_total,
+    fmt_beside,
     fmt_exact,
 )
 from medagent.models import Severity
@@ -414,12 +415,15 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
     age_factor, sex_factor = 0.9938**age, 1.012 if female else 1.0
     egfr = ckd_epi_2021_egfr(creatinine, age, female)
     rounded = _round_half_up(egfr)
+    # The min/max steps compare the ratio with 1: they show it exactly, and its four-decimal
+    # value is never rounded onto 1 (0.90004 / 0.9 is 1.00004, not 1.0000).
+    ratio_text, ratio_exact = fmt_beside(ratio, (1,), places=4), fmt_exact(ratio)
     components = (
         Criterion(
             "creatinine_ratio",
             "Scr / kappa (kappa 0.7 female, 0.9 male)",
             None,
-            f"creatinine {fmt_exact(creatinine)} mg/dL / {kappa} = {ratio:.4f}",
+            f"creatinine {fmt_exact(creatinine)} mg/dL / {kappa} = {ratio_text}",
             ("creatinine", "sex"),
             value=round(ratio, 4),
         ),
@@ -427,7 +431,7 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
             "min_term",
             "min(Scr/kappa, 1) ^ alpha (alpha -0.241 female, -0.302 male)",
             None,
-            f"min({ratio:.4f}, 1) ^ {alpha} = {min_term:.4f}",
+            f"min({ratio_exact}, 1) ^ {alpha} = {min_term:.4f}",
             ("creatinine", "sex"),
             value=round(min_term, 4),
         ),
@@ -435,7 +439,7 @@ def _evaluate_ckd_epi(values: Mapping[str, Any]) -> Evaluation:
             "max_term",
             "max(Scr/kappa, 1) ^ -1.200",
             None,
-            f"max({ratio:.4f}, 1) ^ -1.200 = {max_term:.4f}",
+            f"max({ratio_exact}, 1) ^ -1.200 = {max_term:.4f}",
             ("creatinine", "sex"),
             value=round(max_term, 4),
         ),

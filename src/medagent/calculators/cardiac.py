@@ -16,6 +16,7 @@ from medagent.calculators.base import (
     Evaluation,
     InputSpec,
     checked_total,
+    decimal_context,
     flag,
     fmt_beside,
     threshold,
@@ -355,14 +356,14 @@ def _troponin_points(troponin: float, uln: float) -> int:
     3.0000000000000004.
     """
     value, limit = Decimal(str(troponin)), Decimal(str(uln))
-    return 2 if value > 3 * limit else 1 if value > limit else 0
+    with localcontext(decimal_context()):
+        return 2 if value > 3 * limit else 1 if value > limit else 0
 
 
 def _troponin_ratio(troponin: float, uln: float) -> Decimal:
     """troponin / troponin_uln in decimal, to 60 digits: always on the side of 1 and 3 on which
     :func:`_troponin_points` compares the two exactly."""
-    with localcontext() as context:
-        context.prec = 60
+    with localcontext(decimal_context(60)):
         return Decimal(str(troponin)) / Decimal(str(uln))
 
 

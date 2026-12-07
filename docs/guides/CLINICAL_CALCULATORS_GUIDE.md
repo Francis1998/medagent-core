@@ -374,14 +374,19 @@ Each `rule` can be checked by hand against the `inputs` echo and the cut-off it 
   `> 35.0 and <= 36.0`, `> 36.0 and <= 38.0`, `> 38.0 and <= 39.0` and `> 39.0`, not the RCP
   chart's one-decimal labels (35.1-36.0, ...), which converted °F readings fall between:
   96.9 °F is `temperature 36.055556 °C in > 36.0 and <= 38.0: 0`.
-- **Derived values keep two decimals unless that would put them on or across a cut-off** they
-  are printed next to: troponin 78.7 with a ULN of 26.2 is
-  `troponin / troponin_uln = 3.004 > 3: +2`, not `3.00`.
+- **Derived values keep their usual decimals (two for the HEART ratio, four for the CKD-EPI
+  ratio) unless that would put them on or across a cut-off** they are compared with: troponin
+  78.7 with a ULN of 26.2 is `troponin / troponin_uln = 3.004 > 3: +2`, not `3.00`, and a
+  creatinine/kappa ratio of 1.0000444 is `= 1.00004`, not `1.0000`.
 - **Text summaries never round a score onto a band edge** (MCP `run_calculator`,
   `calculate_from_fhir`): an eGFR of 44.999 reads `44.999 mL/min/1.73 m2 -> G3b ... (30-44)`,
   not `45`.
 - MELD-Na and CKD-EPI show every arithmetic step with the operands they used (see
-  [Worked examples](#worked-examples)).
+  [Worked examples](#worked-examples)); the CKD-EPI `min`/`max` steps show the ratio exactly
+  (`max(1.0000444444444443, 1) ^ -1.200 = 0.9999`).
+- **The caller's decimal context does not matter.** The calculators' decimal arithmetic and
+  texts use their own context, so a Python caller that sets fewer digits or traps `Inexact`
+  (`decimal.localcontext`) gets the same scores and text, and no exception.
 
 ## How an LLM agent should call the calculators
 
