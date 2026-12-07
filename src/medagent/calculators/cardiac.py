@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any
 
 from medagent.calculators import inputs as common
@@ -306,7 +307,7 @@ def _evaluate_heart(values: Mapping[str, Any]) -> Evaluation:
     atherosclerotic = values["atherosclerotic_disease"]
     risk_points = 2 if atherosclerotic or len(present) >= 3 else 1 if present else 0
     ratio = values["troponin"] / values["troponin_uln"]
-    troponin_points = 2 if ratio > 3 else 1 if ratio > 1 else 0
+    troponin_points = _troponin_points(values["troponin"], values["troponin_uln"])
     components = (
         Criterion(
             "history",
@@ -337,14 +338,23 @@ def _evaluate_heart(values: Mapping[str, Any]) -> Evaluation:
             "Troponin <= ULN (0), 1-3x ULN (+1), > 3x ULN (+2)",
             troponin_points,
             f"troponin / troponin_uln = {ratio:.2f} "
-            f"{'> 3' if ratio > 3 else '> 1 and <= 3' if ratio > 1 else '<= 1'}: "
-            f"{_pts(troponin_points)}",
+            f"{('<= 1', '> 1 and <= 3', '> 3')[troponin_points]}: {_pts(troponin_points)}",
             ("troponin", "troponin_uln"),
         ),
     )
     factors = HeartScoreFactors(history, ecg, age_points, risk_points, troponin_points)
     finding = HeartScoreAcsScorer().check(factors)[0]
     return Evaluation(checked_total("heart", finding.score, components), components, finding.band)
+
+
+def _troponin_points(troponin: float, uln: float) -> int:
+    """0 (<= ULN), 1 (> ULN and <= 3x ULN) or 2 (> 3x ULN), compared exactly in decimal.
+
+    A binary float ratio would score exactly 3x the ULN as > 3x: 0.135 / 0.045 is
+    3.0000000000000004.
+    """
+    value, limit = Decimal(str(troponin)), Decimal(str(uln))
+    return 2 if value > 3 * limit else 1 if value > limit else 0
 
 
 def _pts(points: int) -> str:
