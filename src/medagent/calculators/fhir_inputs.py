@@ -103,6 +103,7 @@ EXCLUSION_REASONS = (
     "uncertain_onset",
     "ambiguous_code",
     "ended_before_as_of",
+    "no_subject",
 )
 _FINAL_STATUSES = frozenset({"final", "amended", "corrected"})
 _OBSERVATION_STATUSES = frozenset(
@@ -332,17 +333,23 @@ class ObservationRecord:
     reference_high_unit_label: str | None
     reference_high_state: str = "none"
     encounter: str | None = None
+    attributed: bool = True
 
 
 @dataclass(frozen=True)
 class ConditionRecord:
-    """A Condition with its matchable codes and statuses."""
+    """A Condition with its matchable codes and statuses.
+
+    ``attributed`` is False when the Condition has no subject reference: it is never
+    counted, and it stops ``problem_list_complete`` from proving an absence.
+    """
 
     resource_id: str | None
     codings: tuple[tuple[str, str, str | None], ...]
     clinical_status: str | None
     verification_status: str | None
     recorded: Moment | None
+    attributed: bool = True
 
 
 @dataclass(frozen=True)
@@ -356,6 +363,7 @@ class MedicationRecord:
     status: str | None
     start: Moment | None
     end: Moment | None
+    attributed: bool = True
 
 
 @dataclass
@@ -370,6 +378,7 @@ class PatientRecord:
     medications: list[MedicationRecord] = field(default_factory=list)
     unnamed_medications: int = 0
     unclassifiable_conditions: int = 0
+    unattributed_conditions: int = 0
     paginated: bool = False
     birth: BirthRange | None = None
     notes: list[str] = field(default_factory=list)
@@ -626,47 +635,52 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
             "seen, so problem_list_complete is ignored"
         )
     # The single-patient check validates the subjects that are present; a clinical
-    # resource without one cannot be attributed to the patient, so it is not used.
-    owned: list[dict[str, Any]] = []
+    # resource without one cannot be attributed to the patient. It is read only to be
+    # listed under the matching inputs (never used), and a Condition among them stops
+    # problem_list_complete from proving an absence.
     subjectless = 0
     for entry in entries:
         resource = entry.get("resource", {})
-        if resource.get("resourceType") in _SUBJECT_TYPES and not isinstance(
-            resource.get("subject"), dict
-        ):
-            subjectless += 1
-            continue
-        owned.append(entry)
-    if subjectless:
-        record.notes.append(
-            f"excluded {subjectless} Observation, Condition or medication resource(s) without a "
-            "subject reference: they cannot be attributed to the patient"
-        )
-    for entry in owned:
-        resource = entry.get("resource", {})
         resource_type = resource.get("resourceType")
+        attributed = _attributed(resource)
+        if not attributed:
+            subjectless += 1
         if resource_type == "Observation":
             for reading in reader.observations(resource):
-                record.observations.setdefault(reading.code, []).append(reading)
+                record.observations.setdefault(reading.code, []).append(
+                    reading if attributed else replace(reading, attributed=False)
+                )
         elif resource_type == "Condition":
             condition = reader.condition(resource)
-            record.conditions.append(condition)
-            if condition.verification_status not in ("entered-in-error", "refuted") and not (
-                _classifiable(condition)
-            ):
+            record.conditions.append(
+                condition if attributed else replace(condition, attributed=False)
+            )
+            if condition.verification_status in ("entered-in-error", "refuted"):
+                continue
+            if not attributed:
+                record.unattributed_conditions += 1
+            elif not _classifiable(condition):
                 record.unclassifiable_conditions += 1
+    if subjectless:
+        record.notes.append(
+            f"{subjectless} Observation, Condition or medication resource(s) have no subject "
+            "reference and cannot be attributed to the patient: they are never used, matching "
+            "ones are listed under the inputs' excluded (no_subject), and Conditions among them "
+            "stop problem_list_complete from proving an absence"
+        )
 
-    selected, medication_notes = _select_medication_resources(owned, include_proposed=False)
+    selected, medication_notes = _select_medication_resources(entries, include_proposed=False)
     record.notes.extend(medication_notes)
     for entry, prepared in zip(
         selected, _prepare_medication_resources(selected, entries), strict=True
     ):
         name, _, _ = FhirMedicationRequestAdapter._extract_name(prepared)
         cleaned = reader.text(name)
-        if not isinstance(name, str) or not cleaned:
-            record.unnamed_medications += 1
-            continue
         resource = entry.get("resource", {})
+        if not isinstance(name, str) or not cleaned:
+            if _attributed(resource):
+                record.unnamed_medications += 1
+            continue
         status = resource.get("status")
         start, end = reader.medication_period(resource)
         record.medications.append(
@@ -678,6 +692,7 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
                 status=status.lower() if isinstance(status, str) else None,
                 start=start,
                 end=end,
+                attributed=_attributed(resource),
             )
         )
     if record.unnamed_medications:
@@ -691,6 +706,13 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
             "mapped SNOMED CT concept, so problem_list_complete cannot prove an absence"
         )
     return record
+
+
+def _attributed(resource: Mapping[str, Any]) -> bool:
+    """False for a clinical resource without a subject reference (not the patient's for sure)."""
+    return resource.get("resourceType") not in _SUBJECT_TYPES or isinstance(
+        resource.get("subject"), dict
+    )
 
 
 def _classifiable(condition: ConditionRecord) -> bool:
@@ -973,8 +995,9 @@ def _evidence(reading: _Reading, record: PatientRecord) -> Evidence:
 
 _QUALITY_REASONS = frozenset(
     {"not_final", "data_absent", "no_numeric_value", "comparator", "unsupported_unit"}
-    | {"out_of_range", "conflict", "not_whole_number"}
+    | {"out_of_range", "conflict", "not_whole_number", "no_subject"}
 )
+_NO_SUBJECT = "no subject reference: it cannot be attributed to the patient"
 
 
 @dataclass(frozen=True)
@@ -1007,6 +1030,11 @@ def _resolve_observation(
             outcome = _check_reading(spec, source, code.units, reading, record, window)
             if isinstance(outcome, Evidence):
                 excluded.append((reading, outcome))
+            elif not reading.attributed:
+                evidence = _evidence(outcome, record)
+                excluded.append(
+                    (reading, replace(evidence, reason="no_subject", detail=_NO_SUBJECT))
+                )
             else:
                 valid.append(outcome)
     base = InputReport(
@@ -1187,7 +1215,7 @@ def _condition_match(
 
 
 _AMBIGUOUS_REASONS = frozenset(
-    {"unconfirmed", "no_clinical_status", "uncertain_onset", "ambiguous_code"}
+    {"unconfirmed", "no_clinical_status", "uncertain_onset", "ambiguous_code", "no_subject"}
 )
 
 
@@ -1201,6 +1229,8 @@ def _condition_problem(
     if verification in ("entered-in-error", "refuted"):
         reason = "entered_in_error" if verification == "entered-in-error" else "refuted"
         return reason, f"verificationStatus {verification}"
+    if not condition.attributed:
+        return "no_subject", _NO_SUBJECT
     if verification in _UNCONFIRMED:
         return "unconfirmed", f"verificationStatus {verification} is not confirmed"
     if onset is not None and onset.at > as_of:
@@ -1243,8 +1273,9 @@ def _resolve_condition(
         return replace(
             base,
             status="needs_clinician_input",
-            reason=f"a matching Condition ({label}) is unconfirmed, has no clinicalStatus, an "
-            "imprecise onset or an ambiguous code; confirm it and supply an override",
+            reason=f"a matching Condition ({label}) has no subject reference, is unconfirmed, has "
+            "no clinicalStatus, an imprecise onset or an ambiguous code; confirm it and supply "
+            "an override",
         )
     if source.absent == ABSENT_NEEDS_CLINICIAN:
         return replace(
@@ -1257,6 +1288,12 @@ def _resolve_condition(
         reason = (
             f"no matching Condition ({label}); the bundle is paginated, so "
             "problem_list_complete is ignored - send every page or override"
+        )
+    elif options.problem_list_complete and record.unattributed_conditions:
+        reason = (
+            f"no matching Condition ({label}), but {record.unattributed_conditions} "
+            "Condition(s) have no subject reference and cannot be attributed to the patient, so "
+            "the absence cannot be confirmed; fix the export or override"
         )
     elif options.problem_list_complete and record.unclassifiable_conditions:
         reason = (
@@ -1315,7 +1352,11 @@ def _resolve_medication(
             status=medication.status,
             value=True,
         )
-        problem = _medication_problem(medication, record.as_of)
+        problem = (
+            ("no_subject", _NO_SUBJECT)
+            if not medication.attributed
+            else _medication_problem(medication, record.as_of)
+        )
         if problem is None:
             counted.append(evidence)
         else:
