@@ -213,4 +213,5 @@ def test_strings_are_cleaned_before_they_are_read() -> None:
 def test_decimal_counts_are_not_read_as_whole_frequencies(text: str) -> None:
     parsed = entry({"name": "metformin 500 mg", "frequency": text})
     assert parsed.frequency is None
-    assert "the frequency field was not recognised" in parsed.issues
+    assert "a fractional number of doses per day or week cannot be read" in parsed.issues
+    assert entry(f"metformin 500 mg {text}").frequency is None

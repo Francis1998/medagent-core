@@ -53,8 +53,11 @@ _HOURLY = re.compile(
 _DAYS = re.compile(r"\b(?:q\s*(?P<a>\d+)\s*d|every\s+(?P<b>\d+)\s*days?)\b")
 _WEEKS = re.compile(r"\b(?:q\s*(?P<a>\d+)\s*(?:w|wk|wks)|every\s+(?P<b>\d+)\s*weeks?)\b")
 _TIMES = re.compile(
-    r"\b(?P<n>\d+|one|two|three|four|five|six)\s*(?:x|times?)\s*(?:a\s+|per\s+|each\s+)?"
+    r"(?<![\d.,])\b(?P<n>\d+|one|two|three|four|five|six)\s*(?:x|times?)\s*(?:a\s+|per\s+|each\s+)?"
     r"(?P<period>day|daily|week|weekly)\b"
+)
+_FRACTIONAL_TIMES = re.compile(
+    r"\d*[.,]\d+\s*(?:x|times?)(?:\s*(?:a\s+|per\s+|each\s+)?(?:day|daily|week|weekly)\b)?"
 )
 _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 
@@ -353,6 +356,9 @@ def parse_frequency(text: str) -> tuple[Frequency | None, bool, list[str], str]:
     issues: list[str] = []
     prn_matches, text = _remove(_PRN_WORDS, text)
     _, text = _remove(_DURATION, text)
+    fractional, text = _remove(_FRACTIONAL_TIMES, text)
+    if fractional:
+        issues.append("a fractional number of doses per day or week cannot be read")
     candidates: list[Frequency] = []
     matches, text = _remove(_HOURLY, text)
     for match in matches:

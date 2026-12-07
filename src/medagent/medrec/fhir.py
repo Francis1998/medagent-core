@@ -123,7 +123,9 @@ def _timing_text(dosage: dict[str, Any]) -> str | None:
             parts.append(text)
     repeat = timing.get("repeat")
     if isinstance(repeat, dict) and not parts:
-        frequency = _number(repeat.get("frequency") or 1)
+        count = repeat.get("frequency", 1)
+        # Timing.repeat.frequency is a positiveInt; anything else is not read.
+        frequency = str(count) if isinstance(count, int) and not isinstance(count, bool) else None
         period = _number(repeat.get("period") or 1)
         unit = _PERIOD_UNITS.get(str(repeat.get("periodUnit")))
         max_frequency = _number(repeat.get("frequencyMax"))
@@ -169,7 +171,7 @@ def _entry_fields(resource: dict[str, Any]) -> dict[str, Any]:
     route = concept_name(dosage.get("route"))
     if route:
         fields["route"] = route
-    elif text and parse_route(text.lower())[0]:
+    elif text and parse_route(_prepare(text))[0]:
         fields["route"] = text
     timing = _timing_text(dosage)
     if timing:
