@@ -92,7 +92,12 @@ def _evaluate_meld_na(values: Mapping[str, Any]) -> Evaluation:
         )
         for name, label, coefficient, used, note in terms
     ]
-    meld_raw = sum(coefficient * math.log(used) for _, _, coefficient, used, _ in terms) + 0.643
+    # Left to right, as compute_meld_na adds them: sum() of floats is compensated since Python
+    # 3.12 and can land on the other side of a rounding boundary (1.4499999999999997, not 1.45).
+    creatinine_term, bilirubin_term, inr_term = (
+        coefficient * math.log(used) for _, _, coefficient, used, _ in terms
+    )
+    meld_raw = creatinine_term + bilirubin_term + inr_term + 0.643
     tenth = Decimal(repr(meld_raw)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
     meld_i = int(tenth * 10)
     if min(meld_i, MELD_NA_MAX) != result.meld:
