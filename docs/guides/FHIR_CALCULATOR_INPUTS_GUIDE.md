@@ -64,8 +64,8 @@ What medagent adds over the references: deterministic, offline mapping tables th
 code (this guide), FHIR status semantics (only `final`/`amended`/`corrected` observations,
 `dataAbsentReason`, Quantity comparators, Condition clinical and verification status), an
 explicit `as_of` instead of "now" for reproducible and retrospective calculation, a strict
-"absence is not assumed" policy with explicit `problem_list_complete` /
-`medication_list_complete` assertions, never-inferred clinician inputs with labelled
+"absence is not assumed" policy (an explicit `problem_list_complete` assertion, honoured
+only when every Condition can be classified), never-inferred clinician inputs with labelled
 overrides, and medagent's safety posture: hashed patient id, de-identified provenance text,
 output guard, mandatory disclaimer and logs with ids and counts only.
 
@@ -197,7 +197,7 @@ with all children optional" or `55284-4` "Blood pressure systolic and diastolic"
 | `heart_rate` | news2, perc, wells_pe | `8867-4` Heart rate | beats/min, `/min`, `{beats}/min`, `1/min` | `vital_signs` (24 h) | most recent |
 | `systolic_bp` | curb_65, news2, qsofa | `8480-6` Systolic blood pressure | mmHg, `mm[Hg]` | `vital_signs` (24 h) | most recent |
 | `diastolic_bp` | curb_65 | `8462-4` Diastolic blood pressure | mmHg, `mm[Hg]` | `vital_signs` (24 h) | most recent |
-| `oxygen_saturation` | news2, perc | `59408-5` Oxygen saturation in Arterial blood by Pulse oximetry<br>`2708-6` Oxygen saturation in Arterial blood | % | `vital_signs` (24 h) | most recent |
+| `oxygen_saturation` | news2 (perc: shown as a hint only, see [clinician inputs](#clinician-inputs-never-inferred)) | `59408-5` Oxygen saturation in Arterial blood by Pulse oximetry<br>`2708-6` Oxygen saturation in Arterial blood | % | `vital_signs` (24 h) | most recent |
 | `temperature` | centor_mcisaac, news2 | `8310-5` Body temperature<br>`8331-1` Oral temperature<br>`8328-7` Axillary temperature<br>`8332-9` Rectal temperature<br>`8333-7` Tympanic membrane temperature | °C (`Cel`, `degC`, `C`), °F (`[degF]`, `degF`, `F`) | `vital_signs` (24 h) | most recent |
 | `eye` | gcs | `9267-6` Glasgow coma score eye opening | none, `{score}`, `{points}`, `1` | `vital_signs` (24 h) | most recent |
 | `verbal` | gcs | `9270-0` Glasgow coma score verbal | none, `{score}`, `{points}`, `1` | `vital_signs` (24 h) | most recent |
@@ -208,8 +208,8 @@ with all children optional" or `55284-4` "Blood pressure systolic and diastolic"
 | `inr` | child_pugh, meld_na | `6301-6` INR in Platelet poor plasma by Coagulation assay<br>`34714-6` INR in Blood by Coagulation assay<br>`46418-0` INR in Capillary blood by Coagulation assay | none, `{INR}`, `INR`, `{ratio}`, `1` | `laboratory` (168 h) | most recent |
 | `sodium` | meld_na | `2951-2` Sodium [Moles/volume] in Serum or Plasma | mmol/L, mEq/L | `laboratory` (168 h) | most recent |
 | `urea` | curb_65 | `22664-7` Urea [Moles/volume] in Serum or Plasma (mmol/L only)<br>`3094-0` Urea nitrogen [Mass/volume] in Serum or Plasma (BUN mg/dL only, × 0.357) | per code, see left | `laboratory` (168 h) | most recent |
-| `troponin` | heart | `6598-7` Troponin T.cardiac [Mass/volume] in Serum or Plasma<br>`10839-9` Troponin I.cardiac [Mass/volume] in Serum or Plasma<br>`67151-1` Troponin T.cardiac [Mass/volume] in Serum or Plasma by High sensitivity method<br>`89579-7` Troponin I.cardiac [Mass/volume] in Serum or Plasma by High sensitivity method | the recorded mass concentration (ng/L, ng/mL, pg/mL, µg/L, ...) | `troponin` (24 h) | earliest (the initial troponin, as the HEART score defines it) |
-| `troponin_uln` | heart | `referenceRange.high` (type `normal` or absent) of the Observation selected for `troponin` | converted to the troponin's unit | - | - |
+| `troponin` | heart | `6598-7` Troponin T.cardiac [Mass/volume] in Serum or Plasma<br>`10839-9` Troponin I.cardiac [Mass/volume] in Serum or Plasma<br>`67151-1` Troponin T.cardiac [Mass/volume] in Serum or Plasma by High sensitivity method<br>`89579-7` Troponin I.cardiac [Mass/volume] in Serum or Plasma by High sensitivity method | normalised to ng/L from any mass concentration (ng/mL, pg/mL, µg/L, mg/L, ...) | `troponin` (24 h) | earliest (the initial troponin, as the HEART score defines it), only when every valid troponin in the window is from one encounter |
+| `troponin_uln` | heart | `referenceRange.high` (type `normal` or absent) of the Observation selected for `troponin`; one unqualified range only (ranges with `appliesTo` or `age`, or several disagreeing ranges, need the clinician) | converted to ng/L | - | - |
 
 Why the urea codes are strict: CURB-65 needs urea in mmol/L; US laboratories report blood
 urea nitrogen (BUN) in mg/dL (× 0.357 = urea mmol/L), but a *urea* mass concentration in
@@ -232,40 +232,46 @@ not matched). "Counts" says which `clinicalStatus` values count; see
 | Hypertension (`hypertension`) | `hypertension` (cha2ds2_vasc, heart) | any status (history) | false if `problem_list_complete`, else missing | `38341003` Hypertensive disorder<br>`59621000` Essential hypertension | `I10` Essential (primary) hypertension<br>`I11` Hypertensive heart disease<br>`I12` Hypertensive chronic kidney disease<br>`I13` Hypertensive heart and chronic kidney disease<br>`I15` Secondary hypertension<br>`I16` Hypertensive crisis |
 | Diabetes mellitus (`diabetes`) | `diabetes` (cha2ds2_vasc, heart) | any status (history) | false if `problem_list_complete`, else missing | `73211009` Diabetes mellitus<br>`44054006` Type 2 diabetes mellitus<br>`46635009` Type 1 diabetes mellitus | `E08` Diabetes mellitus due to underlying condition<br>`E09` Drug or chemical induced diabetes mellitus<br>`E10` Type 1 diabetes mellitus<br>`E11` Type 2 diabetes mellitus<br>`E13` Other specified diabetes mellitus |
 | Ischaemic stroke, TIA or systemic thromboembolism (`stroke_tia_thromboembolism`) | `stroke_tia_thromboembolism` (cha2ds2_vasc) | any status (history) | false if `problem_list_complete`, else missing | `230690007` Cerebrovascular accident<br>`422504002` Ischemic stroke<br>`432504007` Cerebral infarction<br>`266257000` Transient cerebral ischemia | `I63` Cerebral infarction<br>`G45` Transient cerebral ischemic attacks and related syndromes, excluding `G45.4` transient global amnesia<br>`I69.3` Sequelae of cerebral infarction<br>`Z86.73` Personal history of TIA and cerebral infarction without residual deficits<br>`I74` Arterial embolism and thrombosis |
-| Stroke, ischaemic or haemorrhagic (`stroke`) | `stroke_history` (has_bled) | any status (history) | false if `problem_list_complete`, else missing | `230690007` Cerebrovascular accident<br>`422504002` Ischemic stroke<br>`432504007` Cerebral infarction<br>`274100004` Cerebral hemorrhage | `I60` Nontraumatic subarachnoid hemorrhage<br>`I61` Nontraumatic intracerebral hemorrhage<br>`I63` Cerebral infarction<br>`I69.0` Sequelae of nontraumatic subarachnoid hemorrhage<br>`I69.1` Sequelae of nontraumatic intracerebral hemorrhage<br>`I69.3` Sequelae of cerebral infarction<br>`Z86.73` Personal history of TIA and cerebral infarction without residual deficits |
+| Stroke, ischaemic or haemorrhagic (`stroke`) | `stroke_history` (has_bled) | any status (history) | false if `problem_list_complete`, else missing | `230690007` Cerebrovascular accident<br>`422504002` Ischemic stroke<br>`432504007` Cerebral infarction<br>`274100004` Cerebral hemorrhage | `I60` Nontraumatic subarachnoid hemorrhage<br>`I61` Nontraumatic intracerebral hemorrhage<br>`I63` Cerebral infarction<br>`I69.0` Sequelae of nontraumatic subarachnoid hemorrhage<br>`I69.1` Sequelae of nontraumatic intracerebral hemorrhage<br>`I69.3` Sequelae of cerebral infarction<br>ambiguous (needs the clinician): `Z86.73` Personal history of TIA and cerebral infarction without residual deficits |
 | Prior MI, peripheral artery disease or aortic plaque (`vascular_disease`) | `vascular_disease` (cha2ds2_vasc) | any status (history) | false if `problem_list_complete`, else missing | `22298006` Myocardial infarction<br>`399957001` Peripheral arterial occlusive disease<br>`400047006` Peripheral vascular disease | `I21` Acute myocardial infarction<br>`I22` Subsequent myocardial infarction<br>`I25.2` Old myocardial infarction<br>`I70` Atherosclerosis (incl. aorta `I70.0` and extremity arteries `I70.2`)<br>`I73.9` Peripheral vascular disease, unspecified |
-| Prior MI, coronary revascularisation, stroke or PAD (`atherosclerotic_disease`) | `atherosclerotic_disease` (heart) | any status (history) | false if `problem_list_complete`, else missing | `22298006` Myocardial infarction<br>`422504002` Ischemic stroke<br>`432504007` Cerebral infarction<br>`399957001` Peripheral arterial occlusive disease<br>`400047006` Peripheral vascular disease | `I21` Acute myocardial infarction<br>`I22` Subsequent myocardial infarction<br>`I25.2` Old myocardial infarction<br>`Z95.1` Presence of aortocoronary bypass graft<br>`Z95.5` Presence of coronary angioplasty implant and graft<br>`Z98.61` Coronary angioplasty status<br>`I63` Cerebral infarction<br>`I69.3` Sequelae of cerebral infarction<br>`I70.2` Atherosclerosis of native arteries of the extremities<br>`I73.9` Peripheral vascular disease, unspecified |
+| Prior MI, coronary revascularisation, stroke or PAD (`atherosclerotic_disease`) | `atherosclerotic_disease` (heart) | any status (history) | false if `problem_list_complete`, else missing | `22298006` Myocardial infarction<br>`422504002` Ischemic stroke<br>`432504007` Cerebral infarction<br>`399957001` Peripheral arterial occlusive disease<br>`400047006` Peripheral vascular disease | `I21` Acute myocardial infarction<br>`I22` Subsequent myocardial infarction<br>`I25.2` Old myocardial infarction<br>`Z95.1` Presence of aortocoronary bypass graft<br>`Z95.5` Presence of coronary angioplasty implant and graft<br>`Z98.61` Coronary angioplasty status<br>`I63` Cerebral infarction<br>`I69.3` Sequelae of cerebral infarction<br>`I70.2` Atherosclerosis of native arteries of the extremities<br>`I73.9` Peripheral vascular disease, unspecified<br>ambiguous (needs the clinician): `Z86.73` Personal history of TIA and cerebral infarction without residual deficits |
 | Hypercholesterolaemia or hyperlipidaemia (`hypercholesterolemia`) | `hypercholesterolemia` (heart) | any status (history) | false if `problem_list_complete`, else missing | `13644009` Hypercholesterolemia<br>`55822004` Hyperlipidemia | `E78.0` Pure hypercholesterolemia<br>`E78.2` Mixed hyperlipidemia<br>`E78.49` Other hyperlipidemia<br>`E78.5` Hyperlipidemia, unspecified |
 | Pulmonary embolism or deep vein thrombosis (`venous_thromboembolism`) | `prior_pe_or_dvt` (perc)<br>`previous_dvt_or_pe` (wells_pe) | any status (history) | false if `problem_list_complete`, else missing | `59282003` Pulmonary embolism<br>`128053003` Deep venous thrombosis | `I26` Pulmonary embolism<br>`I82.4` Acute embolism and thrombosis of deep veins of lower extremity<br>`I82.5` Chronic embolism and thrombosis of deep veins of lower extremity<br>`I82.62` Acute embolism and thrombosis of deep veins of upper extremity<br>`I82.72` Chronic embolism and thrombosis of deep veins of upper extremity<br>`Z86.711` Personal history of pulmonary embolism<br>`Z86.718` Personal history of other venous thrombosis and embolism |
-| Malignant neoplasm (`malignancy`) | `malignancy` (wells_pe) | active, recurrence, relapse | false if `problem_list_complete`, else missing | `363346000` Malignant neoplastic disease | `C00`-`C43` and `C45`-`C96` malignant neoplasms (non-melanoma skin cancer `C44` excluded) |
-| Dependence on renal dialysis (`dialysis`) | `dialysis` (meld_na) | active, recurrence, relapse | needs clinician input | `105502003` Dependence on renal dialysis<br>`714152005` Chronic kidney disease stage 5 on dialysis | `Z99.2` Dependence on renal dialysis |
+| Malignant neoplasm (`malignancy`) | `malignancy` (wells_pe): shown as a hint only | active, recurrence, relapse | - | `363346000` Malignant neoplastic disease | `C00`-`C43` and `C45`-`C96` malignant neoplasms (non-melanoma skin cancer `C44` excluded) |
 | Chronic dialysis, kidney transplant or ESRD (`abnormal_renal_function`) | `abnormal_renal_function` (has_bled) | active, recurrence, relapse | needs clinician input | `105502003` Dependence on renal dialysis<br>`714152005` Chronic kidney disease stage 5 on dialysis<br>`433146000` Chronic kidney disease stage 5<br>`737295003` Transplanted kidney present | `Z99.2` Dependence on renal dialysis<br>`Z94.0` Kidney transplant status<br>`N18.6` End stage renal disease |
 | Cirrhosis of the liver (`cirrhosis`) | `abnormal_liver_function` (has_bled) | active, recurrence, relapse | needs clinician input | `19943007` Cirrhosis of liver | `K70.3` Alcoholic cirrhosis of liver<br>`K71.7` Toxic liver disease with fibrosis and cirrhosis of liver<br>`K74.3` Primary biliary cirrhosis<br>`K74.4` Secondary biliary cirrhosis<br>`K74.5` Biliary cirrhosis, unspecified<br>`K74.6` Other and unspecified cirrhosis of liver |
-| Major bleeding or predisposition (`bleeding_history`) | `bleeding_history` (has_bled) | any status (history) | needs clinician input | `74474003` Gastrointestinal hemorrhage<br>`274100004` Cerebral hemorrhage<br>`271737000` Anemia<br>`302215000` Thrombocytopenic disorder | `K92.0` Hematemesis<br>`K92.1` Melena<br>`K92.2` Gastrointestinal hemorrhage, unspecified<br>`I60` Nontraumatic subarachnoid hemorrhage<br>`I61` Nontraumatic intracerebral hemorrhage<br>`I62` Other and unspecified nontraumatic intracranial hemorrhage<br>`D62` Acute posthemorrhagic anemia<br>`D69.6` Thrombocytopenia, unspecified<br>`D50`-`D64` anaemias |
-| Alcohol abuse or dependence (`alcohol_use_disorder`) | `alcohol_excess` (has_bled) | active, recurrence, relapse | needs clinician input | `7200002` Alcoholism<br>`15167005` Harmful pattern of use of alcohol | `F10.1` Alcohol abuse<br>`F10.2` Alcohol dependence |
+| Prior major bleeding (`major_bleeding`) | `bleeding_history` (has_bled) | any status (history) | needs clinician input | `74474003` Gastrointestinal hemorrhage<br>`274100004` Cerebral hemorrhage | `K92.0` Hematemesis<br>`K92.1` Melena<br>`K92.2` Gastrointestinal hemorrhage, unspecified<br>`I60` Nontraumatic subarachnoid hemorrhage<br>`I61` Nontraumatic intracerebral hemorrhage<br>`I62` Other and unspecified nontraumatic intracranial hemorrhage<br>`D62` Acute posthemorrhagic anemia |
+| Current predisposition to bleeding (`bleeding_predisposition`) | `bleeding_history` (has_bled) | active, recurrence, relapse | needs clinician input | `271737000` Anemia<br>`302215000` Thrombocytopenic disorder | `D69.6` Thrombocytopenia, unspecified<br>`D50`-`D64` anaemias |
 
 "Needs clinician input" items are *positive-only*: a matching Condition sets them true, but
-their published definitions include criteria that coded diagnoses cannot show (dialysis in
-the past 7 days, creatinine ≥ 200 µmol/L, bilirubin > 2× ULN with transaminases > 3× ULN,
-anaemia or thrombocytopenia, ≥ 8 drinks a week), so the absence of a code never makes them
-false, even with `problem_list_complete`.
+their published definitions include criteria that coded diagnoses cannot show (creatinine
+≥ 200 µmol/L, bilirubin > 2× ULN with transaminases > 3× ULN, a bleeding predisposition), so
+the absence of a code never makes them false, even with `problem_list_complete`. HAS-BLED
+bleeding counts a prior major bleed whatever its status, but anaemia or thrombocytopenia only
+while active. An *ambiguous* code (`Z86.73` covers both TIA and cerebral infarction) never
+counts for a stroke-only criterion: it makes the input need the clinician. Some criteria are
+never filled from codes at all (dialysis sessions in the past week, alcohol consumption,
+cancer treatment within 6 months): see [Clinician inputs](#clinician-inputs-never-inferred).
 
 ### Medications
 
 Current therapy only: `MedicationRequest` / `MedicationStatement` with status `active` or
 `on-hold` (MedicationRequests with `doNotPerform: true` excluded), named by
 `medicationCodeableConcept.text`, a coding `display` or a resolved `Medication` resource,
-exactly as medication screening names them. A medication matches when a word of its name is a
-listed ingredient.
+exactly as medication screening names them, and in use at `as_of`: ordered or started after
+`as_of` (`authoredOn`, `effectiveDateTime`, `effectivePeriod.start`) → `after_as_of`; a start
+date too imprecise to place before `as_of` → `uncertain_onset`; an `effectivePeriod` that
+ended before `as_of` → `ended_before_as_of`. A medication matches when a word of its name is
+a listed ingredient.
 
 | Input (calculator) | Ingredients matched |
 | --- | --- |
 | `antiplatelet_or_nsaid` (has_bled) | aspirin, acetylsalicylic, clopidogrel, prasugrel, ticagrelor, ticlopidine, dipyridamole, cilostazol, ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, celecoxib, indomethacin, etodolac, nabumetone, piroxicam, sulindac, ketoprofen, flurbiprofen, oxaprozin, diflunisal, etoricoxib |
 | `hormone_use` (perc) | estradiol, ethinylestradiol, estrogen, estrogens, mestranol, estropipate, estriol, estetrol (e.g. "ethinyl estradiol", "conjugated estrogens") |
 
-No match is `false` only when the caller sets `medication_list_complete` **and** every current
-medication could be named; a code-only medication (RxNorm code without text or display) keeps
-the input `missing`. Brand names are not mapped.
+Medication inputs are **positive-only**: a match makes them true, but no match never makes
+them false, because brand names (e.g. "Plavix"), unlisted ingredients and code-only
+medications are not recognised. Without a match the input is `needs_clinician_input`.
 
 ### Clinician inputs (never inferred)
 
@@ -274,12 +280,13 @@ the input `missing`. Brand names are not mapped.
 | centor_mcisaac | `cough_absent`, `tender_anterior_cervical_nodes`, `tonsillar_swelling_or_exudate` |
 | child_pugh | `ascites` (none / slight / moderate to severe), `encephalopathy` (West Haven grade) |
 | curb_65 | `confusion` (new confusion, AMT ≤ 8) |
-| has_bled | `uncontrolled_hypertension`, `labile_inr` |
+| has_bled | `uncontrolled_hypertension`, `labile_inr`, `alcohol_excess` (≥ 8 drinks a week is a consumption history; an alcohol use disorder code does not establish it) |
 | heart | `history`, `ecg`, `smoking`, `family_history`, `obesity` |
+| meld_na | `dialysis` (two or more sessions, or ≥ 24 h of CVVHD, in the past 7 days; a dialysis-dependence code does not establish it) |
 | news2 | `supplemental_oxygen`, `consciousness` (ACVPU); `spo2_scale` uses the calculator default `scale_1` and is reported `defaulted` |
-| perc | `unilateral_leg_swelling`, `hemoptysis`, `recent_surgery_or_trauma` |
+| perc | `unilateral_leg_swelling`, `hemoptysis`, `recent_surgery_or_trauma`, `oxygen_saturation` (PERC requires SpO2 on room air, which a reading does not show; the latest valid SpO2 is attached as evidence with a note, never used) |
 | qsofa | `altered_mentation` |
-| wells_pe | `clinical_dvt_signs`, `pe_most_likely_diagnosis`, `immobilization_or_recent_surgery`, `hemoptysis` |
+| wells_pe | `clinical_dvt_signs`, `pe_most_likely_diagnosis`, `immobilization_or_recent_surgery`, `hemoptysis`, `malignancy` (cancer treated within 6 months or palliative care; matching active cancer Conditions are attached as evidence, never used) |
 
 ### Per-calculator matrix
 
@@ -288,15 +295,15 @@ the input `missing`. Brand names are not mapped.
 | `ckd_epi_2021` | yes | creatinine, age, sex | - |
 | `gcs` | yes | eye, verbal, motor | - |
 | `cha2ds2_vasc` | yes, with `problem_list_complete` | age, sex, 5 history items | - |
-| `meld_na` | when a dialysis Condition is coded | bilirubin, INR, creatinine, sodium | dialysis (when not coded) |
+| `meld_na` | no | bilirubin, INR, creatinine, sodium | dialysis |
 | `child_pugh` | no | bilirubin, albumin, INR | ascites, encephalopathy |
 | `curb_65` | no | urea, respiratory rate, blood pressure, age | confusion |
 | `qsofa` | no | respiratory rate, systolic blood pressure | altered mentation |
 | `news2` | no | respiratory rate, SpO2, systolic BP, heart rate, temperature | supplemental oxygen, consciousness |
-| `perc` | no | age, heart rate, SpO2, prior PE/DVT, hormone use | leg swelling, haemoptysis, recent surgery |
-| `wells_pe` | no | heart rate, previous DVT/PE, malignancy | DVT signs, PE most likely, immobilisation, haemoptysis |
+| `perc` | no | age, heart rate, prior PE/DVT, hormone use (when matched) | SpO2 on room air, leg swelling, haemoptysis, recent surgery; hormone use when not matched |
+| `wells_pe` | no | heart rate, previous DVT/PE | malignancy, DVT signs, PE most likely, immobilisation, haemoptysis |
 | `centor_mcisaac` | no | age, temperature | three examination findings |
-| `has_bled` | no | age, stroke, antiplatelet/NSAID; renal, liver, bleeding, alcohol when coded | uncontrolled hypertension, labile INR |
+| `has_bled` | no | age, stroke; antiplatelet/NSAID, renal, liver and bleeding items when matched | uncontrolled hypertension, labile INR, alcohol; the matched items when not matched |
 | `heart` | no | age, hypertension, diabetes, hypercholesterolaemia, atherosclerotic disease, troponin and its ULN | history, ECG, smoking, family history, obesity |
 
 ## Rules
@@ -307,8 +314,10 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
 
 1. `status` `entered-in-error` → `entered_in_error`.
 2. No usable time (see below) → `no_effective_time` or `imprecise_effective_time`.
-3. Recorded after `as_of` → `after_as_of` (so retrospective `as_of` values never see the future).
-4. Older than the window → `outside_window`, with the age in hours.
+3. Recorded after `as_of` → `after_as_of` (so retrospective `as_of` values never see the
+   future); a date without a time on the `as_of` date could be later than `as_of` →
+   `imprecise_effective_time`.
+4. Older than the window → `outside_window`, with the age in hours (compared exactly).
 5. `status` other than `final`, `amended` or `corrected` (`preliminary`, `registered`,
    `cancelled`, `unknown`, missing) → `not_final`. Preliminary results are never used; send the
    value as an override if a clinician accepts it.
@@ -321,22 +330,27 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
    can move a calculator criterion either way.
 9. Unit missing or not convertible (see [Units and rounding](#units-and-rounding)) →
    `unsupported_unit`.
-10. Outside the calculator's physiological range after conversion → `out_of_range`.
+10. Not a whole number for an input the calculator takes as one (heart rate, respiratory rate,
+    blood pressures, SpO2, GCS) → `not_whole_number`: rounding 94.5 % to 95 % would cross the
+    PERC `< 95 %` cut-off, so the value is never rounded.
+11. Outside the calculator's physiological range after conversion → `out_of_range`.
 
 ### Effective times, `as_of` and lookback windows
 
 - `as_of` is the evaluation time: an RFC 3339 date-time **with a UTC offset**
-  (`2026-12-06T09:00:00Z`, `2026-12-06T01:00:00-08:00`). Without it the server clock (UTC) is
+  (`2026-12-06T09:00:00Z`, `2026-12-06T01:00:00-08:00`), with at most microsecond fractions
+  (finer precision is rejected, never truncated). Without it the server clock (UTC) is
   used and the response says `"as_of_source": "server_clock"`. Set it to the presentation time
   for presentation scores (CURB-65, HEART, Wells PE) and for retrospective research.
 - The time of a reading is `effectiveDateTime`, else `effectivePeriod.end`, else
   `effectivePeriod.start`, else `effectiveInstant`. `issued` (when the result was released) is
   used only when the Observation has no `effective[x]` at all, and the evidence `detail` says
   so; an unusable effective time is reported, never replaced by the later release time. A
-  date-time without a UTC offset is invalid FHIR and is not guessed (`no_effective_time`); a
-  date without a time counts from the start of that day in `as_of`'s offset, the earliest
-  moment it can denote, so it never looks more recent than it is; a year or year-month is
-  `imprecise_effective_time`.
+  date-time without a UTC offset is invalid FHIR and is not guessed (`no_effective_time`);
+  fractional seconds are kept to the microsecond. A date without a time spans that day in
+  `as_of`'s offset: its age counts from the start of the day (so it never looks more recent
+  than it is), and on the `as_of` date itself it could be later than `as_of`, so it is
+  excluded. A year or year-month is `imprecise_effective_time`.
 - Windows end at `as_of` and are set per category in `lookback_hours`:
 
 | Category | Inputs | Default | Allowed |
@@ -350,13 +364,18 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
 - Most recent valid reading in the window (the published scores describe the patient at one
   time; none of the 13 uses a worst-in-window convention, unlike SOFA or APACHE II).
 - HEART: the **earliest** valid troponin in the window, because the score uses the *initial*
-  troponin; its upper reference limit comes from the same Observation.
+  troponin; its upper reference limit comes from the same Observation. When several valid
+  troponins in the window are not all from one `encounter` (or have none), the initial value
+  of this presentation is unknown: the input needs the clinician, with every candidate in
+  `evidence`.
 - Two valid readings at the same time with different values are a `conflict`: the input is
   `missing` until a clinician supplies it (equal duplicates, e.g. a panel component and a
-  standalone Observation, are fine).
+  standalone Observation, are fine). Troponins are compared in ng/L together with their LOINC
+  code and upper reference limit, so `40 ng/L` and `0.04 ng/mL` agree.
 - If a reading newer than the one used (older, for the initial troponin) was excluded for a
   data-quality reason (`not_final`, `data_absent`, `no_numeric_value`, `comparator`,
-  `unsupported_unit`, `out_of_range`, `conflict`), the input's `note` says so: review it.
+  `unsupported_unit`, `out_of_range`, `not_whole_number`, `conflict`), the input's `note` says
+  so: review it.
 
 ### Units and rounding
 
@@ -371,9 +390,11 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
    dimensions: mg/L → mg/dL, mmol/L → µmol/L, ng/mL → ng/L), then converted as above.
 4. Anything else is excluded as `unsupported_unit`. Unitless readings are accepted only for INR
    and GCS components.
-5. Inputs the calculator takes as whole numbers (heart rate, respiratory rate, blood
-   pressures, SpO2, GCS) are rounded half-up (95.5 % → 96 %); the evidence keeps the
-   original value and says "rounded half-up".
+5. Troponin has no calculator unit (HEART uses the ratio to the upper reference limit), so
+   the troponin and its limit are both normalised to ng/L before they are compared, bounded
+   and passed on.
+6. Values are never rounded: a non-integral value for a whole-number input is
+   `not_whole_number`.
 
 ### Conditions: history and current diagnoses
 
@@ -381,28 +402,35 @@ Checks run in this order; the first that fails is the reading's exclusion `reaso
 - `verificationStatus` `unconfirmed`, `provisional` or `differential` → excluded as
   `unconfirmed`, and the input becomes `needs_clinician_input` (a suspected diagnosis must be
   confirmed, never silently counted or ignored). `confirmed` or absent counts.
-- Onset (`onsetDateTime`, `onsetPeriod.start`, else `recordedDate`) after `as_of` →
-  `after_as_of`.
+- Onset (`onsetDateTime`, `onsetPeriod.start`, else `recordedDate`; a year or year-month is
+  the whole period) entirely after `as_of` → `after_as_of`; an onset period that contains
+  `as_of` (e.g. onset `2026` for `as_of` 2026-12-06) → `uncertain_onset`, and the input needs
+  clinician input.
+- An *ambiguous* code (`Z86.73`) → `ambiguous_code`, and the input needs clinician input.
 - **History inputs** ("prior stroke", "history of hypertension", "previous DVT/PE", ...) count
   a matching Condition with **any** `clinicalStatus`: a resolved stroke is still a prior
   stroke.
-- **Current inputs** (Wells malignancy, dialysis, HAS-BLED renal, liver and alcohol items)
-  count only `active`, `recurrence` or `relapse`; `inactive`, `remission` or `resolved` →
+- **Current inputs** (HAS-BLED renal and liver items, the bleeding predisposition codes and the
+  Wells malignancy hint) count only `active`, `recurrence` or `relapse`; `inactive`, `remission` or `resolved` →
   `inactive` (no match); a missing or unrecognised status → `no_clinical_status`, and the
   input needs clinician input.
 
-### Absence: `problem_list_complete` and `medication_list_complete`
+### Absence: `problem_list_complete`
 
-A bundle is usually a partial record, so **the absence of a diagnosis or medication is not
-evidence of its absence**. By default a history or medication input without a match is
-`missing` (and the result `incomplete`). Set `problem_list_complete: true` when the bundle
-carries the patient's complete problem list (and `medication_list_complete: true` for the
-complete current medication list): unmatched inputs then become `false`, with
-`"source": "problem_list"` (or `"medication_list"`) and a note that says the caller asserted
-completeness. Positive-only inputs (table above) are never made false this way, and both
-assertions are ignored (with a `data_notes` entry) for a paginated bundle (`link` with relation
-`next` or `previous`), because resources on other pages are not seen - the same incomplete-export
-signal that `parse_fhir_bundle` reports before medication screening.
+A bundle is usually a partial record, so **the absence of a diagnosis is not evidence of its
+absence**. By default a history input without a match is `missing` (and the result
+`incomplete`). Set `problem_list_complete: true` when the bundle carries the patient's
+complete problem list: unmatched inputs then become `false`, with `"source": "problem_list"`
+and a note that says the caller asserted completeness. The assertion is honoured only when
+the mapping can classify every Condition: each must carry a well-formed ICD-10-CM code
+(hierarchical, so non-membership is decidable) or a SNOMED CT concept listed in a code set
+(SNOMED CT is matched without subsumption, so an unlisted concept might be a descendant of a
+listed one; WHO ICD-10 and local codes are not read). Otherwise the input stays `missing`
+with the number of unclassifiable Conditions in its reason. The assertion is also ignored
+(with a `data_notes` entry) for a paginated bundle (`link` with relation `next` or
+`previous`), because resources on other pages are not seen - the same incomplete-export signal
+that `parse_fhir_bundle` reports before medication screening. Positive-only and medication
+inputs are never made false by absence.
 
 ### Overrides
 
@@ -412,7 +440,8 @@ signal that `parse_fhir_bundle` reports before medication screening.
 invalid value is a 422 that never echoes it). An override always wins: the input's `status`
 and `source` become `override`, the FHIR evidence stays in `evidence`, and `note` says whether
 the override replaced or equalled the mapped value. Overriding `troponin` requires overriding
-`troponin_uln` in the same unit too.
+`troponin_uln` in the same unit too; overriding only `troponin_uln` while `troponin` comes
+from FHIR requires ng/L.
 
 ## HTTP API reference
 
@@ -428,8 +457,7 @@ Request body (JSON object; `additionalProperties: false`):
 | `bundle` | FHIR R4 `Bundle` | required | One patient; up to 5,000 entries. |
 | `as_of` | string | server clock (UTC) | RFC 3339 date-time with a UTC offset. |
 | `lookback_hours` | object | `{"vital_signs": 24, "laboratory": 168, "troponin": 24}` | Integers within the bounds above; omitted categories keep their defaults. |
-| `problem_list_complete` | boolean | `false` | See [Absence](#absence-problem_list_complete-and-medication_list_complete). |
-| `medication_list_complete` | boolean | `false` | Same, for medications. |
+| `problem_list_complete` | boolean | `false` | See [Absence](#absence-problem_list_complete). |
 | `overrides` | object | `{}` | Per-calculator call only (a 422 on the readiness call). |
 | `patient_ref` | string (1-200) | - | Your reference for audit linkage; returned only as `patient_ref_hash`. |
 
@@ -472,11 +500,11 @@ inputs → `calculate_from_fhir` with `overrides`.
 | `as_of`, `as_of_source` | Evaluation time and whether it came from the `request` or the `server_clock`. |
 | `patient_id_hash` | HMAC-SHA256 of the patient id (`PII_HASH_SALT`), as in `parse_fhir_bundle`. |
 | `patient_ref_hash`, `inputs_hash` | HMAC-SHA256 of your `patient_ref` and of the canonical request, for audit linkage. |
-| `options` | Effective `lookback_hours`, `problem_list_complete`, `medication_list_complete`. |
+| `options` | Effective `lookback_hours` and `problem_list_complete`. |
 | `inputs` | One [input report](#input-report) per calculator input, in the calculator's order. |
 | `filled`, `overrides`, `defaulted`, `missing`, `needs_clinician_input` | Input names by status. |
 | `result` | The unchanged `POST /calculators/{calculator_id}` result (score, components, band, citations, limitations, disclaimer) or `null`. |
-| `data_notes` | Bundle-level notes (excluded medication statuses, unnamed medications). |
+| `data_notes` | Bundle-level notes (excluded medication statuses, unnamed medications, resources without a subject, unclassifiable Conditions, pagination). |
 | `network_used` | Always `false`. |
 | `disclaimer` | The mandatory research-use disclaimer. |
 
@@ -495,15 +523,17 @@ inputs → `calculate_from_fhir` with `overrides`.
 | `note` | Context: an override replaced a FHIR value, a newer reading was excluded, completeness was asserted, a default was used. |
 
 Exclusion `reason` codes: `entered_in_error`, `not_final`, `data_absent`, `no_numeric_value`,
-`comparator`, `unsupported_unit`, `out_of_range`, `no_effective_time`,
-`imprecise_effective_time`, `after_as_of`, `outside_window`, `conflict` (Observations) and
-`refuted`, `unconfirmed`, `inactive`, `no_clinical_status`, `entered_in_error`, `after_as_of`
-(Conditions).
+`comparator`, `unsupported_unit`, `out_of_range`, `not_whole_number`, `no_effective_time`,
+`imprecise_effective_time`, `after_as_of`, `outside_window`, `conflict` (Observations);
+`refuted`, `unconfirmed`, `inactive`, `no_clinical_status`, `uncertain_onset`,
+`ambiguous_code`, `entered_in_error`, `after_as_of` (Conditions); `after_as_of`,
+`uncertain_onset`, `ended_before_as_of` (medications).
 
 Resource ids, displays and units in the evidence are de-identified copies: the Patient's own
 names and identifiers are redacted, then medagent's free-text sanitiser runs (so a date
 inside an id, as in `cr-2026-12-05`, is redacted as a possible date of birth). The Patient's
-own id and birth date are never returned.
+own id and birth date are never returned, and a `time` (with its `age_hours`) that could fall
+on the patient's date of birth is withheld (`null`), as the trial pre-screen does.
 
 ### Readiness response
 
@@ -644,11 +674,12 @@ vascular_disease = false  (problem_list)
 score 6 -> High risk
 ```
 
-**MELD-Na: a positive-only input.** Dialysis in the past week cannot be shown by the absence of
-a code, so it needs the clinician even though all four labs are present:
+**MELD-Na: a clinician input.** Dialysis twice in the past week cannot be shown by a
+dialysis-dependence code (a newly dependent patient may have had one session), so it needs the
+clinician even though all four labs are present:
 
 ```json
-{"status": "needs_clinician_input", "reason": "no matching Condition (Dependence on renal dialysis), and the definition has criteria coded diagnoses cannot show: Dialysis at least twice, or >= 24 h of CVVHD, in the past 7 days."}
+{"status": "needs_clinician_input", "reason": "two or more dialysis sessions (or >= 24 h of CVVHD) in the past 7 days, which a dialysis-dependence code does not establish; never inferred from FHIR data - supply it as an override"}
 ```
 
 **NEWS2 over MCP** (`calculate_from_fhir` with two overrides, last screen of the GIF):
@@ -680,21 +711,29 @@ reviewed and tested.
 
 - **Research use only; no treatment advice.** Results are published risk strata with the
   mandatory disclaimer; the prescription-language guard withholds any result that matches it.
-- **Never inferring judgement.** Bedside findings, gestalt, ECG reading and grades are always
-  `needs_clinician_input`; a suspected (`unconfirmed`/`provisional`/`differential`) diagnosis
-  is never counted silently.
+- **Never inferring judgement.** Bedside findings, gestalt, ECG reading and grades, and
+  criteria that codes cannot establish (dialysis sessions, alcohol consumption, cancer
+  treatment, SpO2 on room air) are always `needs_clinician_input`; related FHIR data is shown
+  as evidence but never used. A suspected (`unconfirmed`/`provisional`/`differential`)
+  diagnosis, an imprecise onset or an ambiguous code is never counted silently.
 - **Absence is not assumed.** Missing data leaves the input `missing` and the result
-  `incomplete`; only an explicit completeness assertion turns an unmatched history or
-  medication item into `false`, and positive-only items never.
-- **Conservative data handling.** Only final/amended/corrected observations, no bounds,
-  no guessed units or time zones, windows that end at `as_of`, conflicts surfaced.
+  `incomplete`; only an explicit `problem_list_complete` assertion, on a single-page bundle
+  whose every Condition the mapping can classify, turns an unmatched history item into
+  `false`. Positive-only and medication items never become false by absence.
+- **Conservative data handling.** Only final/amended/corrected observations, no bounds, no
+  rounding, no guessed units or time zones, windows that end at `as_of`, nothing dated after
+  `as_of`, conflicts and qualified reference ranges surfaced, resources without a subject
+  ignored.
 - **Privacy.** No names, identifiers, birth dates or raw bundles in responses; free text in
-  provenance is de-identified; logs carry the calculator id, status, counts and band only;
-  hashes link audit records ([SAFETY.md §14](../../SAFETY.md#14-calculators-from-fhir-data-safety-model)).
+  provenance is de-identified and times that could be the birth date are withheld. Logs carry
+  the calculator id, status, counts and band; the wrapped scorers keep their existing
+  score-and-band events, exactly as for `POST /calculators/{calculator_id}`; inputs,
+  identifiers and FHIR data are never logged. Hashes link audit records
+  ([SAFETY.md §14](../../SAFETY.md#14-calculators-from-fhir-data-safety-model)).
 - **Coverage.** Only the listed codes match: SNOMED CT descendants are not inferred (no
   terminology server), WHO ICD-10 and local codes are not read, brand-name medications are not
-  matched. An unmatched code is reported as `missing` (never as a negative) unless the caller
-  asserted a complete list.
+  matched. An unmatched code is reported as `missing` or needing the clinician, never as a
+  negative, unless the caller asserted a complete problem list the mapping can classify.
 - **Sex.** FHIR R4 `Patient.gender` is administrative gender; `other`/`unknown` never default
   to female or male.
 
@@ -706,10 +745,15 @@ Deliberately left out of this release:
   server, WHO ICD-10 and local code systems.
 - **More mapped inputs.** HEART obesity from BMI (`39156-5`) and smoking from smoking-status
   observations (`72166-2`), family history from `FamilyMemberHistory`, NEWS2 supplemental
-  oxygen from inhaled-oxygen observations, qSOFA altered mentation from a GCS total
-  (`9269-2`), HAS-BLED renal and liver items from creatinine, bilirubin and transaminases,
-  coded GCS answers (LOINC answer lists), Wells/PERC recent surgery from `Procedure`.
-- **Medications by code.** RxNorm ingredient and ATC class lookups instead of names.
+  oxygen and PERC room-air SpO2 from inhaled-oxygen observations, qSOFA altered mentation
+  from a GCS total (`9269-2`), HAS-BLED renal and liver items from creatinine, bilirubin and
+  transaminases, MELD-Na dialysis from `Procedure`/encounter data, Wells malignancy from
+  treatment or palliative-care evidence, coded GCS answers (LOINC answer lists), Wells/PERC
+  recent surgery from `Procedure`.
+- **Applicability-aware reference ranges.** Evaluating `referenceRange.appliesTo` and `age`
+  (sex- and age-specific troponin limits) instead of asking the clinician.
+- **Medications by code.** RxNorm ingredient and ATC class lookups instead of names, which
+  would also allow a complete medication list to prove an absence.
 - **CDS Hooks cards** for calculators (e.g. CHA2DS2-VASc / HAS-BLED on anticoagulant
   `order-select`) and a SMART on FHIR launch that fetches the bundle itself.
 - **Durable audit rows** for calculator runs in the audit database (calculator runs are logged
@@ -726,8 +770,12 @@ Deliberately left out of this release:
 | `comparator` | The value is a bound (`<0.01`). Decide the value clinically and send it as an override. |
 | `no_effective_time` | The effective time has no UTC offset or is not a date, or there is neither `effective[x]` nor `issued`. FHIR requires an offset whenever a time is given. |
 | History items `missing` although the patient has none | Set `problem_list_complete: true` if the bundle holds the complete problem list. |
-| `problem_list_complete` seems to have no effect | The bundle is paginated (`link` next/previous; see `data_notes`): fetch every page into one bundle first. |
-| `needs_clinician_input` on dialysis / HAS-BLED items | They are positive-only; answer them as overrides. |
+| `needs_clinician_input` on dialysis, alcohol, PERC SpO2, Wells malignancy or HAS-BLED items | They are clinician or positive-only inputs; review the attached FHIR evidence and answer them as overrides. |
+| `not_whole_number` | A heart rate, SpO2, blood pressure or GCS value has decimals; decide the whole number clinically and send it as an override. |
+| `uncertain_onset` or `ambiguous_code` | The onset (e.g. year only) may be after `as_of`, or the code (`Z86.73`) covers more than the criterion; confirm and override. |
+| HEART `troponin` needs clinician input with several evidence items | The window holds troponins from different or unknown encounters; pick the initial troponin of this presentation. |
+| `troponin_uln` needs clinician input | The reference range is sex- or age-specific (`appliesTo`/`age`) or several ranges disagree; supply the limit in ng/L. |
+| `problem_list_complete` but items still `missing` | A Condition has no ICD-10-CM code or mapped SNOMED CT concept (see `reason` and `data_notes`), or the bundle is paginated. |
 | `sex` `missing` | `Patient.gender` is `other`, `unknown` or absent; review and send `sex` as an override. |
 | 422 `FHIR data rejected: Bundle mixes patients ...` | Send one patient's resources per call; every `subject` must resolve to the bundle's Patient. |
 | 422 `Invalid overrides ...` | Use input names from `GET /calculators/{calculator_id}` and its value formats. |

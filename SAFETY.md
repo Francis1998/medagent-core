@@ -3527,37 +3527,47 @@ tables in `src/medagent/calculators/fhir_mapping.py`. The following constraints 
 code:
 
 - **Clinician judgement is never inferred.** Bedside findings, gestalt, grades and ECG reading
-  (e.g. CURB-65 confusion, Wells "PE most likely", HEART history, Child-Pugh ascites) are always
-  `needs_clinician_input`; only an explicit override supplies them, and overrides are labelled
-  `override` in the response (the FHIR evidence they replace stays visible).
+  (e.g. CURB-65 confusion, Wells "PE most likely", HEART history, Child-Pugh ascites) and
+  criteria that coded data cannot establish (MELD-Na dialysis sessions in the past week,
+  HAS-BLED alcohol consumption, PERC SpO2 on room air, Wells cancer treatment) are always
+  `needs_clinician_input`; related FHIR data is attached as evidence but never used. Only an
+  explicit override supplies them, and overrides are labelled `override` in the response (the
+  FHIR evidence they replace stays visible).
 - **No score without every input.** When a required input is `missing` or needs clinician input
   the status is `incomplete` and `result` is `null`; the calculator runs only through the same
   validation as §13.
-- **Absence is not assumed.** A diagnosis or medication that the bundle does not mention stays
-  `missing` unless the caller asserts `problem_list_complete` / `medication_list_complete`, and
-  items whose definitions include criteria that codes cannot show (dialysis in the past week,
-  HAS-BLED renal, liver, bleeding and alcohol items) are never made false by absence. A
-  medication list with an unnamed (code-only) current medication cannot confirm an absence, and
-  completeness assertions are ignored for a paginated bundle (`link` next/previous).
+- **Absence is not assumed.** A diagnosis that the bundle does not mention stays `missing`
+  unless the caller asserts `problem_list_complete`, and that assertion is honoured only for a
+  single-page bundle (no `link` next/previous) whose every Condition carries an ICD-10-CM code
+  or a mapped SNOMED CT concept (unlisted SNOMED CT concepts, WHO ICD-10 and local codes cannot
+  prove a non-match). Medication inputs (brand names are not recognised) and items whose
+  definitions include criteria that codes cannot show (HAS-BLED renal, liver and bleeding items)
+  are never made false by absence; an ambiguous code (`Z86.73`), an unconfirmed diagnosis or an
+  onset that may follow `as_of` needs clinician confirmation.
 - **FHIR status semantics.** Only Observations with status `final`, `amended` or `corrected` are
   used; `entered-in-error`, `preliminary` and every other status, `dataAbsentReason`, and Quantity
   comparators (`<`, `<=`, `>=`, `>`: a bound is not a measurement) exclude a value. Conditions
   that are `refuted` or `entered-in-error` never count; `unconfirmed`, `provisional` or
   `differential` ones require clinician confirmation; current-state items count only
   `active`/`recurrence`/`relapse`, history items count resolved history.
-- **Time and units are never guessed.** Values must fall inside bounded lookback windows that end
-  at an explicit `as_of` (values recorded after it are excluded), times need a UTC offset, a
-  date-only time counts from the start of its day, and units convert only through the
-  calculator's own conversions and same-dimension factors (`trials/units.py`); per-code unit
-  rules keep urea and BUN apart. Anything else is excluded with a reason code.
+- **Time, units and numbers are never guessed.** Values must fall inside bounded lookback
+  windows that end at an explicit `as_of`; anything that could be dated after it (a later
+  time, a date-only reading on the `as_of` date, a medication ordered later, an imprecise
+  onset) is excluded or needs confirmation; times need a UTC offset and keep microseconds;
+  units convert only through the calculator's own conversions and same-dimension factors
+  (`trials/units.py`), with per-code rules that keep urea and BUN apart and troponin and its
+  limit normalised to ng/L; whole-number inputs are never rounded. Anything else is excluded
+  with a reason code.
 - **Transparent provenance.** Every input reports its source resource (type and id), code, time,
   original and converted value, the rule and window used, and every excluded candidate with a
   reason; a newer excluded value and same-time conflicts are flagged rather than hidden.
 - **PII (§3.5).** The bundle passes the MCP `parse_fhir_bundle` checks (one patient, scope
   enforcement, HMAC-hashed patient id). Resource ids, displays and units in provenance are
   de-identified copies (the Patient's own names and identifiers redacted, then the free-text
-  sanitiser); the Patient's id, names and birth date are never returned. Logs carry the
-  calculator id, status, counts and band only; the MCP audit log stores `inputs_hash`,
+  sanitiser); the Patient's id, names and birth date are never returned, and times that could
+  fall on the birth date are withheld. Resources without a subject reference are ignored. Logs
+  carry the calculator id, status, counts and band (the wrapped scorers keep their existing
+  score-and-band events, as in §13); the MCP audit log stores `inputs_hash`,
   `patient_id_hash` and `patient_ref_hash`. Errors never echo caller values.
 - **No prescribing directives (§3.3).** HTTP results are screened with the
   `MedicalOutputValidator` patterns (a match returns 422, "result withheld"), and the MCP server

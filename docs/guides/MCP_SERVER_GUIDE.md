@@ -55,8 +55,8 @@ medagent.
 | `list_safety_controls` | Catalogue of the hard constraints (SAFETY.md §3.1–3.8) and every check the tools run, with SAFETY.md sections and required inputs. | optional `category`, `query` |
 | `list_calculators` | Catalogue of the 13 audited clinical calculators (CURB-65, CHA2DS2-VASc, HAS-BLED, HEART, Wells PE, PERC, qSOFA, NEWS2, MELD-Na, Child-Pugh, GCS, Centor/McIsaac, CKD-EPI 2021) with each input's type, unit, accepted units, range and choices, the bands and the citation. See the [clinical calculators guide](CLINICAL_CALCULATORS_GUIDE.md). | optional `category`, `calculator_id` |
 | `run_calculator` | Computes one calculator from raw values with units; returns the score, every criterion's points and the rule that fired, the published band, citations, limitations and the disclaimer. Missing or out-of-range inputs are errors, never assumed absent. | `calculator_id`, `inputs` |
-| `calculate_from_fhir` | Fills one calculator's inputs from a patient's FHIR R4 Bundle (age at `as_of`, sex, LOINC-coded labs and vital signs in lookback windows with unit conversion, SNOMED CT / ICD-10-CM Conditions, current medications) and computes it when complete; every input reports its provenance or why it is `missing` / `needs_clinician_input`; clinician inputs are never inferred and come in `overrides`. See the [FHIR calculator inputs guide](FHIR_CALCULATOR_INPUTS_GUIDE.md). | `calculator_id`, `bundle`; optional `as_of`, `overrides`, `lookback_hours`, `problem_list_complete`, `medication_list_complete`, `patient_ref` |
-| `check_calculator_readiness` | For one FHIR R4 Bundle, which of the 13 calculators can run without overrides and which inputs each is missing or needs from a clinician. | `bundle`; optional `as_of`, `lookback_hours`, `problem_list_complete`, `medication_list_complete`, `patient_ref` |
+| `calculate_from_fhir` | Fills one calculator's inputs from a patient's FHIR R4 Bundle (age at `as_of`, sex, LOINC-coded labs and vital signs in lookback windows with unit conversion, SNOMED CT / ICD-10-CM Conditions, current medications) and computes it when complete; every input reports its provenance or why it is `missing` / `needs_clinician_input`; clinician inputs are never inferred and come in `overrides`. See the [FHIR calculator inputs guide](FHIR_CALCULATOR_INPUTS_GUIDE.md). | `calculator_id`, `bundle`; optional `as_of`, `overrides`, `lookback_hours`, `problem_list_complete`, `patient_ref` |
+| `check_calculator_readiness` | For one FHIR R4 Bundle, which of the 13 calculators can run without overrides and which inputs each is missing or needs from a clinician. | `bundle`; optional `as_of`, `lookback_hours`, `problem_list_complete`, `patient_ref` |
 | `screen_trial_eligibility` | Research-only clinical-trial pre-screen: one patient's FHIR R4 Bundle against 1–20 structured trial definitions (ClinicalTrials.gov `eligibilityModule` + typed criteria); criterion-level `met` / `not_met` / `insufficient_data` / `requires_human_review` with evidence pointers and a deterministic trial ranking. See the [trial eligibility guide](TRIAL_ELIGIBILITY_GUIDE.md). | `bundle`, `trials`; optional `patient_context`, `as_of`, `patient_ref` |
 
 All nine tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
@@ -457,9 +457,9 @@ returns the summary `Glasgow Coma Scale: 13 points -> Mild or no impairment (13-
 
 `calculate_from_fhir` takes `calculator_id` and one patient's `bundle`, plus optional `as_of`
 (RFC 3339 date-time with a UTC offset; default now), `lookback_hours` (`vital_signs` 24 h,
-`laboratory` 168 h, `troponin` 24 h by default, bounded), `problem_list_complete` /
-`medication_list_complete` (assert the bundle holds the complete lists, so unmatched history or
-medication inputs become false instead of missing), `overrides` (clinician values in the
+`laboratory` 168 h, `troponin` 24 h by default, bounded), `problem_list_complete` (assert the
+bundle holds the complete problem list, so unmatched history inputs become false instead of
+missing when every Condition can be classified), `overrides` (clinician values in the
 `run_calculator` input format; they always win and are labelled) and `patient_ref`. The result
 has `status` (`complete` or `incomplete`), `inputs` (per input: `status`, `value`, `unit`,
 `source`, `rule`, `evidence` with resource id, code, time, original and converted value,

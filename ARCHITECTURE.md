@@ -501,7 +501,7 @@ Bundle, then call `run_calculator` unchanged:
 
 ```mermaid
 flowchart LR
-    req["bundle · as_of · lookback_hours<br/>problem/medication list complete · overrides"] --> parse["MCP parse_fhir_bundle path<br/>one patient · scope · hashed id"]
+    req["bundle · as_of · lookback_hours<br/>problem list complete · overrides"] --> parse["MCP parse_fhir_bundle path<br/>one patient · scope · hashed id"]
     parse --> records["records: Observation values + components<br/>Conditions · current medications"]
     records --> map["fhir_mapping.py: per input<br/>Patient · LOINC Observation · Condition codes<br/>medication · clinician (never inferred)"]
     map --> rules["status · window · unit · comparator<br/>history vs current · absence"]

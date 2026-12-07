@@ -164,6 +164,12 @@ async def test_logs_never_contain_identifiers_or_clinical_values(
     every_log: Callable[[], str],
 ) -> None:
     await call("POST", "/calculators/meld_na/from-fhir", json={"bundle": BUNDLE, "as_of": AS_OF})
+    complete = await call(
+        "POST",
+        "/calculators/curb_65/from-fhir",
+        json={"bundle": BUNDLE, "as_of": AS_OF, "overrides": {"confusion": False}},
+    )
+    assert complete.json()["status"] == "complete"
     await call(
         "POST",
         "/calculators/meld_na/from-fhir",
@@ -172,6 +178,7 @@ async def test_logs_never_contain_identifiers_or_clinical_values(
     await call("POST", "/calculators/from-fhir", json={"bundle": BUNDLE, "patient_ref": "REF-9"})
     logs = every_log()
     assert "calculator_from_fhir" in logs and "calculator_from_fhir_rejected" in logs
+    assert "curb65_pneumonia_scorer_scored" in logs  # the wrapped scorer's score-and-band event
     assert "calculator_fhir_readiness" in logs
     for leaked in (*IDENTIFIERS, "Jane", "REF-9", "42.75", "168", "umol"):
         assert leaked not in logs
