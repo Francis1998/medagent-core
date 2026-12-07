@@ -163,7 +163,9 @@ clinician decided; the result becomes `complete` only when every discrepancy is
 
    Anything that cannot be read unambiguously is left empty and listed in the entry's
    `issues` — for example `OD` (once daily or right eye), conflicting frequencies, a number
-   without a unit or a name that does not identify a product ("water pill").
+   without a unit, a decimal comma (`2,5 mg` is reported, never read as 2.5 or 5 mg), a
+   fractional count (`1.5 times daily`) or a name that does not identify a product
+   ("water pill").
 3. **Match** the lists by ingredient set. Identical entries pair first; a single remaining
    entry on each side pairs by elimination; anything else stays unmatched.
 4. **Classify** every difference (next section), give each discrepancy a stable id, a
@@ -474,6 +476,7 @@ Deliberately left out of this release:
 | A brand name shows up as an omission plus a new medication | The brand is not in the alias tables; use the generic name or add the alias in `medagent/medrec/vocabulary.py`. |
 | `unverifiable` for every pair | One list has no doses or frequencies; complete the BPMH (dose, route, frequency) rather than deciding them away. |
 | `issues: ["'OD' is ambiguous …"]` | Write `once daily` or the eye route in full (ISMP error-prone abbreviation). |
+| `issues: ["a number without a unit was ignored …"]` for `2,5 mg` | Write decimals with a point (`2.5 mg`); a comma is only read as a thousands separator (`1,000 mg`). |
 | Decisions come back in `unmatched_decisions` | An involved entry changed, so its discrepancy has a new id; decide the new one. |
 | Ids differ between environments | Ids are keyed by `PII_HASH_SALT`; use the same salt. |
 | FHIR orders are missing | Check `notes`: status, `doNotPerform` and `intent` (`plan` / `proposal` are not orders). |
