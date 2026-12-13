@@ -27,6 +27,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from medagent.agent.audit import persist_run, safe_error_fields
 from medagent.agent.state_machine import ClinicalAgentStateMachine
 from medagent.api import calculators as calculators_api
+from medagent.api import care_gaps as care_gaps_api
 from medagent.api import cds_hooks
 from medagent.api import medrec as medrec_api
 from medagent.api import trials as trials_api
@@ -229,6 +230,7 @@ app.add_middleware(_SanitisedServerErrors)
 app.include_router(cds_hooks.router)
 app.include_router(trials_api.router)
 app.include_router(calculators_api.router)
+app.include_router(care_gaps_api.router)
 app.include_router(medrec_api.router)
 
 

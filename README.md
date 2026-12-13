@@ -182,6 +182,12 @@ status incomplete: 11 discrepancies
   [MODERATE] omission H6: omeprazole
 ```
 
+**Evaluate preventive care gaps directly from a FHIR R4 Bundle** (research use only; 10 audited
+USPSTF / ADA / CDC rules with per-gap FHIR resource provenance and optional HL7 CDS Hooks 2.0
+`patient-view` cards — see the [Care-Gap Screening Guide](docs/CARE_GAPS_GUIDE.md)):
+
+![medagent FHIR R4 Preventive Care-Gap & USPSTF Screening Engine demo](assets/care_gaps_demo.gif)
+
 **Run the HTTP API.** Reasoning needs at least one LLM API key; without one, `/analyze` escalates
 instead of guessing. INTAKE de-identifies every request before retrieval or any LLM call. It
 redacts dates, MRNs, SSNs, phone numbers, emails, and names after an honorific or a `Name:` label
@@ -207,7 +213,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | Bayesian differential reasoning | Ranked hypotheses with an evidence chain; deterministic SOAP structuring | `src/medagent/reasoning/` | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Deterministic safety library | 300 modules covering allergy cross-reactivity, pregnancy and lactation, Beers and STOPP/START, renal and hepatic dosing, QTc DDIs, anticoagulant bleeding and boxed warnings, plus scorers and lab-trend bridges. The MCP tools run 13 screening checks and 83 interaction rules from it | `src/medagent/safety/` | [SAFETY.md](SAFETY.md), [panel catalog](docs/SAFETY_PANEL_CATALOG.md) |
 | Drug-interaction checks | Dual-source RxNorm + OpenFDA on the HTTP path; 83 curated pairwise rules offline over MCP | `src/medagent/retrieval/drug_interaction.py`, `src/medagent/mcp/` | [SAFETY.md](SAFETY.md) |
-| FHIR R4 | Bundle parser and MedicationRequest adapter; de-identified screening input over MCP and CDS Hooks, patient facts for trial pre-screening, and calculator inputs with provenance | `src/medagent/extraction/fhir_parser.py` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
+| FHIR R4 | Bundle parser and MedicationRequest adapter; de-identified screening input over MCP and CDS Hooks, patient facts for trial pre-screening, calculator inputs with provenance, and preventive care-gap screening (`POST /care-gaps/evaluate`) | `src/medagent/extraction/fhir_parser.py`, `src/medagent/care_gaps/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md), [Care-Gap guide](docs/CARE_GAPS_GUIDE.md) |
 | MCP server | Dual-era stdio server (2026-07-28, plus 2025-11-25 and 2025-06-18) with 10 tools | `src/medagent/mcp/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | HL7 CDS Hooks 2.0 service | `order-sign` and `order-select` services that screen draft orders against prefetched current medications, allergies, age and eGFR with the same checks; advisory cards only (no suggestions or system actions), info card when prefetch is missing, de-identified feedback; no FHIR server, LLM or network calls | `src/medagent/cds_hooks/`, `src/medagent/api/cds_hooks.py` | [CDS Hooks guide](docs/guides/CDS_HOOKS_GUIDE.md) |
 | Clinical-trial pre-screening (research only) | One FHIR patient against 1–20 structured trial definitions (ClinicalTrials.gov `eligibilityModule` + condition, medication, lab, pregnancy, lactation and free-text criteria): `met` / `not_met` / `insufficient_data` / `requires_human_review` per criterion with evidence pointers, deterministic ranking, free text never guessed, never an eligibility determination; MCP tool `screen_trial_eligibility` and `POST /trials/eligibility` | `src/medagent/trials/`, `src/medagent/api/trials.py` | [Trial eligibility guide](docs/guides/TRIAL_ELIGIBILITY_GUIDE.md) |
