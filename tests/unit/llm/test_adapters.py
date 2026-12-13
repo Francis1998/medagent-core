@@ -292,6 +292,7 @@ class TestSamplingParameterCompatibility:
     @pytest.mark.parametrize(
         "model",
         [
+            "gpt-6.3-astra",
             "gpt-6.2-sol",
             "gpt-6.2-astra",
             "gpt-6.1-sol",
@@ -320,7 +321,7 @@ class TestSamplingParameterCompatibility:
         assert request["max_completion_tokens"] == 32_768
 
     @pytest.mark.asyncio()
-    @pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+    @pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"])
     async def test_gpt_6_2_receives_only_fields_it_accepts(
         self, monkeypatch: pytest.MonkeyPatch, model: str
     ) -> None:
@@ -469,6 +470,8 @@ class TestSamplingParameterCompatibility:
 @pytest.mark.parametrize(
     ("provider", "model", "expected"),
     [
+        ("openai", "gpt-6.3-astra", False),
+        ("openai", "openai/gpt-6.3-astra", False),
         ("openai", "gpt-6.2-sol", False),
         ("openai", "gpt-6.2-astra", False),
         ("openai", "GPT-6.2-Sol", False),
