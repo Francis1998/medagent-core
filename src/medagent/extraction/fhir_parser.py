@@ -26,6 +26,33 @@ class FHIRParseError(ValueError):
     """Raised when the top-level FHIR bundle structure is invalid."""
 
 
+_INVALID_STATUSES = frozenset({"entered-in-error", "cancelled"})
+_INVALID_VERIFICATION_STATUSES = frozenset({"entered-in-error", "refuted"})
+
+
+def _is_invalidated_resource(resource: dict[str, Any]) -> bool:
+    """Return whether a FHIR R4 resource is entered-in-error, refuted, or cancelled."""
+    status = resource.get("status")
+    if isinstance(status, str) and status.strip().lower() in _INVALID_STATUSES:
+        return True
+    verification = resource.get("verificationStatus")
+    if isinstance(verification, dict):
+        text = verification.get("text")
+        if isinstance(text, str) and text.strip().lower() in _INVALID_VERIFICATION_STATUSES:
+            return True
+        codings = verification.get("coding")
+        if isinstance(codings, list):
+            for coding in codings:
+                if isinstance(coding, dict):
+                    code = coding.get("code")
+                    if (
+                        isinstance(code, str)
+                        and code.strip().lower() in _INVALID_VERIFICATION_STATUSES
+                    ):
+                        return True
+    return False
+
+
 def parse_fhir_bundle(
     bundle: dict[str, Any],
     pii_salt: str | None = None,
@@ -59,10 +86,14 @@ def parse_fhir_bundle(
     if not isinstance(entries, list):
         raise FHIRParseError("Bundle 'entry' must be a list")
 
-    # Separate resources by type
+    # Separate resources by type, skipping invalidated entries (entered-in-error/refuted/cancelled).
     resources: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
+        if not isinstance(entry, dict):
+            continue
         resource = entry.get("resource", {})
+        if not isinstance(resource, dict) or _is_invalidated_resource(resource):
+            continue
         rtype = resource.get("resourceType", "Unknown")
         resources.setdefault(rtype, []).append(resource)
 
