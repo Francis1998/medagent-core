@@ -216,6 +216,104 @@ class TestParseFhirBundle:
         with pytest.raises(FHIRParseError):
             parse_fhir_bundle("not a dict", pii_salt="test-salt")  # type: ignore[arg-type]
 
+    def test_excludes_entered_in_error_refuted_and_cancelled_resources(self) -> None:
+        """Invalidated FHIR R4 resources must never enter the clinical patient context."""
+        bundle: dict[str, Any] = {
+            "resourceType": "Bundle",
+            "entry": [
+                {"resource": {"resourceType": "Patient", "id": "p-inv", "gender": "female"}},
+                {
+                    "resource": {
+                        "resourceType": "Condition",
+                        "verificationStatus": {"coding": [{"code": "refuted"}]},
+                        "code": {"text": "Pulmonary embolism"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "Condition",
+                        "verificationStatus": {"coding": [{"code": "entered-in-error"}]},
+                        "code": {"text": "Atrial fibrillation"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "Condition",
+                        "verificationStatus": {"coding": [{"code": "confirmed"}]},
+                        "code": {"text": "Community-acquired pneumonia"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "MedicationRequest",
+                        "status": "entered-in-error",
+                        "medicationCodeableConcept": {"text": "Warfarin"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "MedicationRequest",
+                        "status": "cancelled",
+                        "medicationCodeableConcept": {"text": "Amiodarone"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "MedicationRequest",
+                        "status": "active",
+                        "medicationCodeableConcept": {"text": "Azithromycin"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "Observation",
+                        "status": "entered-in-error",
+                        "code": {"text": "Serum Potassium"},
+                        "valueQuantity": {"value": 9.8, "unit": "mmol/L"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "Observation",
+                        "status": "cancelled",
+                        "code": {"text": "Heart rate"},
+                        "valueQuantity": {"value": 210, "unit": "/min"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "Observation",
+                        "status": "final",
+                        "code": {"text": "Heart rate"},
+                        "valueQuantity": {"value": 88, "unit": "/min"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "AllergyIntolerance",
+                        "verificationStatus": {"coding": [{"code": "refuted"}]},
+                        "code": {"text": "Penicillin"},
+                    }
+                },
+                {
+                    "resource": {
+                        "resourceType": "AllergyIntolerance",
+                        "verificationStatus": {"coding": [{"code": "confirmed"}]},
+                        "code": {"text": "Latex"},
+                    }
+                },
+            ],
+        }
+
+        ctx = parse_fhir_bundle(bundle, pii_salt="test-salt")
+
+        assert ctx.diagnoses_history == ["Community-acquired pneumonia"]
+        assert ctx.chief_complaint == "Community-acquired pneumonia"
+        assert [m.name for m in ctx.medications] == ["Azithromycin"]
+        assert [lab.test_name for lab in ctx.lab_results] == ["Heart rate"]
+        assert [(v.name, v.value) for v in ctx.vital_signs] == [("Heart rate", 88.0)]
+        assert ctx.allergies == ["Latex"]
+
 
 class TestSanitiseClinicalText:
     """Tests for PII redaction in clinical free text."""
