@@ -90,6 +90,124 @@ def test_fail_under_and_no_evidence(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert {g["evidence"] for g in grades} == {None}
 
 
+@pytest.fixture
+def paired_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Path:
+    """Produce two equally scoring configurations with opposite per-example changes."""
+    dataset = tmp_path / "cases.jsonl"
+    checks = [
+        {"criterion": CANARY, "points": points, "check": {"type": "pattern", "any_of": [word]}}
+        for word, points in [("ok", 1), ("bad", -2), ("slight", -0.00001)]
+    ]
+    ids = ["a", "b", "c", "manual"]
+    rows = [
+        {
+            "prompt_id": key,
+            "prompt": [{"role": "user", "content": CANARY}],
+            "rubrics": checks if key != "manual" else [{"criterion": CANARY, "points": 1}],
+        }
+        for key in ids
+    ]
+    dataset.write_text("".join(json.dumps(row) + "\n" for row in rows), "utf-8")
+    args = ["run", "--dataset", str(dataset), "--bootstrap-samples", "0"]
+    for label, words in {
+        "old": ["ok", "bad", "ok", "ok"],
+        "new": ["bad", "ok", "ok", "ok"],
+        "partial": ["ok", "bad", None, "ok"],
+        "tiny": ["ok slight", "bad", "ok", "ok"],
+        "manual": [None, None, None, "ok"],
+    }.items():
+        path = tmp_path / f"{label}.jsonl"
+        answers = [
+            {"prompt_id": key, "response": f"{CANARY} {word}"}
+            for key, word in zip(ids, words, strict=True)
+            if word is not None
+        ]
+        path.write_text("".join(json.dumps(item) + "\n" for item in answers), "utf-8")
+        args.extend(["--responses", f"{label}={path}"])
+    assert main([*args, "--output", str(tmp_path / "run")]) == 0
+    capsys.readouterr()
+    return tmp_path / "run.json"
+
+
+def test_compare_pairs_by_id_and_gates_even_when_means_tie(
+    paired_report: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    second = paired_report.with_name("other.json")
+    report = json.loads(paired_report.read_text("utf-8"))
+    report["configurations"][1]["examples"].reverse()
+    second.write_text(json.dumps(report), "utf-8")
+    args = ["compare", "--baseline", f"old={paired_report}", "--candidate", f"new={second}"]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "RESEARCH USE ONLY" in text and CANARY not in text
+    assert main([*args, "--json", "--fail-on-regression"]) == 1
+    output = capsys.readouterr()
+    assert CANARY not in output.out + output.err
+    result = json.loads(output.out)
+    assert result["paired"] == 3 and result["mean_delta"] == 0
+    assert result["regressed"] == result["improved"] == result["unchanged"] == 1
+    assert result["unscorable"] == ["manual"]
+    assert result["ungraded_criteria"] == 1
+    assert result["baseline_coverage"] == result["candidate_coverage"] == 0.75
+    assert [(row["prompt_id"], row["delta"]) for row in result["changes"]] == [("a", -3), ("b", 3)]
+    assert "RESEARCH USE ONLY" in result["disclaimer"]
+
+
+def test_compare_distinguishes_missing_from_unscorable(
+    paired_report: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["compare", "--baseline", f"old={paired_report}", "--json", "--fail-on-regression"]
+    assert main([*args, "--candidate", f"old={paired_report}"]) == 0
+    capsys.readouterr()
+    assert main([*args, "--candidate", f"partial={paired_report}"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["paired"] == 2 and result["regressed"] == 0
+    assert result["missing_candidate"] == ["c"] and result["missing_baseline"] == []
+    assert result["unscorable"] == ["manual"]
+    assert main([*args, "--candidate", f"manual={paired_report}"]) == 2
+    assert "no paired scorable examples" in capsys.readouterr().err
+
+
+def test_compare_uses_raw_points_when_display_scores_round_to_a_tie(
+    paired_report: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["compare", "--baseline", f"old={paired_report}", "--candidate", f"tiny={paired_report}"]
+    assert main([*args, "--json", "--fail-on-regression"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["regressed"] == 1
+    assert result["changes"][0]["delta"] == pytest.approx(-0.00001)
+
+
+@pytest.mark.parametrize(
+    "invalid", ["digest", "grader", "duplicate", "score", "label", "json", "ids", "denominator"]
+)
+def test_compare_rejects_incompatible_reports_without_echoing_input(
+    paired_report: Path, capsys: pytest.CaptureFixture[str], invalid: str
+) -> None:
+    report = json.loads(paired_report.read_text("utf-8"))
+    config = report["configurations"][1]
+    if invalid == "digest":
+        report["dataset"]["sha256"] = "a" * 64
+    elif invalid == "grader":
+        report["scoring"]["grader"] = CANARY
+    elif invalid == "duplicate":
+        config["examples"][0]["prompt_id"] = "b"
+    elif invalid == "score":
+        config["examples"][0]["score"] = True
+    elif invalid == "label":
+        config["label"] = "old"
+    elif invalid == "ids":
+        config["examples"][0]["prompt_id"] = CANARY
+    elif invalid == "denominator":
+        config["examples"][0].update(graded_positive_points=2, achieved_points=-4)
+    second = paired_report.with_name("bad.json")
+    second.write_text(CANARY if invalid == "json" else json.dumps(report), "utf-8")
+    args = ["compare", "--baseline", f"old={paired_report}", "--candidate", f"new={second}"]
+    assert main(args) == 2
+    output = capsys.readouterr()
+    assert not output.out and "error:" in output.err and CANARY not in output.err
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [

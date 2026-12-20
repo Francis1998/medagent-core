@@ -249,6 +249,7 @@ never prompt or answer text.
 | `validate --dataset PATH [--responses [LABEL=]PATH ...]` | Check a dataset (and responses files against it); print example, criterion, machine-checkable and ungraded counts |
 | `generate --dataset PATH --output PATH` | Answer every example with medagent's offline pipeline and write a responses JSONL file |
 | `run --dataset PATH [options]` | Grade recorded and/or generated answers, print a summary, write the reports |
+| `compare --baseline LABEL=PATH --candidate LABEL=PATH [--json] [--fail-on-regression]` | [Pair saved JSON reports by prompt ID](RUBRIC_COMPARE_GUIDE.md), without regrading |
 
 `run` options:
 
@@ -263,7 +264,7 @@ never prompt or answer text.
 | `--no-evidence` | off | Set every answer excerpt in the JSON report to `null` |
 | `--fail-under SCORE` | off | 0-1; exit 1 when any configuration scores below it or has no score |
 
-Exit codes: `0` success; `1` a configuration is below `--fail-under`; `2` invalid arguments,
+Exit codes: `0` success; `1` a score or regression gate failed; `2` invalid arguments,
 input files or an unwritable output (`error: <file>:<line>: <field>: <problem>` on stderr).
 
 ## Reports
@@ -334,7 +335,8 @@ python -m medagent.evals run --dataset my_rubrics.jsonl \
 
 Compare overall scores together with their CIs: with a dozen cases, intervals overlap easily.
 Compare per-axis rows and *Points lost* to see *where* configurations differ, and check that
-coverage is the same for all (it is, when they share a dataset).
+coverage is comparable. To catch individual score drops hidden by the aggregate, use
+[paired comparison](RUBRIC_COMPARE_GUIDE.md) on one or two saved reports.
 
 ## How it fits with the rest of medagent
 

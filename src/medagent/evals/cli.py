@@ -7,8 +7,9 @@ Subcommands:
   responses JSONL file.
 * ``run`` — grade recorded and/or generated answers, print a summary and write
   JSON + Markdown reports.
+* ``compare`` — pair saved configurations by prompt ID and report regressions.
 
-Exit codes: 0 success; 1 a configuration scored below ``--fail-under``;
+Exit codes: 0 success; 1 a requested score or regression gate failed;
 2 invalid arguments or input files. Errors name the file, line and field but
 never echo dataset or answer text, and nothing is logged about them.
 """
@@ -17,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 
 from medagent.evals.dataset import RubricDataset, RubricDatasetError, load_dataset, load_responses
@@ -142,7 +145,34 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SCORE",
         help="exit 1 when any configuration's score is below SCORE (for CI gates)",
     )
+    compare = commands.add_parser("compare", help="compare saved rubric reports by prompt ID")
+    for side in ("baseline", "candidate"):
+        compare.add_argument(
+            f"--{side}",
+            required=True,
+            type=_source,
+            metavar="[LABEL=]PATH",
+            help=f"{side} JSON report (label defaults to the file stem)",
+        )
+    compare.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    compare.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="exit 1 for any lower paired score or missing response on either side",
+    )
     return parser
+
+
+def _compare(args: argparse.Namespace) -> int:
+    from medagent.evals.compare import compare_reports
+
+    result = compare_reports(args.baseline, args.candidate)
+    print(json.dumps(asdict(result), allow_nan=False) if args.json else result.render())
+    if args.fail_on_regression and (
+        result.regressed or result.missing_baseline or result.missing_candidate
+    ):
+        return EXIT_BELOW_THRESHOLD
+    return EXIT_OK
 
 
 def _validate(dataset: RubricDataset, sources: Sequence[ResponseSource]) -> int:
@@ -213,6 +243,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     configure_logging(args.log_level)
     try:
+        if args.command == "compare":
+            return _compare(args)
         dataset = load_dataset(args.dataset)
         if args.command == "validate":
             return _validate(dataset, args.responses)
