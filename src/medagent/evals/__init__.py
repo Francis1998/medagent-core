@@ -16,6 +16,7 @@ Submodules:
 * :mod:`medagent.evals.scoring` — HealthBench scoring, breakdowns, bootstrap CI.
 * :mod:`medagent.evals.generate` — answers from medagent's offline pipeline.
 * :mod:`medagent.evals.report` — JSON + Markdown reports.
+* :mod:`medagent.evals.compare` — paired regression checks on saved JSON reports.
 * :mod:`medagent.evals.cli` — ``python -m medagent.evals`` entry point.
 
 RESEARCH USE ONLY. A rubric score is a benchmark signal, not evidence that an

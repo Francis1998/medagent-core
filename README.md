@@ -622,6 +622,10 @@ bootstrap CI. Grade recorded answers from any configuration (for example GPT-6.2
 opt-in `gpt-6.2-sol-healthcare` configuration) next to medagent's own offline pipeline. See the
 [rubric evaluation guide](docs/guides/RUBRIC_EVAL_GUIDE.md).
 
+**Did one case get worse even though the average stayed flat?** [Compare saved rubric
+reports offline](docs/guides/RUBRIC_COMPARE_GUIDE.md) with `python -m medagent.evals compare`.
+Pair by prompt ID, inspect missing answers and optionally fail CI on any regression.
+
 ![Rubric evaluation demo: three configurations graded on 12 synthetic safety cases](assets/rubric_eval_demo.gif)
 
 ---
