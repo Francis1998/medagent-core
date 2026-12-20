@@ -4,7 +4,7 @@ Implements the Observe → Decide → Act loop as an explicit finite state machi
     INTAKE → ENTITY_EXTRACTION → KNOWLEDGE_RETRIEVAL → REASONING
            → SAFETY_CHECK → OUTPUT | ESCALATE
 
-Each transition is logged and persisted to the durable audit store.
+Each transition is logged. The API persists the final result to the durable audit store.
 """
 
 from __future__ import annotations
@@ -147,7 +147,7 @@ class ClinicalAgentStateMachine:
         except StateMachineError as exc:
             logger.error("state_machine_error", error=str(exc), session_id=query.session_id)
             ctx.errors.append(str(exc))
-            ctx.current_state = AgentState.ERROR
+            self._transition(ctx, AgentState.ERROR)
             result = self._build_error_output(ctx)
         except Exception as exc:
             # Neither the message nor the traceback is logged or reported: both can
@@ -156,7 +156,7 @@ class ClinicalAgentStateMachine:
                 "agent_unexpected_error", session_id=query.session_id, **exception_fields(exc)
             )
             ctx.errors.append(f"Unexpected: {describe_exception(exc)}")
-            ctx.current_state = AgentState.ERROR
+            self._transition(ctx, AgentState.ERROR)
             result = self._build_error_output(ctx)
 
         wall_time = round(time.monotonic() - ctx.start_time, 3)
@@ -260,7 +260,6 @@ class ClinicalAgentStateMachine:
             escalated = True
 
         next_state = AgentState.ESCALATE if escalated else AgentState.OUTPUT
-        self._transition(ctx, next_state)
 
         next_steps: list[str] = []
         if escalated:
@@ -274,7 +273,7 @@ class ClinicalAgentStateMachine:
                 "Validate drug interaction warnings against the patient's current medication list.",
             ]
 
-        return ClinicalReasoning(
+        result = ClinicalReasoning(
             session_id=ctx.query.session_id,
             query=ctx.query.query,
             state_reached=next_state,
@@ -289,6 +288,8 @@ class ClinicalAgentStateMachine:
             disclaimer=MANDATORY_DISCLAIMER,
             model_used=getattr(self._router, "last_model_used", None),
         )
+        self._transition(ctx, result.state_reached)
+        return result
 
     def _has_contradictory_evidence(self, hypotheses: list[Any]) -> bool:
         """Detect contradictory evidence across the top hypotheses.
