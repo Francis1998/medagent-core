@@ -1359,7 +1359,7 @@ _PLATFORM_CONTROLS: tuple[dict[str, Any], ...] = (
 @lru_cache(maxsize=1)
 def safety_control_catalog() -> tuple[dict[str, Any], ...]:
     """Return the hard constraints and every check exposed through MCP."""
-    catalog = [
+    catalog: list[dict[str, Any]] = [
         {
             **control,
             "category": "platform",
