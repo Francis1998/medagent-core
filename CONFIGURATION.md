@@ -19,6 +19,9 @@ For a differential, the reasoning router tries Claude, OpenAI, Gemini, then Kimi
 answers, the reasoning engine falls back to extracted entities; missing hypotheses or low
 confidence cause escalation. Blank provider keys do **not** disable network retrieval in `/analyze`.
 
+To check fallback without credentials or retrieval, [run the router with two local fakes](docs/OFFLINE_ROUTING.md).
+The example shows why a provider can appear in `llm_routed` even when its answer is rejected.
+
 ## LLM Model Overrides
 
 | Variable | Default | Description |
