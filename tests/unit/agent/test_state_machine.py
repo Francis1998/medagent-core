@@ -5,7 +5,10 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import structlog
+from structlog.testing import capture_logs
 
+from medagent.agent import state_machine
 from medagent.agent.state_machine import (
     ClinicalAgentStateMachine,
     RunContext,
@@ -159,6 +162,39 @@ class TestStateMachineTransitions:
 
 class TestAgentRun:
     """Tests for the full agent run loop."""
+
+    @pytest.mark.parametrize(
+        "failed_state", [AgentState.ENTITY_EXTRACTION, AgentState.SAFETY_CHECK]
+    )
+    async def test_failed_run_logs_only_its_actual_terminal_transition(
+        self,
+        agent: ClinicalAgentStateMachine,
+        clinical_query: ClinicalQuery,
+        mock_extractor: MagicMock,
+        mock_router: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        failed_state: AgentState,
+    ) -> None:
+        """A handler error or invalid result must end the transition trace at ERROR."""
+        if failed_state == AgentState.ENTITY_EXTRACTION:
+            mock_extractor.extract.side_effect = StateMachineError("synthetic failure")
+        else:
+            mock_router.last_model_used = object()  # Invalid metadata fails result validation.
+
+        with capture_logs() as logs:
+            monkeypatch.setattr(
+                state_machine, "logger", structlog.get_logger(state_machine.__name__)
+            )
+            result = await agent.run(clinical_query)
+
+        assert result.state_reached == AgentState.ERROR
+        terminal = [
+            (entry["from_state"], entry["to_state"])
+            for entry in logs
+            if entry["event"] == "state_transition"
+            and entry["to_state"] in {AgentState.OUTPUT, AgentState.ESCALATE, AgentState.ERROR}
+        ]
+        assert terminal == [(failed_state.value, result.state_reached.value)]
 
     @pytest.mark.asyncio()
     async def test_successful_run_reaches_output(
