@@ -5,6 +5,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+- Verified opt-in `claude-opus-5-6` requests offline and documented [data retention requirements](CONFIGURATION.md#llm-model-overrides). The default and fallback order are unchanged.
 - [Offline audit health](docs/guides/AUDIT_HEALTH_GUIDE.md): `python -m medagent.audit_health` counts `/analyze` terminal states and flags inconsistent escalation records in a read-only SQLite snapshot.
 - Removed the unused `orjson` runtime dependency. Projects that import it directly should declare it themselves.
 - Model stack refresh (verified 2026-12-13): documented and regression-tested OpenAI `gpt-6.3-astra` ($8 / $40 per 1M, 1.05M context / 128K output, persistent reasoning on Responses API; supersedes `gpt-6.2-astra`) alongside `gpt-6.2-sol`, `claude-fable-5-2` / `claude-opus-5-5`, `gemini-4-neon` / `gemini-4-carbon` / `gemini-4-hydrogen`, and `kimi-k3.1-pro` across `.env.example`, `README.md`, `CONFIGURATION.md`, and `tests/unit/llm/test_adapters.py`.

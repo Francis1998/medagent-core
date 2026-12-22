@@ -257,20 +257,24 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 
 ## Current model stack
 
-Verified against the official provider pages on 2026-12-13. Every listed alternative gets the same
+Verified against the official provider pages on 2026-12-22. Every listed alternative gets the same
 request shaping as its provider's default.
 
 | Provider | Default | Alternatives | Request shaping |
 |---|---|---|---|
 | OpenAI | `gpt-6.2-sol` | `gpt-6.3-astra` (frontier flagship, supersedes `gpt-6.2-astra` and `gpt-6-astra`), `gpt-6.1-terra`, `gpt-6-luna`; the superseded `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` remain available | No `temperature` for GPT-5+/o-series reasoning models, and no `reasoning_effort` or tools (GPT-6.2/6.3 reject effort `none` and need the Responses API for tools); budget sent as `max_completion_tokens` |
 | OpenAI healthcare (opt-in) | — | `gpt-6.2-sol-healthcare`, `gpt-6.2-astra-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6-astra-healthcare` (released 2026-11-24; Responses API only) | Sent to the Responses API: system prompt as the leading `developer` item, reasoning effort `medium`, `store: false`, budget as `max_output_tokens`; no tools (so no web search) and no sampling parameters |
-| Anthropic | `claude-opus-5-5` | `claude-fable-5-2` (demanding reasoning), `claude-sonnet-5-5`, `claude-haiku-5-5` | Never receives `temperature`, `top_p`, `top_k` or a `thinking` override; thinking blocks are never returned as the answer |
+| Anthropic | `claude-opus-5-5` | `claude-opus-5-6` (opt-in), `claude-fable-5-2` (demanding reasoning), `claude-sonnet-5-6`, `claude-haiku-5-5` | Never receives `temperature`, `top_p`, `top_k` or a `thinking` override; thinking blocks are never returned as the answer |
 | Google | `gemini-4-neon` | `gemini-4-carbon` (strongest reasoning; serves the deprecated `gemini-4-argon` from 2026-12-15), `gemini-4-hydrogen` (lower latency), `gemini-3.8-flash` | No sampling parameters or thinking config for Gemini 3+/4; the model version Gemini reports is recorded as the model used |
 | Kimi | `kimi-k3.1-pro` | `kimi-k3.1-pro-highspeed`, `kimi-k3` | No `temperature` (fixed at 1.0 for K3); endpoint set by `KIMI_BASE_URL` |
 
 Override any default in `.env`. Defaults, prices and provider sources are in
-[CONFIGURATION.md](CONFIGURATION.md#why-these-defaults-verified-2026-12-13). Every request is sized
+[CONFIGURATION.md](CONFIGURATION.md#why-these-defaults-verified-2026-12-22). Every request is sized
 by `LLM_MAX_OUTPUT_TOKENS` (32,768 by default), which includes reasoning tokens.
+
+**Before using Claude Opus 5.6**, check [Anthropic's data retention requirements](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
+The model requires 30-day retention unless your organization qualifies for zero data retention.
+Set `ANTHROPIC_MODEL=claude-opus-5-6` only after confirming eligibility and retention terms.
 
 **Gemini 4 Argon is deprecated.** Google deprecated `gemini-4-argon` on 2026-12-01, and from
 2026-12-15 it serves every request to it with Gemini 4 Carbon at Carbon rates. The Google default
