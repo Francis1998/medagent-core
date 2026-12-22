@@ -63,6 +63,13 @@ For a portfolio review, [trace an HTTP escalation into SQLite](docs/guides/USE_C
 or [choose another research workflow](#use-cases). `scripts/demo.py` is a **simulated**
 walkthrough; its sample scores are not results from a live model.
 
+**Check `/analyze` runs offline.** Run `python -m medagent.audit_health snapshot.db`
+on a closed, standalone SQLite snapshot. An `ERROR` with escalation is expected;
+an `ERROR` without it fails the consistency check. The report contains counts only.
+[Run the synthetic example and interpret the JSON](docs/guides/AUDIT_HEALTH_GUIDE.md).
+
+![Offline audit: five synthetic runs, two inconsistent rows and exit 1](assets/audit_health_demo.gif)
+
 ---
 
 ## Safety-first architecture
