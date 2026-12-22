@@ -22,12 +22,13 @@ from medagent.safety.disclaimer import MEDICAL_SYSTEM_PROMPT
 from tests.unit.llm.test_router import RecordingAdapter
 
 
-def test_settings_default_models_use_current_stack() -> None:
+def test_settings_default_models_use_current_stack(monkeypatch: pytest.MonkeyPatch) -> None:
     """Default live-provider models must track the current agentic AI stack."""
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
     configured_settings = Settings(_env_file=None)
 
     assert configured_settings.openai_model == "gpt-6.2-sol"
-    assert configured_settings.anthropic_model == "claude-opus-5-5"
+    assert configured_settings.anthropic_model == "claude-opus-5-6"
     assert configured_settings.google_model == "gemini-4-neon"
     assert configured_settings.kimi_model == "kimi-k3.1-pro"
     assert configured_settings.kimi_base_url == "https://api.moonshot.ai/v1"
@@ -370,8 +371,10 @@ class TestSamplingParameterCompatibility:
     @pytest.mark.parametrize(
         "model",
         [
+            "claude-opus-5-6",
             "claude-opus-5-5",
             "claude-fable-5-2",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
             "claude-fable-5-1",
@@ -480,6 +483,7 @@ class TestSamplingParameterCompatibility:
         ("openai", "gpt-6-luna", False),
         ("openai", "o3-mini", False),
         ("openai", "gpt-4.1", True),
+        ("anthropic", "claude-opus-5-6", False),
         ("anthropic", "claude-opus-5-5", False),
         ("anthropic", "claude-haiku-5-5", False),
         ("anthropic", "claude-fable-5-2", False),
@@ -549,29 +553,43 @@ def _anthropic_via_real_sdk(
 
 
 @pytest.mark.asyncio()
-@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-fable-5-2"])
+@pytest.mark.parametrize(
+    ("override", "model"),
+    [
+        (None, "claude-opus-5-6"),
+        ("claude-opus-5-5", "claude-opus-5-5"),
+        ("claude-fable-5-2", "claude-fable-5-2"),
+    ],
+)
 async def test_anthropic_default_budget_and_thinking_blocks_with_real_sdk(
-    monkeypatch: pytest.MonkeyPatch, model: str
+    monkeypatch: pytest.MonkeyPatch, override: str | None, model: str
 ) -> None:
-    """The 32k default must pass the SDK's non-streaming guard; thinking is not the answer."""
+    """Send the default or pinned model with the safety prompt and return only text."""
+    if override is None:
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("ANTHROPIC_MODEL", override)
+    monkeypatch.setattr("medagent.llm.adapters.settings", Settings(_env_file=None))
     sent = _anthropic_via_real_sdk(
         monkeypatch,
         [
-            {"type": "thinking", "thinking": "Weighing ACS vs pericarditis.", "signature": "s"},
-            {"type": "text", "text": "Differential: "},
-            {"type": "text", "text": "acute coronary syndrome."},
+            {"type": "thinking", "thinking": "Internal reasoning.", "signature": "s"},
+            {"type": "text", "text": "Synthetic "},
+            {"type": "text", "text": "answer."},
         ],
         "end_turn",
     )
 
-    response = await AnthropicAdapter(api_key="k", model=model).complete("chest pain")
+    response = await AnthropicAdapter(api_key="k").complete("Synthetic prompt", temperature=0.2)
 
-    assert response.content == "Differential: acute coronary syndrome."
-    assert response.model == model
     assert sent["model"] == model
+    assert sent["system"] == MEDICAL_SYSTEM_PROMPT
+    assert sent["messages"] == [{"role": "user", "content": "Synthetic prompt"}]
     assert sent["max_tokens"] == 32_768
     assert not SAMPLING_PARAMETERS & sent.keys()
     assert "thinking" not in sent
+    assert response.content == "Synthetic answer."
+    assert response.model == model
 
 
 @pytest.mark.asyncio()

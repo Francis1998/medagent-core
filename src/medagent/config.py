@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     kimi_api_key: str = Field(default="", description="Kimi/Moonshot API key")
 
     openai_model: str = Field(default="gpt-6.2-sol")
-    anthropic_model: str = Field(default="claude-opus-5-5")
+    anthropic_model: str = Field(default="claude-opus-5-6")
     google_model: str = Field(default="gemini-4-neon")
     kimi_model: str = Field(default="kimi-k3.1-pro")
     kimi_base_url: str = Field(

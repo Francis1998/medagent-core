@@ -322,14 +322,14 @@ another grader.
 
 The harness never calls a model, so re-grading is free and reproducible. Record one answers
 file per configuration you want to compare (for example GPT-6.2 Sol and the opt-in
-`gpt-6.2-sol-healthcare` configuration, Claude Opus 5.5, Gemini 4 Neon or Kimi K3.1 Pro) with
+`gpt-6.2-sol-healthcare` configuration, Claude Opus 5.6, Gemini 4 Neon or Kimi K3.1 Pro) with
 your own client, as `{"prompt_id", "response"}` rows, then grade them together:
 
 ```bash
 python -m medagent.evals run --dataset my_rubrics.jsonl \
   --responses sol=answers/gpt-6.2-sol.jsonl \
   --responses sol-healthcare=answers/gpt-6.2-sol-healthcare.jsonl \
-  --responses opus=answers/claude-opus-5-5.jsonl \
+  --responses opus=answers/claude-opus-5-6.jsonl \
   --output results/config_comparison
 ```
 
