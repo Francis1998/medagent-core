@@ -9,7 +9,7 @@ All configuration is managed through environment variables loaded from a `.env` 
 | Variable | Required | Description |
 |---|---|---|
 | `OPENAI_API_KEY` | Recommended | OpenAI API key (GPT-6.2 Sol) |
-| `ANTHROPIC_API_KEY` | Recommended | Anthropic API key (Claude Opus 5.6) |
+| `ANTHROPIC_API_KEY` | Recommended | Anthropic API key (Claude Opus 5.5 by default) |
 | `GOOGLE_API_KEY` | Optional | Google AI Studio key (Gemini 4 Neon; Neon and Carbon need a paid-tier key) |
 | `KIMI_API_KEY` | Optional | Kimi/Moonshot API key (Kimi K3.1 Pro) |
 
@@ -27,7 +27,7 @@ The example shows why a provider can appear in `llm_routed` even when its answer
 | Variable | Default | Description |
 |---|---|---|
 | `OPENAI_MODEL` | `gpt-6.2-sol` | OpenAI model name; a [healthcare model configuration](#openai-healthcare-model-configurations-opt-in) ID switches to the Responses API |
-| `ANTHROPIC_MODEL` | `claude-opus-5-6` | Anthropic model name; set `claude-opus-5-5` to keep the previous default |
+| `ANTHROPIC_MODEL` | `claude-opus-5-5` | To opt into `claude-opus-5-6`, review the retention requirements below first |
 | `GOOGLE_MODEL` | `gemini-4-neon` | Google model name (the deprecated `gemini-4-argon` is still accepted; see [Gemini 4 Argon deprecation](#gemini-4-argon-deprecation-2026-12-01)) |
 | `KIMI_MODEL` | `kimi-k3.1-pro` | Kimi model name |
 | `KIMI_BASE_URL` | `https://api.moonshot.ai/v1` | Kimi OpenAI-compatible endpoint (`https://api.moonshot.cn/v1` for mainland China accounts) |
@@ -42,7 +42,7 @@ Every alternative below gets the same request shaping as its provider's default 
 | Provider | Default | Why | Alternatives |
 |---|---|---|---|
 | OpenAI | `gpt-6.2-sol` | OpenAI's go-to model for everyday work, from coding to powering agents at scale (released 2026-11-17); supersedes `gpt-6.1-sol` at the same price ($2 / $10), a quarter of GPT-6.3 Astra's; 1,050,000-token context, 128,000 max output; Chat Completions without tools is supported | `gpt-6.3-astra` (current frontier flagship for the hardest work, $8 / $40, 1.05M context / 128K output, persistent reasoning on Responses API; supersedes `gpt-6.2-astra` and `gpt-6-astra`), `gpt-6.1-terra` ($1 / $5) and `gpt-6-luna` ($0.10 / $0.50) for faster, cheaper calls; `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` ($10 / $50) remain available — [models](https://developers.openai.com/api/docs/models), [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) |
-| Anthropic | `claude-opus-5-6` | Anthropic's recommended starting point for most workloads; always-on adaptive thinking, default `medium` effort ($4 / $20) | `claude-opus-5-5` (previous default), `claude-fable-5-2` (demanding reasoning and long-horizon agentic work, $8 / $40), `claude-sonnet-5-6` ($2 / $10), `claude-haiku-5-5` (from $0.10 / $0.50) — [models](https://platform.claude.com/docs/en/models/overview), [Opus 5.6 migration guide](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) |
+| Anthropic | `claude-opus-5-5` | Keep existing deployments on their configured retention terms ($4 / $20) | `claude-opus-5-6` (opt-in, $4 / $20), `claude-fable-5-2` ($8 / $40), `claude-sonnet-5-6` ($2 / $10), `claude-haiku-5-5` (from $0.10 / $0.50) — [models](https://platform.claude.com/docs/en/models/overview), [Opus 5.6 migration guide](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) |
 | Google | `gemini-4-neon` | Replaces the deprecated `gemini-4-argon`, which medagent chose for flagship reasoning with fewer thinking tokens per turn than Carbon. For that goal Google points Argon users to Neon: quality close to Carbon with faster responses and a lower token spend per turn (GA 2026-11-18; $3 / $15, below Carbon's $4 / $20; paid tier only; 1,048,576-token context) | `gemini-4-carbon` (strongest reasoning and Google's direct replacement for Argon; $4 / $20 / $0.20 cached since the introductory $2 / $10 ended on 2026-11-30; more thinking per turn), `gemini-4-hydrogen` (fast Gemini 4 and the lower-latency choice, $1.50 / $7.50), `gemini-3.8-flash` (previous-generation Flash, $0.75 / $3.75 through 2026-12-31, then $1.50 / $7.50); `gemini-4-argon` still works but is [deprecated](#gemini-4-argon-deprecation-2026-12-01) — [models](https://aistudio.google.com/docs/models), [Neon](https://aistudio.google.com/docs/models/gemini-4-neon), [Hydrogen](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen), [deprecations](https://aistudio.google.com/docs/deprecations), [pricing](https://aistudio.google.com/docs/pricing) |
 | Kimi | `kimi-k3.1-pro` | Kimi's flagship ($2 / $10, 1,048,576-token context); the K2 series closed to new users on 2026-10-31 and retires by the end of December 2026 | `kimi-k3.1-pro-highspeed` (2–3× faster, $4 / $20), `kimi-k3` ($3 / $15) — [quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md), [pricing](https://platform.kimi.ai/docs/pricing/chat.md) |
 
@@ -83,7 +83,7 @@ products, so use a paid key for research data.
 If you pin an older Claude model, move now: Claude Sonnet 4.5 (`claude-sonnet-4-5-20250929`,
 `claude-sonnet-4-5`) was retired on 2026-11-30, so requests to it return an error, and Claude Opus
 4.5 (`claude-opus-4-5`), deprecated on 2026-11-23, retires from the Claude API on 2027-01-22. Their
-current alternatives include `claude-sonnet-5-6` and the default `claude-opus-5-6`
+current alternatives include `claude-sonnet-5-6` and the opt-in `claude-opus-5-6`
 ([model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations),
 [release notes](https://platform.claude.com/docs/en/release-notes/overview)).
 

@@ -28,7 +28,7 @@ def test_settings_default_models_use_current_stack(monkeypatch: pytest.MonkeyPat
     configured_settings = Settings(_env_file=None)
 
     assert configured_settings.openai_model == "gpt-6.2-sol"
-    assert configured_settings.anthropic_model == "claude-opus-5-6"
+    assert configured_settings.anthropic_model == "claude-opus-5-5"
     assert configured_settings.google_model == "gemini-4-neon"
     assert configured_settings.kimi_model == "kimi-k3.1-pro"
     assert configured_settings.kimi_base_url == "https://api.moonshot.ai/v1"
@@ -556,7 +556,8 @@ def _anthropic_via_real_sdk(
 @pytest.mark.parametrize(
     ("override", "model"),
     [
-        (None, "claude-opus-5-6"),
+        (None, "claude-opus-5-5"),
+        ("claude-opus-5-6", "claude-opus-5-6"),
         ("claude-opus-5-5", "claude-opus-5-5"),
         ("claude-fable-5-2", "claude-fable-5-2"),
     ],

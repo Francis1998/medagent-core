@@ -294,6 +294,29 @@ criteria not met and negative criteria met, each with its grader and reason) and
 | instruction_following | 1.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) |
 ```
 
+### Check for ambiguous saved reports
+
+`compare` rejects duplicate keys within any JSON object. Otherwise a second
+`achieved_points` value could hide a drop. To reproduce with the synthetic
+[Quickstart](#quickstart) report, add a conflicting value to a copy:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+
+source = Path("results/rubric_eval.json")
+key = '"achieved_points":'
+raw = source.read_text("utf-8")
+source.with_name("ambiguous.json").write_text(raw.replace(key, key + " 0, " + key, 1), "utf-8")
+PY
+python -m medagent.evals compare --baseline careful=results/rubric_eval.json \
+  --candidate careful=results/ambiguous.json --json --fail-on-regression
+```
+
+Expect exit **2**, no stdout and `error: invalid rubric report: results/ambiguous.json`
+on stderr. Regenerate the report from its inputs rather than choosing one value.
+Using the original report on both sides instead gives exit **0** and 12 unchanged pairs.
+
 ## Python API
 
 ```python

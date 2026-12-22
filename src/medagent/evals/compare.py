@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import fmean
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from medagent.evals.dataset import ID_PATTERN, MAX_EXAMPLES
 from medagent.evals.report import DISCLAIMER, FORMULA, REPORT_VERSION
@@ -88,12 +89,21 @@ class _Report(_Fields):
         return configs[label]
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject repeated JSON keys before a last-value-wins decode can hide a regression."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return fields
+
+
 def _read(path: Path) -> _Report:
     try:
-        report = _Report.model_validate_json(path.read_bytes())
+        data = json.loads(path.read_text("utf-8"), object_pairs_hook=_unique_fields)
+        report = _Report.model_validate(data)
     except OSError:
         raise EvalConfigError(f"cannot read report: {path}") from None
-    except ValidationError:
+    except (ValueError, RecursionError):
         raise EvalConfigError(f"invalid rubric report: {path}") from None
     if report.report_version != REPORT_VERSION:
         raise EvalConfigError("unsupported rubric report version")

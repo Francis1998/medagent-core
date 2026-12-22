@@ -179,6 +179,28 @@ def test_compare_uses_raw_points_when_display_scores_round_to_a_tie(
 
 
 @pytest.mark.parametrize(
+    ("key", "duplicate"),
+    [
+        ('"report_version":', f'"report_version": "{CANARY}", '),
+        # Both point values round to the saved score, but only the first is a regression.
+        ('"achieved_points":', r'"achieved\u005fpoints": 0.99999, '),
+    ],
+    ids=["report-version", "escaped-example-points"],
+)
+def test_compare_rejects_duplicate_json_keys_before_gating(
+    paired_report: Path, capsys: pytest.CaptureFixture[str], key: str, duplicate: str
+) -> None:
+    candidate = paired_report.with_name("ambiguous.json")
+    raw = paired_report.read_text("utf-8")
+    candidate.write_text(raw.replace(key, duplicate + key, 1), "utf-8")
+    args = ["compare", "--baseline", f"old={paired_report}", "--candidate", f"old={candidate}"]
+    assert main([*args, "--json", "--fail-on-regression"]) == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == f"error: invalid rubric report: {candidate}\n"
+
+
+@pytest.mark.parametrize(
     "invalid", ["digest", "grader", "duplicate", "score", "label", "json", "ids", "denominator"]
 )
 def test_compare_rejects_incompatible_reports_without_echoing_input(

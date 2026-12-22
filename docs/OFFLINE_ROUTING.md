@@ -95,6 +95,6 @@ and tests. This offline check verifies neither live model access nor SDK compati
 | Provider documentation | Project default | Documented alternative |
 | --- | --- | --- |
 | [OpenAI: GPT-6.3 Astra](https://developers.openai.com/api/docs/models) | `gpt-6.2-sol` | `gpt-6.3-astra` |
-| [Anthropic: Claude Opus 5.6 and Fable 5.2](https://platform.claude.com/docs/en/models/overview) | `claude-opus-5-6` | `claude-fable-5-2` |
+| [Anthropic: Claude Opus 5.6 and Fable 5.2](https://platform.claude.com/docs/en/models/overview) | `claude-opus-5-5` | `claude-opus-5-6`, `claude-fable-5-2` (check retention terms first) |
 | [Google: Gemini 4 Carbon and Neon](https://ai.google.dev/gemini-api/docs/models) | `gemini-4-neon` | `gemini-4-carbon` |
 | [Kimi: K3.1 Pro](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md) | `kimi-k3.1-pro` | `kimi-k3.1-pro-highspeed` |

@@ -171,7 +171,7 @@ src/medagent/
 
 | Task | Preferred Provider | Fallback Chain | Rationale |
 |---|---|---|---|
-| Differential diagnosis | Claude Opus 5.6 | GPT-6.2 Sol → Gemini 4 Neon → Kimi K3.1 Pro | Best long-form reasoning |
+| Differential diagnosis | Claude Opus 5.5 | GPT-6.2 Sol → Gemini 4 Neon → Kimi K3.1 Pro | Long-form reasoning; Opus 5.6 is opt-in |
 | Drug interaction lookup | GPT-6.2 Sol | Claude → Gemini → Kimi | Best structured JSON adherence |
 | Entity resolution | Gemini 4 Neon (`GOOGLE_MODEL=gemini-4-hydrogen` for lower latency) | GPT-6.2 Sol → Claude → Kimi | Short classification |
 
