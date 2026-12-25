@@ -5,6 +5,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+- Gemini Helium (`gemini-helium`, GA 2026-12-18) is the documented lower-latency Gemini; `gemini-4-hydrogen` still works and the default stays `gemini-4-neon`. Its id has no version number, so the adapter treated it as an old model and sent `temperature: 0.1`, which Google ignores but says to remove. Sampling parameters are now omitted for every Gemini id except 1.x and 2.x, including aliases such as `gemini-flash-latest`. CONFIGURATION.md now says plainly that [patient data must never go to Gemini's free tier](CONFIGURATION.md#gemini-api-tiers-and-patient-data).
 - Verified opt-in `claude-opus-5-6` requests offline and documented [data retention requirements](CONFIGURATION.md#llm-model-overrides). The default and fallback order are unchanged.
 - [Offline audit health](docs/guides/AUDIT_HEALTH_GUIDE.md): `python -m medagent.audit_health` counts `/analyze` terminal states and flags inconsistent escalation records in a read-only SQLite snapshot.
 - Removed the unused `orjson` runtime dependency. Projects that import it directly should declare it themselves.
