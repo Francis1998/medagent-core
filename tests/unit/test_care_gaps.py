@@ -277,6 +277,9 @@ def _report_for(*resources: dict[str, Any]) -> CareGapReport:
         (_condition("Type 2 diabetes", verification="provisional"), "verificationStatus"),
         (_condition(None, (_ICD10, "E11.9", None), verification="differential"), "verification"),
         (_condition("Nephrogenic diabetes insipidus"), "diabetes insipidus"),
+        (_condition("Family: diabetes"), "family history"),
+        (_condition("Diabetes in father"), "family history"),
+        (_condition("no diabetes " * 100), "longer than"),
     ],
 )
 def test_conditions_that_are_not_the_patients_diabetes(
@@ -309,6 +312,12 @@ def test_conditions_that_are_not_the_patients_diabetes(
         _condition("Non-insulin-dependent diabetes mellitus"),
         _condition("Diabetes", (_SNOMED, "44054006", "Type 2 diabetes mellitus")),
         _condition("Prediabetes"),
+        _condition("Screening for retinopathy in type 2 diabetes"),
+        _condition("Risk of hypoglycemia in type 2 diabetes"),
+        _condition("Family history of heart disease, patient has type 2 diabetes"),
+        _condition("Type 2 diabetes, family hx CAD"),
+        _condition("Type 2 diabetes, mother with breast cancer"),
+        _condition("Diabetes in pregnancy", (_ICD10, "E11.9", None), clinical="resolved"),
     ],
 )
 def test_conditions_that_keep_the_yearly_hba1c_check(condition: dict[str, Any]) -> None:
@@ -328,6 +337,14 @@ def test_past_diabetes_says_why_hba1c_is_still_checked(clinical: str) -> None:
     assert "at least yearly" in finding.rationale
 
 
+def test_unconfirmed_status_given_only_as_text_is_not_counted() -> None:
+    condition = _condition("Type 2 diabetes")
+    condition["verificationStatus"] = {"text": "Provisional"}
+
+    (warning,) = _report_for(condition).warnings
+    assert "verificationStatus provisional" in warning
+
+
 def test_resolved_gestational_diabetes_is_still_not_counted() -> None:
     report = _report_for(_condition("Gestational diabetes mellitus", clinical="resolved"))
 
@@ -342,6 +359,17 @@ def test_resolved_gestational_diabetes_is_still_not_counted() -> None:
         ("No history of hepatitis C", "uspstf_hepatitis_c", "due"),
         ("Hepatitis C risk assessment", "uspstf_hepatitis_c", "due"),
         ("No prior history of colonoscopy", "uspstf_colorectal_cancer", "due"),
+        ("Family: hepatitis C", "uspstf_hepatitis_c", "due"),
+        ("Hepatitis C (family history)", "uspstf_hepatitis_c", "due"),
+        ("Family history of hypertension, hepatitis C", "uspstf_hepatitis_c", "due"),
+        ("No prior colonoscopy", "uspstf_colorectal_cancer", "due"),
+        ("Colonoscopy risk assessment", "uspstf_colorectal_cancer", "due"),
+        ("No hepatitis C antibody detected", "uspstf_hepatitis_c", "up_to_date"),
+        (
+            "Family history of colon cancer, screening colonoscopy",
+            "uspstf_colorectal_cancer",
+            "up_to_date",
+        ),
         ("Hepatitis C virus Ab", "uspstf_hepatitis_c", "up_to_date"),
         ("Colonoscopy, family history of colon cancer", "uspstf_colorectal_cancer", "up_to_date"),
         ("No polyps on screening colonoscopy", "uspstf_colorectal_cancer", "up_to_date"),
@@ -366,3 +394,42 @@ def test_history_and_risk_labels_are_not_completed_tests(
 
     finding = next(f for f in report.findings if f.measure_id == measure_id)
     assert finding.status == status
+
+
+def test_mammography_risk_assessment_is_not_a_mammogram() -> None:
+    bundle = _sample_female_bundle()
+    observation = {
+        "resourceType": "Observation",
+        "id": "o1",
+        "status": "final",
+        "code": {"text": "Mammography risk assessment"},
+        "effectiveDateTime": "2026-06-01",
+    }
+    bundle["entry"].append({"resource": observation})
+
+    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+
+    finding = next(f for f in report.findings if f.measure_id == "uspstf_breast_cancer")
+    assert finding.status == "due"
+
+
+def test_a_label_that_denies_the_test_outweighs_another_that_names_it() -> None:
+    code = {
+        "text": "No history of colonoscopy",
+        "coding": [{"system": "urn:local", "code": "C1", "display": "Colonoscopy"}],
+    }
+    observation = {
+        "resourceType": "Observation",
+        "id": "o1",
+        "status": "final",
+        "code": code,
+        "effectiveDateTime": "2026-06-01",
+    }
+    bundle = _sample_female_bundle()
+    bundle["entry"] = [e for e in bundle["entry"] if e["resource"]["id"] != "proc-colo"]
+    bundle["entry"].append({"resource": observation})
+
+    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+
+    finding = next(f for f in report.findings if f.measure_id == "uspstf_colorectal_cancer")
+    assert finding.status == "due"

@@ -159,7 +159,7 @@ def _concept_tokens(concept: Any) -> tuple[set[str], str]:
                     display = coding.get("display")
                     if isinstance(display, str) and display.strip():
                         texts.append(display.lower())
-    return codes, "; ".join(texts)
+    return codes, " ".join(texts)
 
 
 def _resource_date(resource: dict[str, Any]) -> date | None:
@@ -190,10 +190,11 @@ def _matches_any(
     codes: frozenset[str],
     keywords: tuple[str, ...],
 ) -> bool:
-    found_codes, text = _concept_tokens(resource.get(concept_field))
+    concept = resource.get(concept_field)
+    found_codes, _ = _concept_tokens(concept)
     if found_codes & codes:
         return True
-    return names_completed_test(text, keywords)
+    return names_completed_test(concept, keywords)
 
 
 def _latest_match(

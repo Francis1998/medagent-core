@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 # ICD-10 / ICD-10-CM, dots removed: diabetes mellitus, including pre-existing diabetes in pregnancy.
 _DIABETES_ICD10 = re.compile(r"^(E0[89]|E1[0-4]|O24[0138])")
@@ -22,13 +22,17 @@ _ICD10_SYSTEMS = ("icd-10", "2.16.840.1.113883.6.90", "2.16.840.1.113883.6.3")
 _UNCONFIRMED = frozenset({"unconfirmed", "provisional", "differential"})
 _PAST = frozenset({"inactive", "remission", "resolved"})
 
+# Longer labels are not read, so that one request cannot make the matching slow.
+_MAX_LABEL = 1000
+
 _CLAUSE_END = re.compile(r"[;.\n]|\bbut\b")
-_CAUSE = r"\b(?:due to|secondary to|caused by|associated with|related to)\b"
+# After one of these, the diabetes is the background: "risk of hypoglycemia in type 2 diabetes".
+_CAUSE = r"\b(?:due to|secondary to|caused by|related to|in|with)\b"
 _RELATIVE = (
     r"(?:mother|father|parents?|brother|sister|siblings?|(?:maternal|paternal)\s+\w+"
     r"|grand(?:mother|father|parents?))"
 )
-_FAMILY = rf"\b(?:family\s+(?:history|hx)|family:|fhx?|{_RELATIVE})\b"
+_FAMILY = rf"\b(?:family\s+(?:history|hx)|family(?=:)|fhx?|{_RELATIVE})\b"
 _NO_HISTORY = (
     r"\b(?:no|denies|denied|without|negative\s+for)\b(?:\s+\w+){0,2}\s+"
     r"(?:history|hx|evidence|diagnosis|signs?|symptoms?)\b"
@@ -37,7 +41,7 @@ _TYPE = r"(?:\s+(?:type\s+)?(?:1|2|i|ii))?"
 
 # Words before the term, up to the start of its clause.
 _BEFORE_CONDITION = (
-    ("family history", re.compile(_FAMILY)),
+    ("family history", re.compile(rf"{_FAMILY}(?!.*,.*\b(?:patient|pt|self|personal)\b)")),
     ("negated", re.compile(rf"{_NO_HISTORY}(?!.*{_CAUSE})")),
     (
         "negated",
@@ -53,28 +57,37 @@ _BEFORE_CONDITION = (
 )
 # Words directly after the term.
 _AFTER = r"^(?:\s+mellitus)?" + _TYPE
+_SEPARATOR = r"[\s:,(-]*"
 _AFTER_CONDITION = (
     ("diabetes insipidus", re.compile(r"^\s+insipidus\b")),
-    (
-        "family history",
-        re.compile(rf"{_AFTER}\s*[-:,(]*\s*(?:in\s+(?:the\s+)?)?{_FAMILY}(?!.*\bof\b)"),
-    ),
+    ("family history", re.compile(rf"{_AFTER}{_SEPARATOR}(?:in\s+(?:the\s+)?)?{_FAMILY}[\s)]*$")),
     ("family history", re.compile(rf"{_AFTER}\s+in\s+(?:the\s+)?family\b")),
-    ("ruled out", re.compile(rf"{_AFTER}\s*[-:,(]*\s*(?:ruled\s+out|excluded)\b")),
+    ("ruled out", re.compile(rf"{_AFTER}{_SEPARATOR}(?:ruled\s+out|excluded)\b")),
     (
         "negated",
-        re.compile(rf"{_AFTER}\s*[-:,(]*\s*(?:absent|denied|not\s+(?:present|found|diagnosed))\b"),
+        re.compile(rf"{_AFTER}{_SEPARATOR}(?:absent|denied|not\s+(?:present|found|diagnosed))\b"),
     ),
     ("risk", re.compile(rf"{_AFTER}\s+risk\b")),
     ("screening", re.compile(rf"{_AFTER}\s+screen(?:ing)?\b")),
-    ("unconfirmed", re.compile(rf"{_AFTER}\s*[-:,(]*\s*(?:suspected|unlikely)\b")),
+    ("unconfirmed", re.compile(rf"{_AFTER}{_SEPARATOR}(?:suspected|unlikely)\b")),
 )
+
 # For tests and procedures. "Negative for" and "screening" describe a test that was done.
-_BEFORE_TEST = re.compile(
-    rf"{_FAMILY}|\b(?:no|denies|denied|without)\b(?:\s+\w+){{0,2}}\s+(?:history|hx)\s+of\b"
-    r"|\brisk\s+(?:of|for)\b"
+_NOT_DONE_BEFORE = re.compile(
+    r"\b(?:no|denies|denied|without)\b(?:\s+\w+){0,2}\s+(?:history|hx)\s+of\b[^,]*$"
+    r"|\brisk\s+(?:of|for)\b[^,]*$"
+    rf"|{_FAMILY}[^,]*$"
 )
-_AFTER_TEST = re.compile(r"^(?:\s+(?:virus|infection))*\s+risk\b")
+_DENIED_BEFORE = re.compile(
+    r"\b(?:no|never\s+had|denies|denied|declined|refused|without)"
+    r"(?:\s+(?:any|a|known|prior|previous|past|recent|screening))*\s*$"
+)
+_RESULT_AFTER = re.compile(r"\b(?:detected|found|seen)\b")
+_NOT_DONE_AFTER = re.compile(
+    rf"^\w*(?:\s+(?:virus|infection))*(?:\s+risk\b|{_SEPARATOR}{_FAMILY}[\s)]*$)"
+)
+# Keywords that name a disease or a measurement also used for one, so relatives can have it.
+_ALSO_A_DISEASE = frozenset({"hepatitis c", "blood pressure"})
 
 # Prediabetes and diabetes that began in pregnancy: tracked while active, not once resolved.
 _RELATED = re.compile(r"pre-?\s?diabetes|borderline|gestational|pregnan|childbirth|puerper")
@@ -89,18 +102,37 @@ class DiabetesHistory(NamedTuple):
     warnings: list[str]
 
 
-def names_completed_test(text: str, keywords: Iterable[str]) -> bool:
-    """Return whether a lower-case label names one of the tests as done for the patient.
+def names_completed_test(concept: Any, keywords: Iterable[str]) -> bool:
+    """Return whether a label of the concept names one of the tests as done for the patient.
+
+    If one label says so and another only mentions the test, the answer is no.
 
     Args:
-        text: Label text; several labels are separated by ``;``.
-        keywords: Lower-case test names.
+        concept: FHIR R4 CodeableConcept.
+        keywords: Lower-case test names or their first letters.
     """
-    return any(
-        not _BEFORE_TEST.search(before) and not _AFTER_TEST.search(after)
-        for keyword in keywords
-        for before, after in _mentions(text, keyword)
-    )
+    terms = tuple(keywords)
+    named = False
+    for label in _labels(concept):
+        if len(label) > _MAX_LABEL:
+            continue
+        done = [
+            _is_done(term, before, after)
+            for term in terms
+            for before, after in _mentions(label, term)
+        ]
+        if done and not any(done):
+            return False
+        named = named or bool(done)
+    return named
+
+
+def _is_done(term: str, before: str, after: str) -> bool:
+    if _NOT_DONE_BEFORE.search(before) or _NOT_DONE_AFTER.search(after):
+        return False
+    if term in _ALSO_A_DISEASE and re.search(_FAMILY, before):
+        return False
+    return not _DENIED_BEFORE.search(before) or bool(_RESULT_AFTER.search(after))
 
 
 def find_diabetes(conditions: Sequence[tuple[str, dict[str, Any]]]) -> DiabetesHistory:
@@ -116,11 +148,11 @@ def find_diabetes(conditions: Sequence[tuple[str, dict[str, Any]]]) -> DiabetesH
     warnings: list[str] = []
     past_only = True
     for reference, condition in conditions:
-        counted, reason = _diabetes_in(condition.get("code"))
-        if not counted and reason is None:
+        kind, reason = _diabetes_in(condition.get("code"))
+        if kind is None and reason is None:
             continue
         verification = _status_codes(condition.get("verificationStatus")) & _UNCONFIRMED
-        if counted and verification:
+        if kind is not None and verification:
             reason = f"verificationStatus {min(verification)}"
         if reason is not None:
             warnings.append(
@@ -128,32 +160,41 @@ def find_diabetes(conditions: Sequence[tuple[str, dict[str, Any]]]) -> DiabetesH
             )
             continue
         past = bool(_status_codes(condition.get("clinicalStatus")) & _PAST)
-        if past and _is_related_only(condition.get("code")):
+        if past and kind == "related":
             continue
         matched.append(reference)
         past_only = past_only and past
     return DiabetesHistory(matched, bool(matched) and past_only, warnings)
 
 
-def _diabetes_in(concept: Any) -> tuple[bool, str | None]:
-    """Return whether the concept is diabetes, or why its mention of diabetes is not."""
+def _diabetes_in(concept: Any) -> tuple[Literal["diabetes", "related"] | None, str | None]:
+    """Return the kind of diabetes the concept states, or why its mention of diabetes is not one."""
     excluded: str | None = None
     for system, code in _codings(concept):
         icd10 = code.upper().replace(".", "") if _is_icd10(system) else ""
         if code in _DIABETES_SNOMED or _DIABETES_ICD10.match(icd10):
-            return True, None
+            return "diabetes", None
         if code in _NOT_DIABETES_SNOMED or _NOT_DIABETES_ICD10.match(icd10):
             excluded = f"code {code}"
     if excluded is not None:
-        return False, excluded
+        return None, excluded
 
-    asserted = False
+    asserting: list[str] = []
     for label in _labels(concept):
+        if len(label) > _MAX_LABEL:
+            if "diabetes" in label:
+                return None, f"label longer than {_MAX_LABEL} characters"
+            continue
         reasons = [_qualifier(*context) for context in _mentions(label, "diabetes")]
         if reasons and None not in reasons:
-            return False, reasons[0]
-        asserted = asserted or bool(reasons)
-    return asserted, None
+            return None, reasons[0]
+        if reasons:
+            asserting.append(label)
+    if not asserting:
+        return None, None
+    text = "; ".join(asserting)
+    related = _RELATED.search(text) and not _ESTABLISHED.search(text)
+    return "related" if related else "diabetes", None
 
 
 def _qualifier(before: str, after: str) -> str | None:
@@ -172,11 +213,6 @@ def _mentions(text: str, term: str) -> Iterable[tuple[str, str]]:
     for clause in _CLAUSE_END.split(text):
         for match in re.finditer(re.escape(term), clause):
             yield clause[: match.start()], clause[match.end() :]
-
-
-def _is_related_only(concept: Any) -> bool:
-    text = "; ".join(_labels(concept))
-    return bool(_RELATED.search(text)) and not _ESTABLISHED.search(text)
 
 
 def _codings(concept: Any) -> list[tuple[Any, str]]:
@@ -199,7 +235,11 @@ def _labels(concept: Any) -> list[str]:
         if isinstance(codings, list)
         else []
     )
-    return [label.lower() for label in (concept.get("text"), *displays) if isinstance(label, str)]
+    return [
+        " ".join(label.lower().split())
+        for label in (concept.get("text"), *displays)
+        if isinstance(label, str)
+    ]
 
 
 def _is_icd10(system: Any) -> bool:
@@ -209,4 +249,5 @@ def _is_icd10(system: Any) -> bool:
 
 
 def _status_codes(status: Any) -> set[str]:
-    return {code.lower() for _, code in _codings(status)}
+    """Return a status's codes and text in lower case; some systems send only the text."""
+    return {code.lower() for _, code in _codings(status)} | set(_labels(status))
