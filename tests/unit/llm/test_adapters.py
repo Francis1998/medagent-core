@@ -419,6 +419,7 @@ class TestSamplingParameterCompatibility:
             ("gemini-4-argon", None),
             ("gemini-4-carbon", None),
             ("gemini-4-neon", None),
+            ("gemini-helium", None),
             ("gemini-4-hydrogen", None),
             ("gemini-3.8-flash", None),
             ("gemini-2.5-pro", 0.1),
@@ -427,11 +428,12 @@ class TestSamplingParameterCompatibility:
     async def test_google_sampling_parameters_follow_model_family(
         self, monkeypatch: pytest.MonkeyPatch, model: str, expected_temperature: float | None
     ) -> None:
-        """Gemini 3+/4 ignore or discourage sampling overrides; thinking shares the budget.
+        """Gemini 3 and later ignore sampling overrides; thinking shares the budget.
 
         No thinking config is sent, so each model keeps its default thinking level (Gemini 4
-        Hydrogen rejects ``minimal``; Gemini 4 Neon offers ``low`` to ``xhigh``, default
-        ``high``). The 32,768-token budget fits every Gemini 4 synchronous output cap.
+        Hydrogen rejects ``minimal``; Gemini 4 Neon offers ``low`` to ``xhigh`` and Gemini
+        Helium ``minimal`` to ``xhigh``, both default ``high``). The 32,768-token budget fits
+        the synchronous output cap of each.
         """
         import google.genai as genai
 
@@ -470,6 +472,59 @@ class TestSamplingParameterCompatibility:
         assert generate_content.await_args.kwargs["config"].temperature is None
 
 
+@pytest.mark.asyncio()
+@pytest.mark.parametrize(
+    ("model", "expected_temperature"),
+    [
+        ("gemini-helium", None),
+        ("models/gemini-helium", None),
+        ("gemini-flash-latest", None),
+        ("gemini-4-hydrogen", None),
+        ("gemini-2.5-flash-lite", 0.1),
+    ],
+)
+async def test_gemini_wire_body_with_real_sdk(
+    monkeypatch: pytest.MonkeyPatch, model: str, expected_temperature: float | None
+) -> None:
+    """The JSON that google-genai sends for a Gemini id, captured at the HTTP transport.
+
+    ``gemini-helium`` has no version number, so a rule that looked for one sent it
+    ``temperature: 0.1``. Google says to remove sampling parameters. No thinking level is sent
+    either, so Helium runs at its default ``high``, and the budget is below its 65,536 cap.
+    """
+    import json
+
+    import google.genai as genai
+    import httpx
+    from google.genai import types
+
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        candidate = {"content": {"role": "model", "parts": [{"text": "Synthetic answer."}]}}
+        return httpx.Response(200, json={"candidates": [candidate], "modelVersion": model})
+
+    real_client = genai.Client
+
+    def client_with_mock_transport(**kwargs: Any) -> Any:
+        options = types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handler)})
+        return real_client(**kwargs, http_options=options)
+
+    monkeypatch.setattr(genai, "Client", client_with_mock_transport)
+
+    response = await GoogleAdapter(api_key="k", model=model).complete("Synthetic case")
+
+    assert response.content == "Synthetic answer."
+    (request,) = sent
+    resource = model if model.startswith("models/") else f"models/{model}"
+    assert request.url.path.endswith(f"/{resource}:generateContent")
+    expected: dict[str, Any] = {"maxOutputTokens": 32_768}
+    if expected_temperature is not None:
+        expected["temperature"] = expected_temperature
+    assert json.loads(request.content)["generationConfig"] == expected
+
+
 @pytest.mark.parametrize(
     ("provider", "model", "expected"),
     [
@@ -498,6 +553,11 @@ class TestSamplingParameterCompatibility:
         ("google", "gemini-4-neon", False),
         ("google", "models/gemini-4-neon", False),
         ("google", "models/gemini-4-hydrogen", False),
+        ("google", "gemini-helium", False),
+        ("google", "gemini-pro-latest", False),
+        ("google", "gemini-10-flash", False),
+        ("google", "gemini-2.0-flash", True),
+        ("google", "gemini-1.5-pro", True),
         ("google", "models/gemini-2.5-pro", True),
         ("google", "gemini-2.5-flash", True),
         ("kimi", "kimi-k3.1-pro", False),

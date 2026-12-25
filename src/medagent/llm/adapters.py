@@ -26,12 +26,13 @@ _NO_SAMPLING_PROVIDERS = frozenset({"anthropic"})
 # Model families whose APIs reject or ignore a caller-set temperature: OpenAI
 # GPT-5+/o-series reasoning models (the adapter never sends reasoning effort
 # "none", the only setting that allows sampling parameters; GPT-6.2 Astra and Sol
-# reject "none" outright, so they never accept them), Gemini 3+ including Gemini 4
-# Neon, Carbon, Hydrogen and the deprecated Argon (sampling parameters ignored; Google says to
-# remove them), and Kimi K2.6/K2.7/K3 (fixed at 1.0, other values return an error).
+# reject "none" outright, so they never accept them), every Gemini model after 2.x
+# (sampling parameters ignored; Google says to remove them), and Kimi K2.6/K2.7/K3 (fixed at
+# 1.0, other values return an error). Newer Gemini ids need not carry a version number
+# (``gemini-helium``, ``gemini-flash-latest``), so the older 1.x and 2.x ids are the exception.
 _FIXED_SAMPLING_MODELS: dict[str, re.Pattern[str]] = {
     "openai": re.compile(r"^(gpt-[5-9]|o\d)"),
-    "google": re.compile(r"^gemini-([3-9]|\d{2,})"),
+    "google": re.compile(r"^gemini-(?![12](\.\d+)?(-|$))"),
     "kimi": re.compile(r"^kimi-k(2\.[67]|[3-9])"),
 }
 
@@ -42,7 +43,7 @@ def accepts_temperature(provider: str, model: str) -> bool:
     Args:
         provider: Adapter provider name (``openai``, ``anthropic``, ``google``, ``kimi``).
         model: Provider model identifier. Resource names such as
-            ``models/gemini-4-hydrogen`` are matched on their final path segment.
+            ``models/gemini-helium`` are matched on their final path segment.
 
     Returns:
         False for providers and model families that fix their sampling
