@@ -3642,3 +3642,32 @@ reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enf
   `NaN`) is a 400, never a 500.
 
 See `docs/guides/MEDICATION_RECONCILIATION_GUIDE.md`.
+
+## 16. Lab Trends Safety Model
+
+`src/medagent/labs/` reviews one patient's repeated lab results through `POST /labs/trends`
+(`src/medagent/api/labs.py`) and the read-only MCP tool `review_lab_trends` (§9). The following
+constraints are enforced in code:
+
+- **Describes, never diagnoses.** The result says which published criteria the numbers meet. It holds
+  no treatment advice and never says that a patient is well; every response, MCP summary and tool
+  error carries the mandatory disclaimer (§3.1).
+- **Never "no AKI".** The creatinine review answers `criteria_met`, `criteria_not_met` or
+  `insufficient_data`, and every answer states that urine output and dialysis were not assessed.
+  `criteria_not_met` needs an earlier result within 48 hours, a baseline, no skipped reading that
+  could hide a value, a complete bundle and no fall that suggests an earlier injury.
+- **Dates stay uncertain.** A date without a time never proves the 48-hour window or the order of two
+  results on one day. `issued` (the release time) is never used as the collection time.
+- **Exact thresholds.** Comparisons use decimals without rounding, whatever the caller's decimal
+  context, and printed numbers are never rounded across a cut-off shown beside them.
+- **Only cited figures.** Reference change values exist for creatinine and, with the caller's
+  analytical variation, HbA1c. Other analytes get plain change only.
+- **PII (§3.5).** Bundles go through the same path as §14: one patient, scope enforcement, a hashed
+  patient id and de-identified text. Collection dates on a possible birth date are withheld. Repeats
+  are recognised by the raw `fullUrl` or id, which is never returned or logged.
+- **Audit (§5).** One `lab_trends_audit` row per HTTP call with hashes and counts: no result, unit,
+  collection time, status or stage. Logs hold counts only.
+- **Bounded input.** 8 MiB bodies, 5,000 entries and 500 results per analyte in the period; malformed
+  JSON is a 400 and invalid arguments or FHIR data a 422, never a 500.
+
+See `docs/guides/LAB_TRENDS_GUIDE.md`.
