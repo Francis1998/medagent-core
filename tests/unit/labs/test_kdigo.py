@@ -295,6 +295,38 @@ def test_withdrawn_results_do_not_block_not_met(status: str) -> None:
     assert verdict(aki(*STEADY, withdrawn)) == ("criteria_not_met", None)
 
 
+def test_a_lookback_that_cuts_the_7_day_window_never_supports_not_met() -> None:
+    """0.8 is in the bundle and within 7 days of 1.3 (1.6 times), but before the period."""
+    results = bundle(
+        cr(0.8, "2026-12-15T08:00:00Z"),
+        cr(1.2, "2026-12-18T08:00:00Z"),
+        cr(1.3, "2026-12-19T08:00:00Z"),
+    )
+
+    def reviewed(days: int, **options: Any) -> dict[str, Any]:
+        review = review_lab_trends(results, as_of=AS_OF, lookback_days=days, **options)
+        return dict(review.structured()["kdigo_aki"])
+
+    assert verdict(reviewed(30)) == ("criteria_met", 1)
+    assert verdict(reviewed(3)) == ("insufficient_data", None)
+    assert any("lookback_days" in reason for reason in reviewed(3)["reasons"])
+    # A supplied baseline leaves only the 48-hour criterion, which the period covers.
+    supplied = reviewed(3, baseline_creatinine={"value": 1.2, "unit": "mg/dL"})
+    assert verdict(supplied) == ("criteria_not_met", None)
+
+
+def test_a_lookback_that_hides_a_lower_baseline_makes_the_stage_a_minimum() -> None:
+    results = bundle(
+        cr(0.6, "2026-12-15T08:00:00Z"),
+        cr(1.0, "2026-12-18T08:00:00Z"),
+        cr(1.5, "2026-12-19T08:00:00Z"),
+    )
+    review = review_lab_trends(results, as_of=AS_OF, lookback_days=3)
+    result = review.structured()["kdigo_aki"]
+    assert verdict(result) == ("criteria_met", 1)
+    assert result["stage_is_minimum"] is True
+
+
 def test_a_paginated_bundle_never_supports_not_met() -> None:
     page = bundle(*STEADY)
     page["link"] = [{"relation": "next", "url": "https://fhir.example/next"}]
@@ -305,6 +337,7 @@ def test_a_paginated_bundle_never_supports_not_met() -> None:
 def test_not_met_is_never_worded_as_absence_of_kidney_injury() -> None:
     result = aki(*STEADY)
     assert "does not rule acute kidney injury in or out" in result["summary"]
+    assert "2026-12-09T08:00:00+00:00" in result["summary"]
     assert result["not_assessed"][:2] == ["urine output", "kidney replacement therapy (dialysis)"]
     assert "may be lower" in result["baseline_note"]
 

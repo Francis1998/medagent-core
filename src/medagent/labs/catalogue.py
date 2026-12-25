@@ -56,6 +56,11 @@ class Variation:
     citation: Citation
 
 
+# Limits on the size of a number, so that a ratio always fits a JSON number. Not clinical.
+_TECHNICAL_LIMIT = Decimal(1_000_000)
+_TECHNICAL_MINIMUM = Decimal("0.000001")
+
+
 @dataclass(frozen=True)
 class Analyte:
     """One reviewed analyte: accepted LOINC codes, reporting unit and variation figures.
@@ -70,7 +75,7 @@ class Analyte:
     codes: tuple[LoincCode, ...]
     unit: str
     maximum: Decimal
-    minimum: Decimal = Decimal(0)
+    minimum: Decimal = _TECHNICAL_MINIMUM
     unit_synonyms: tuple[str, ...] = ()
     variation: Variation | None = None
 
@@ -79,8 +84,6 @@ class Analyte:
 
 
 _CREATININE_INPUT = creatinine_input()
-# A limit on the size of a number, not a clinical range.
-_TECHNICAL_LIMIT = Decimal(1_000_000)
 
 ANALYTES: tuple[Analyte, ...] = (
     Analyte(

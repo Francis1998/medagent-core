@@ -107,7 +107,7 @@ async def lab_trends(request: Request) -> JSONResponse:
     recommendation.
     """
     started = time.perf_counter()
-    body = await _read_json(request, MAX_FHIR_REQUEST_BYTES)
+    body = await _read_json(request, MAX_FHIR_REQUEST_BYTES, event="lab_trends_rejected")
     if not isinstance(body, dict):
         logger.warning("lab_trends_rejected", reason="not_an_object")
         raise HTTPException(status_code=422, detail="The request body must be a JSON object.")

@@ -23,7 +23,7 @@ from decimal import Decimal
 from typing import Any
 
 from medagent.calculators.base import fmt_beside, fmt_exact
-from medagent.calculators.fhir_inputs import PatientRecord, _plain
+from medagent.calculators.fhir_inputs import Moment, PatientRecord, _plain
 from medagent.labs.catalogue import KDIGO_AKI, UMOL_PER_MG_DL
 from medagent.labs.series import Elapsed, Point, Series, Skipped, elapsed
 
@@ -64,6 +64,10 @@ _SCOPE = (
 
 
 _PAGINATED = "the bundle is one page of several, so results may be missing"
+_CUT_OFF = (
+    "the bundle has a result from before the reviewed period that could belong to the 7 days "
+    "before; use a larger lookback_days"
+)
 
 
 @dataclass(frozen=True)
@@ -88,6 +92,7 @@ class Assessment:
     rise_from: Point | None
     reasons: tuple[str, ...]
     fell_from: tuple[int, ...] = ()
+    cut_off: bool = False
 
     @property
     def status(self) -> str:
@@ -139,8 +144,9 @@ class AkiReview:
             else "the lowest result in the 7 days before it"
         )
         return (
-            f"The latest result does not meet the KDIGO creatinine criteria against {against}, "
-            f"and no earlier result was shown to meet them. {_SCOPE}"
+            f"The latest result ({_time(self.record, self.assessments[-1].point)}) does not meet "
+            f"the KDIGO creatinine criteria against {against}, and no earlier result was shown "
+            f"to meet them. {_SCOPE}"
         )
 
     def structured(self) -> dict[str, Any]:
@@ -195,8 +201,27 @@ def _could_precede(item: Skipped, point: Point) -> bool:
     )
 
 
+def _before_period(series: Series) -> tuple[Moment, ...]:
+    """The last timed and the last dated result before the reviewed period.
+
+    They are the nearest to the reviewed results, so no older one needs a comparison.
+    """
+    latest: dict[str, Moment] = {}
+    for item in series.skipped:
+        if item.evidence.reason == "outside_window" and item.moment is not None:
+            known = latest.get(item.moment.precision)
+            if known is None or item.moment.at > known.at:
+                latest[item.moment.precision] = item.moment
+    return tuple(latest.values())
+
+
 def _assess(
-    index: int, series: Series, supplied: Baseline | None, *, paginated: bool
+    index: int,
+    series: Series,
+    supplied: Baseline | None,
+    before_period: Sequence[Moment],
+    *,
+    paginated: bool,
 ) -> Assessment:
     point = series.points[index]
     proven: list[tuple[Point, Elapsed]] = []
@@ -244,6 +269,12 @@ def _assess(
     hidden = sum(_could_precede(item, point) for item in series.skipped)
     if hidden:
         reasons.append(f"{hidden} skipped result(s) could belong to the 7 days before")
+    needed = BASELINE_WINDOW if supplied is None else RISE_WINDOW
+    cut_off = any(
+        elapsed(moment, point.moment).within(needed) is not False for moment in before_period
+    )
+    if cut_off:
+        reasons.append(_CUT_OFF)
     if paginated:
         reasons.append(_PAGINATED)
     return Assessment(
@@ -254,6 +285,7 @@ def _assess(
         rise_from,
         tuple(reasons),
         tuple(higher) if supplied is None else (),
+        cut_off,
     )
 
 
@@ -288,18 +320,22 @@ def review_aki(series: Series, record: PatientRecord, supplied: Baseline | None)
     if not series.points:
         reason = "no usable serum or plasma creatinine result in the reviewed period"
         return AkiReview(record, source, reasons=(reason,))
+    before_period = _before_period(series)
     assessments = tuple(
-        _assess(index, series, supplied, paginated=record.paginated)
+        _assess(index, series, supplied, before_period, paginated=record.paginated)
         for index in range(len(series.points))
     )
     highest = max(item.stage for item in assessments)
     latest = assessments[-1]
     reasons = [] if highest else list(latest.reasons)
-    if any(item.possible_stage > max(highest, item.stage) for item in assessments):
+    # The latest result already explains itself when nothing was met.
+    undated = assessments if highest else assessments[:-1]
+    if any(item.possible_stage > max(highest, item.stage) for item in undated):
         reasons.append(
             "a result may meet a higher stage, but a date without a time cannot prove it"
             if highest
-            else "a result may meet the criteria, but a date without a time cannot prove it"
+            else "an earlier result may meet the criteria, but a date without a time cannot "
+            "prove it"
         )
     hidden = sum(
         item.may_hide_result
@@ -313,6 +349,8 @@ def review_aki(series: Series, record: PatientRecord, supplied: Baseline | None)
             if highest
             else f"{hidden} skipped result(s) could be newer than the latest usable one"
         )
+    if highest and any(item.cut_off for item in assessments):
+        reasons.append(_CUT_OFF)
     if highest and record.paginated:
         reasons.append(_PAGINATED)
     if any(

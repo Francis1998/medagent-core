@@ -234,8 +234,7 @@ def _problem(
     if converted is None:
         return "unsupported_unit", "unit missing or not convertible"
     value, in_umol = converted
-    shown_value = reported(analyte, value)
-    if value <= 0 or not analyte.minimum <= shown_value <= analyte.maximum:
+    if not analyte.minimum <= reported(analyte, value) <= analyte.maximum:
         return "out_of_range", (
             f"not a plausible result: outside {analyte.minimum} to {analyte.maximum} {analyte.unit}"
         )

@@ -223,6 +223,12 @@ def test_analytes_without_a_verified_figure_get_plain_change_only(name: str) -> 
     assert change["rcv"]["citation"] is None
 
 
+def test_a_vanishing_number_is_not_a_result_and_never_overflows_the_percent_change() -> None:
+    result = series("alt", lab("alt", 1e-308), lab("alt", 30, T2))
+    assert result["skipped_by_reason"] == {"out_of_range": 1}
+    json.dumps(result, allow_nan=False)
+
+
 def test_the_overall_change_spans_the_series() -> None:
     result = series(
         "platelets", lab("platelets", 200), lab("platelets", 80, T2), lab("platelets", 100, T3)
