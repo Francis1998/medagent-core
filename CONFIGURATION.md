@@ -10,7 +10,7 @@ All configuration is managed through environment variables loaded from a `.env` 
 |---|---|---|
 | `OPENAI_API_KEY` | Recommended | OpenAI API key (GPT-6.2 Sol) |
 | `ANTHROPIC_API_KEY` | Recommended | Anthropic API key (Claude Opus 5.5 by default) |
-| `GOOGLE_API_KEY` | Optional | Google AI Studio key (Gemini 4 Neon; Neon and Carbon need a paid-tier key) |
+| `GOOGLE_API_KEY` | Optional | Google AI Studio key (Gemini 4 Neon; Neon and Carbon need a paid-tier key; [no patient data on the free tier](#gemini-api-tiers-and-patient-data)) |
 | `KIMI_API_KEY` | Optional | Kimi/Moonshot API key (Kimi K3.1 Pro) |
 
 These keys are optional for the MCP demo, CDS Hooks, calculators and trial pre-screening: those
@@ -33,7 +33,7 @@ The example shows why a provider can appear in `llm_routed` even when its answer
 | `KIMI_BASE_URL` | `https://api.moonshot.ai/v1` | Kimi OpenAI-compatible endpoint (`https://api.moonshot.cn/v1` for mainland China accounts) |
 | `LLM_MAX_OUTPUT_TOKENS` | `32768` | Completion budget per call, **including reasoning/thinking tokens** |
 
-### Why these defaults (verified 2026-12-22)
+### Why these defaults (verified 2026-12-24)
 
 Every alternative below gets the same request shaping as its provider's default (see
 [Sampling-parameter compatibility](#sampling-parameter-compatibility)); set it with the matching
@@ -43,7 +43,7 @@ Every alternative below gets the same request shaping as its provider's default 
 |---|---|---|---|
 | OpenAI | `gpt-6.2-sol` | OpenAI's go-to model for everyday work, from coding to powering agents at scale (released 2026-11-17); supersedes `gpt-6.1-sol` at the same price ($2 / $10), a quarter of GPT-6.3 Astra's; 1,050,000-token context, 128,000 max output; Chat Completions without tools is supported | `gpt-6.3-astra` (current frontier flagship for the hardest work, $8 / $40, 1.05M context / 128K output, persistent reasoning on Responses API; supersedes `gpt-6.2-astra` and `gpt-6-astra`), `gpt-6.1-terra` ($1 / $5) and `gpt-6-luna` ($0.10 / $0.50) for faster, cheaper calls; `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` ($10 / $50) remain available — [models](https://developers.openai.com/api/docs/models), [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) |
 | Anthropic | `claude-opus-5-5` | Keep existing deployments on their configured retention terms ($4 / $20) | `claude-opus-5-6` (opt-in, $4 / $20), `claude-fable-5-2` ($8 / $40), `claude-sonnet-5-6` ($2 / $10), `claude-haiku-5-5` (from $0.10 / $0.50) — [models](https://platform.claude.com/docs/en/models/overview), [Opus 5.6 migration guide](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) |
-| Google | `gemini-4-neon` | Replaces the deprecated `gemini-4-argon`, which medagent chose for flagship reasoning with fewer thinking tokens per turn than Carbon. For that goal Google points Argon users to Neon: quality close to Carbon with faster responses and a lower token spend per turn (GA 2026-11-18; $3 / $15, below Carbon's $4 / $20; paid tier only; 1,048,576-token context) | `gemini-4-carbon` (strongest reasoning and Google's direct replacement for Argon; $4 / $20 / $0.20 cached since the introductory $2 / $10 ended on 2026-11-30; more thinking per turn), `gemini-4-hydrogen` (fast Gemini 4 and the lower-latency choice, $1.50 / $7.50), `gemini-3.8-flash` (previous-generation Flash, $0.75 / $3.75 through 2026-12-31, then $1.50 / $7.50); `gemini-4-argon` still works but is [deprecated](#gemini-4-argon-deprecation-2026-12-01) — [models](https://aistudio.google.com/docs/models), [Neon](https://aistudio.google.com/docs/models/gemini-4-neon), [Hydrogen](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen), [deprecations](https://aistudio.google.com/docs/deprecations), [pricing](https://aistudio.google.com/docs/pricing) |
+| Google | `gemini-4-neon` | Replaces the deprecated `gemini-4-argon`, which medagent chose for flagship reasoning with fewer thinking tokens per turn than Carbon. For that goal Google points Argon users to Neon: quality close to Carbon with faster responses and a lower token spend per turn (GA 2026-11-18; $3 / $15, below Carbon's $4 / $20; paid tier only; 1,048,576-token context) | `gemini-4-carbon` (strongest reasoning and Google's direct replacement for Argon; $4 / $20 / $0.20 cached since the introductory $2 / $10 ended on 2026-11-30; more thinking per turn), `gemini-helium` (the lower-latency choice, GA 2026-12-18, $1.50 / $7.50), `gemini-4-hydrogen` (Helium's predecessor at the same price; still works), `gemini-3.8-flash` (previous-generation Flash, $0.75 / $3.75 through 2026-12-31, then $1.50 / $7.50); `gemini-4-argon` still works but is [deprecated](#gemini-4-argon-deprecation-2026-12-01) — [models](https://aistudio.google.com/docs/models), [Neon](https://aistudio.google.com/docs/models/gemini-4-neon), [Helium](https://aistudio.google.com/docs/whats-new-gemini-helium), [deprecations](https://aistudio.google.com/docs/deprecations), [pricing](https://aistudio.google.com/docs/pricing) |
 | Kimi | `kimi-k3.1-pro` | Kimi's flagship ($2 / $10, 1,048,576-token context); the K2 series closed to new users on 2026-10-31 and retires by the end of December 2026 | `kimi-k3.1-pro-highspeed` (2–3× faster, $4 / $20), `kimi-k3` ($3 / $15) — [quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md), [pricing](https://platform.kimi.ai/docs/pricing/chat.md) |
 
 Prices are per 1M input / output tokens from the linked provider pages and change over time.
@@ -58,7 +58,7 @@ the output rate for the whole request, and Batch costs half of Standard. `gpt-6.
 `gpt-6-astra` remain available if you need to pin the previous models.
 
 Gemini 4 Neon (`GOOGLE_MODEL=gemini-4-neon`), the Google default since 2026-12-06, sits between
-Hydrogen and Carbon. It is paid tier only (output prices include thinking tokens; Batch and Flex
+Helium and Carbon. It is paid tier only (output prices include thinking tokens; Batch and Flex
 $1.50 / $7.50; implicit context caching only, at $0.15 per 1M cached tokens, and since 2026-12-04
 Gemini 4 implicit caches can persist on SSD for up to 12 hours at no extra fee), so with a
 free-tier key its calls fail and the router falls back to the next provider. medagent sends no
@@ -71,14 +71,34 @@ offered); its 65,536-token synchronous output cap is twice the default `LLM_MAX_
 The Claude API rejects ineligible Opus 5.6 requests with HTTP 400. An existing
 `ANTHROPIC_MODEL=claude-opus-5-5` pin stays in effect; the router's fallback order is unchanged.
 
-For a faster Gemini, set `GOOGLE_MODEL=gemini-4-hydrogen`. Google recommends it as the upgrade from Gemini 3.8
-Flash and reports more than 5× fewer fabricated claims, which matters because the Gemini slot also
-answers differential diagnoses whenever Claude and OpenAI are unavailable. It therefore replaces
-`gemini-3.8-flash` as the documented lower-latency option. medagent sends no `thinking_level`, so
-Hydrogen runs at its default `high`; Google still rates it Fast.
-`gemini-3.8-flash` keeps working and costs half as much until its price rises to Hydrogen's on
-2027-01-01. Hydrogen also has a free tier, but Google may use free-tier prompts to improve its
-products, so use a paid key for research data.
+For a faster Gemini, set `GOOGLE_MODEL=gemini-helium`. Google released
+[Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-helium) on 2026-12-18 as the
+successor to Gemini 4 Hydrogen at the same price, and reports better speed and output efficiency.
+`GOOGLE_MODEL=gemini-4-hydrogen` still works, and Google lists no shutdown date for it.
+
+- medagent sends no `thinking_level`, so Helium runs at its default `high`. It also offers
+  `minimal`, `low`, `medium` and `xhigh`, which medagent has no setting for.
+- Its default output cap is 65,536 tokens per request, twice the default `LLM_MAX_OUTPUT_TOKENS`.
+  Input, thinking and output share one 1,048,576-token window.
+- The default stays `gemini-4-neon`: the Gemini slot also answers differential diagnoses when
+  Claude and OpenAI are unavailable, and Google positions Neon above Helium for complex work.
+- `gemini-3.8-flash` keeps working and costs half as much until its price rises to Helium's on
+  2027-01-01.
+
+### Gemini API tiers and patient data
+
+Do not send patient data to Gemini on the free tier (a `GOOGLE_API_KEY` whose project has no active
+billing account), even after de-identification. Helium, Hydrogen and the Flash models accept such
+keys, so a working call does not show that the key is paid. Under the
+[Gemini API terms](https://ai.google.dev/gemini-api/terms#unpaid-services), Google uses free-tier
+prompts and answers to improve its products, human reviewers may read them, and users are told not
+to submit sensitive, confidential or personal information. (In the EEA, Switzerland and the UK the
+paid-tier data terms apply to free use as well.) Use the free tier for synthetic cases only.
+
+On the paid tier Google does not use prompts or answers to improve its products, but it logs them
+for a limited time to detect abuse. A paid key alone does not make it acceptable to send patient
+data: that needs your organization's approval and agreements. The same terms prohibit using the
+API in clinical practice or to give medical advice.
 
 If you pin an older Claude model, move now: Claude Sonnet 4.5 (`claude-sonnet-4-5-20250929`,
 `claude-sonnet-4-5`) was retired on 2026-11-30, so requests to it return an error, and Claude Opus
@@ -172,7 +192,7 @@ Current reasoning models fix or reject sampling parameters, so each adapter shap
 per model (`accepts_temperature()` in `src/medagent/llm/adapters.py`): the clinical
 `temperature=0.1` is sent only where the provider allows it, and no adapter ever sends `top_p`,
 `top_k`, `logprobs` or `top_logprobs`. Model families are matched on the final path segment of the
-id, so a resource name such as `models/gemini-4-hydrogen` is shaped like `gemini-4-hydrogen`. Apart
+id, so a resource name such as `models/gemini-helium` is shaped like `gemini-helium`. Apart
 from the OpenAI [healthcare model configurations](#openai-healthcare-model-configurations-opt-in)
 (reasoning effort `medium` on the Responses API), no adapter sends a thinking or reasoning-effort
 setting, so each model keeps its default. The
@@ -184,7 +204,7 @@ sampling-parameter `400`.
 |---|---|---|
 | Claude (every model) | `400` for `temperature`, `top_p` or `top_k` on every model since API version 2026-10-21. Claude Opus 5.6, Sonnet 5.6 and Fable 5.2 use always-on adaptive thinking; `output_config.effort` controls effort | never sent; `thinking` is omitted too |
 | OpenAI GPT-5+/o-series | `temperature`, `top_p`, `top_logprobs` (and `logprobs` on Chat Completions) rejected unless reasoning effort is `none`. GPT-6.2 Sol / GPT-6.2 Astra reject `none` (OpenAI: use `low` instead of `none` or `minimal`), so they never accept these parameters; GPT-6.1 Sol / GPT-6 Astra support only `low`…`max`, GPT-6.1 Terra / GPT-6 Luna accept `none` | omitted (no `reasoning_effort` is sent, so the model default applies); budget sent as `max_completion_tokens`. Healthcare configurations: Responses API with `reasoning.effort` `medium` and `max_output_tokens` |
-| Gemini 3.x / Gemini 4 (incl. `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen` and the deprecated `gemini-4-argon`) | Google says to remove `temperature`, `top_p` and `top_k`; if provided they are ignored. Default thinking level is `medium` on Carbon (and Argon) and `high` on Neon and Hydrogen (Hydrogen rejects `minimal`; Neon offers `low` to `xhigh`) | omitted; no thinking config is sent |
+| Every Gemini model after 2.x (incl. `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen`, the deprecated `gemini-4-argon` and aliases such as `gemini-flash-latest`) | Google says to remove `temperature`, `top_p` and `top_k`; in-range `temperature` and `top_p` values are ignored. Default thinking level is `medium` on Carbon (and Argon) and `high` on Neon, Helium and Hydrogen (Helium offers `minimal` to `xhigh`; Neon and Hydrogen `low` to `xhigh`) | omitted; no thinking config is sent |
 | Kimi K2.6 / K2.7 / K3 series | `temperature` is fixed (`1.0`; `kimi-k2.6` uses `0.6` with thinking off); other values return an error (`reasoning_effort` `low`/`high`/`max` is the K3 knob) | omitted |
 | Older models (e.g. `gpt-4.1`, Gemini 2.5) | Accept sampling parameters. From 2026-12-01 Google serves `gemini-2.5-pro` requests with `gemini-3.8-flash` (and `gemini-2.5-flash` with `gemini-3.5-flash-lite`), which ignore the temperature. Kimi's `moonshot-v1` and original K2 preview models are already retired | `temperature=0.1` |
 
@@ -195,7 +215,7 @@ Sources: Anthropic [sampling parameters](https://platform.claude.com/docs/en/bui
 [GPT-6 unsupported parameters](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md)
 and [Using GPT-6.2](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra);
 Google [Gemini 4 Neon](https://aistudio.google.com/docs/whats-new-gemini-4-neon),
-[Gemini 4 Hydrogen migration checklist](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen#migration-checklist),
+[Gemini Helium migration checklist](https://aistudio.google.com/docs/whats-new-gemini-helium#migration-checklist),
 [latest models](https://aistudio.google.com/docs/latest-model) and
 [Gemini 2.5 routing](https://aistudio.google.com/docs/models#gemini-25-pro); Kimi
 [parameter reference](https://platform.kimi.ai/docs/api/models-overview).
@@ -203,7 +223,7 @@ Google [Gemini 4 Neon](https://aistudio.google.com/docs/whats-new-gemini-4-neon)
 Reasoning and thinking tokens count against the completion budget, so `LLM_MAX_OUTPUT_TOKENS`
 defaults to 32,768. Google recommends at least that for Gemini 4 Carbon (which serves
 `gemini-4-argon` requests from 2026-12-15), and it is also Carbon's per-hop cap for non-streaming
-calls (Neon and Hydrogen: 65,536), so a default request completes in one hop; GPT-6.2 Sol and Astra
+calls (Neon, Helium and Hydrogen: 65,536), so a default request completes in one hop; GPT-6.2 Sol and Astra
 allow up to 128,000 output tokens. Lower it only for older models with smaller output limits.
 Claude calls pass `AGENT_REASONING_TIMEOUT` as an explicit client timeout, which the Anthropic SDK
 requires before it accepts a non-streaming budget this large; Gemini calls have no client timeout

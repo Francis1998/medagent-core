@@ -87,7 +87,7 @@ This exercises internal text routing, not a user-facing report. Keep the
 
 ## Provider names versus project defaults
 
-The provider pages below were checked on 2026-12-22 (Pacific time). They describe hosted
+The provider pages below were checked on 2026-12-24 (Pacific time). They describe hosted
 models, not a support guarantee. The [project defaults and overrides](../CONFIGURATION.md#llm-model-overrides)
 and [adapter tests](../tests/unit/llm/test_adapters.py) describe what this checkout configures
 and tests. This offline check verifies neither live model access nor SDK compatibility.
@@ -96,5 +96,5 @@ and tests. This offline check verifies neither live model access nor SDK compati
 | --- | --- | --- |
 | [OpenAI: GPT-6.3 Astra](https://developers.openai.com/api/docs/models) | `gpt-6.2-sol` | `gpt-6.3-astra` |
 | [Anthropic: Claude Opus 5.6 and Fable 5.2](https://platform.claude.com/docs/en/models/overview) | `claude-opus-5-5` | `claude-opus-5-6`, `claude-fable-5-2` (check retention terms first) |
-| [Google: Gemini 4 Carbon and Neon](https://ai.google.dev/gemini-api/docs/models) | `gemini-4-neon` | `gemini-4-carbon` |
+| [Google: Gemini 4 Carbon, Neon and Helium](https://ai.google.dev/gemini-api/docs/models) | `gemini-4-neon` | `gemini-4-carbon`, `gemini-helium` |
 | [Kimi: K3.1 Pro](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md) | `kimi-k3.1-pro` | `kimi-k3.1-pro-highspeed` |
