@@ -617,9 +617,11 @@ def evaluate_care_gaps(
             )
         )
     elif 50 <= age <= 80:
+        # SNOMED CT 401201003 is pack-years. LOINC 8663-7 is current packs per day, a different
+        # quantity: it needs the smoking duration too, so it is not used here.
         py_id, pack_years, _ = _latest_numeric_observation(
             observations,
-            codes=frozenset({"8663-7", "401201003"}),
+            codes=frozenset({"401201003"}),
             keywords=("pack-year", "pack year"),
             as_of=ref_date,
         )
