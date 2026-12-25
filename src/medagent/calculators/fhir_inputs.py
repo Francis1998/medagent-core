@@ -337,6 +337,10 @@ class ObservationRecord:
     reference_high_state: str = "none"
     encounter: str | None = None
     attributed: bool = True
+    # Which Bundle entry the reading came from, and that entry's fullUrl (else the raw
+    # resource id). Only for recognising repeats: never output or logged.
+    entry_index: int = -1
+    identity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -642,16 +646,22 @@ def _read(bundle: Mapping[str, Any], as_of: datetime) -> PatientRecord:
     # listed under the matching inputs (never used), and a Condition among them stops
     # problem_list_complete from proving an absence.
     subjectless = 0
-    for entry in entries:
+    for index, entry in enumerate(entries):
         resource = entry.get("resource", {})
         resource_type = resource.get("resourceType")
         attributed = _attributed(resource)
         if not attributed:
             subjectless += 1
         if resource_type == "Observation":
+            identity = entry.get("fullUrl") or resource.get("id")
             for reading in reader.observations(resource):
                 record.observations.setdefault(reading.code, []).append(
-                    reading if attributed else replace(reading, attributed=False)
+                    replace(
+                        reading,
+                        attributed=attributed,
+                        entry_index=index,
+                        identity=identity if isinstance(identity, str) else None,
+                    )
                 )
         elif resource_type == "Condition":
             condition = reader.condition(resource)

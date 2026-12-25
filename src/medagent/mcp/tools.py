@@ -44,6 +44,8 @@ from medagent.extraction.fhir_parser import (
     parse_fhir_bundle,
     sanitise_clinical_text,
 )
+from medagent.labs.schema import LAB_TRENDS_INPUT_SCHEMA as _LAB_TRENDS_INPUT
+from medagent.labs.schema import LAB_TRENDS_OUTPUT_SCHEMA as _LAB_TRENDS_OUTPUT
 from medagent.llm.validator import redact_prohibited_language
 from medagent.logging_config import get_logger
 from medagent.mcp.schema import validate
@@ -1787,6 +1789,19 @@ def _check_calculator_readiness(arguments: dict[str, Any]) -> ToolOutput:
     return ToolOutput(readiness.structured(), readiness.summary())
 
 
+def _review_lab_trends(arguments: dict[str, Any]) -> ToolOutput:
+    """Review one patient's repeated lab results over time."""
+    # Imported on use: medagent.labs.review reuses this module's FHIR path.
+    from medagent.calculators.fhir_inputs import FhirCalculatorInputError
+    from medagent.labs.review import review_lab_trends_request
+
+    try:
+        review = review_lab_trends_request(arguments)
+    except FhirCalculatorInputError as exc:
+        raise ToolInputError(str(exc)) from None
+    return ToolOutput(review.structured(), review.summary())
+
+
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="calculate_from_fhir",
@@ -1944,6 +1959,24 @@ TOOLS: tuple[ToolSpec, ...] = (
         input_schema=_MEDREC_INPUT,
         output_schema=_MEDREC_OUTPUT,
         handler=_reconcile_medications,
+    ),
+    ToolSpec(
+        name="review_lab_trends",
+        title="Review repeated lab results over time",
+        description=(
+            "Build one time series per analyte (creatinine, potassium, sodium, hemoglobin, "
+            "platelets, ALT, HbA1c) from LOINC-coded Observations in one patient's FHIR R4 "
+            "Bundle, with provenance and a reason for every skipped reading. Creatinine is "
+            "staged by the KDIGO 2012 creatinine criteria only (urine output and dialysis are "
+            "not assessed), against a supplied baseline or the lowest result in the preceding "
+            "7 days; a question the data cannot answer is insufficient_data, never 'no acute "
+            "kidney injury'. The last change is compared with a reference change value for "
+            "analytes with a cited variation figure. Never a diagnosis or a treatment "
+            "recommendation. RESEARCH USE ONLY."
+        ),
+        input_schema=_LAB_TRENDS_INPUT,
+        output_schema=_LAB_TRENDS_OUTPUT,
+        handler=_review_lab_trends,
     ),
     ToolSpec(
         name="run_calculator",

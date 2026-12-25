@@ -9,6 +9,7 @@ Provides these endpoints:
   POST /cds-services/{id}/feedback    — CDS Hooks card feedback
   POST /trials/eligibility            — research-only clinical-trial eligibility pre-screen
   POST /medication-reconciliation     — research-only medication reconciliation
+  POST /labs/trends                   — research-only review of repeated lab results
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from medagent.agent.state_machine import ClinicalAgentStateMachine
 from medagent.api import calculators as calculators_api
 from medagent.api import care_gaps as care_gaps_api
 from medagent.api import cds_hooks
+from medagent.api import labs as labs_api
 from medagent.api import medrec as medrec_api
 from medagent.api import trials as trials_api
 from medagent.api.schemas import (
@@ -151,6 +153,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await cds_hooks.drain_audit_writes()
         await trials_api.drain_audit_writes()
         await medrec_api.drain_audit_writes()
+        await labs_api.drain_audit_writes()
         logger.info("medagent_shutdown")
 
 
@@ -232,6 +235,7 @@ app.include_router(trials_api.router)
 app.include_router(calculators_api.router)
 app.include_router(care_gaps_api.router)
 app.include_router(medrec_api.router)
+app.include_router(labs_api.router)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["Operations"])
