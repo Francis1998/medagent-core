@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from medagent.care_gaps.labels import find_diabetes, names_completed_test
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
 CareGapStatus = Literal["due", "up_to_date", "missing_data", "not_applicable"]
@@ -189,10 +190,11 @@ def _matches_any(
     codes: frozenset[str],
     keywords: tuple[str, ...],
 ) -> bool:
-    found_codes, text = _concept_tokens(resource.get(concept_field))
+    concept = resource.get(concept_field)
+    found_codes, _ = _concept_tokens(concept)
     if found_codes & codes:
         return True
-    return any(kw in text for kw in keywords)
+    return names_completed_test(concept, keywords)
 
 
 def _latest_match(
@@ -245,24 +247,6 @@ def _latest_numeric_observation(
         if best[0] is None or (dt is not None and (best[2] is None or dt > best[2])):
             best = (rid, float(val), dt)
     return best
-
-
-def _has_condition(
-    conditions: Sequence[tuple[str, dict[str, Any]]],
-    *,
-    codes: frozenset[str],
-    keywords: tuple[str, ...],
-) -> list[str]:
-    matched: list[str] = []
-    for rid, cond in conditions:
-        clinical = cond.get("clinicalStatus")
-        if isinstance(clinical, dict):
-            c_codes, _ = _concept_tokens(clinical)
-            if c_codes & {"resolved", "inactive", "remission"}:
-                continue
-        if _matches_any(cond, concept_field="code", codes=codes, keywords=keywords):
-            matched.append(rid)
-    return matched
 
 
 def _window_finding(
@@ -688,11 +672,8 @@ def evaluate_care_gaps(
         )
 
     # 5. Diabetes monitoring (ADA) OR Prediabetes/T2DM screening (USPSTF)
-    dm_conds = _has_condition(
-        conditions,
-        codes=frozenset({"44054006", "73211009", "e11", "e11.9", "e10", "e10.9"}),
-        keywords=("diabetes",),
-    )
+    diabetes = find_diabetes(conditions)
+    warnings.extend(diabetes.warnings)
     a1c_id, a1c_dt = _latest_match(
         observations,
         concept_field="code",
@@ -700,28 +681,32 @@ def evaluate_care_gaps(
         keywords=("hba1c", "hemoglobin a1c", "a1c"),
         as_of=ref_date,
     )
-    if dm_conds:
+    if diabetes.condition_ids:
         ada_cite = GuidelineCitation(
             authority="ADA",
             grade="A",
             title="Standards of Care in Diabetes — Glycemic Monitoring",
             url="https://diabetesjournals.org/care/standards-of-care",
         )
-        findings.append(
-            _window_finding(
-                measure_id="ada_diabetes_hba1c",
-                name="Diabetes glycemic monitoring (HbA1c)",
-                category="cardiometabolic",
-                priority="high",
-                best_id=a1c_id,
-                best_date=a1c_dt,
-                lookback_years=1,
-                as_of=ref_date,
-                action="Order HbA1c measurement (at least annually; every 3-6m if uncontrolled).",
-                citation=ada_cite,
-                extra_evidence=dm_conds,
-            )
+        monitoring = _window_finding(
+            measure_id="ada_diabetes_hba1c",
+            name="Diabetes glycemic monitoring (HbA1c)",
+            category="cardiometabolic",
+            priority="high",
+            best_id=a1c_id,
+            best_date=a1c_dt,
+            lookback_years=1,
+            as_of=ref_date,
+            action="Order HbA1c measurement (at least annually; every 3-6m if uncontrolled).",
+            citation=ada_cite,
+            extra_evidence=diabetes.condition_ids,
         )
+        if diabetes.past_only:
+            note = "Diabetes is recorded as past; HbA1c is still advised at least yearly."
+            monitoring = monitoring.model_copy(
+                update={"rationale": f"{monitoring.rationale} {note}"}
+            )
+        findings.append(monitoring)
     else:
         dm_cite = GuidelineCitation(
             authority="USPSTF",
