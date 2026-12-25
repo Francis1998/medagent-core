@@ -67,7 +67,7 @@ def _sample_female_bundle() -> dict[str, Any]:
                     "resourceType": "Observation",
                     "id": "obs-packyears",
                     "status": "final",
-                    "code": {"coding": [{"code": "8663-7", "display": "Pack-years"}]},
+                    "code": {"coding": [{"code": "401201003", "display": "Pack-years"}]},
                     "valueQuantity": {"value": 30, "unit": "pack-years"},
                     "effectiveDateTime": "2026-01-10",
                 }
@@ -131,6 +131,68 @@ def test_evaluate_care_gaps_identifies_due_up_to_date_and_ignores_invalidated() 
     assert len(cards) == report.due_count
     assert all(card["indicator"] in {"warning", "info"} for card in cards)
     assert all(MANDATORY_DISCLAIMER in card["detail"] for card in cards)
+
+
+def _smoking_observation(
+    resource_id: str, system: str, code: str, display: str, value: float, unit: str, day: str
+) -> dict[str, Any]:
+    return {
+        "resourceType": "Observation",
+        "id": resource_id,
+        "status": "final",
+        "code": {"coding": [{"system": system, "code": code, "display": display}]},
+        "valueQuantity": {"value": value, "unit": unit},
+        "effectiveDateTime": day,
+    }
+
+
+@pytest.mark.parametrize(
+    ("pack_years_recorded", "status", "evidence", "lung_cards"),
+    [(False, "missing_data", [], 0), (True, "due", ["Observation/pack-years"], 1)],
+)
+def test_packs_per_day_are_not_read_as_pack_years(
+    pack_years_recorded: bool, status: str, evidence: list[str], lung_cards: int
+) -> None:
+    """LOINC 8663-7 is current packs per day, so it cannot rule out LDCT screening.
+
+    A newer 1.5 packs/day used to override a recorded 45 pack-years: "Recorded smoking history
+    (1.5 pack-years) is below 20", status ``not_applicable`` and no card.
+    """
+    observations = [
+        _smoking_observation(
+            "packs-per-day",
+            "http://loinc.org",
+            "8663-7",
+            "Cigarettes smoked current (pack per day) - Reported",
+            1.5,
+            "{#}/d",
+            "2026-06-01",
+        )
+    ]
+    if pack_years_recorded:
+        observations.append(
+            _smoking_observation(
+                "pack-years",
+                "http://snomed.info/sct",
+                "401201003",
+                "Cigarette pack-years (observable entity)",
+                45,
+                "pack-years",
+                "2025-01-10",
+            )
+        )
+    patient = {"resourceType": "Patient", "id": "p1", "birthDate": "1964-05-10", "gender": "male"}
+    bundle = {
+        "resourceType": "Bundle",
+        "entry": [{"resource": resource} for resource in (patient, *observations)],
+    }
+
+    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+    lung = next(f for f in report.findings if f.measure_id == "uspstf_lung_cancer")
+
+    assert (lung.status, lung.evidence_resource_ids) == (status, evidence), lung.rationale
+    cards = [card for card in to_cds_cards(report) if "Lung cancer" in card["summary"]]
+    assert len(cards) == lung_cards
 
 
 def test_missing_patient_reports_missing_data_and_invalid_bundle_raises() -> None:
