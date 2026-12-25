@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from medagent.api.main import app
-from medagent.care_gaps import CareGapFinding, evaluate_care_gaps, to_cds_cards
+from medagent.care_gaps import CareGapFinding, CareGapReport, evaluate_care_gaps, to_cds_cards
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
 
@@ -359,3 +359,213 @@ def test_not_yet_due_is_counted_in_the_report() -> None:
         + report.missing_data_count
         + report.not_applicable_count
     )
+
+
+_ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
+_SNOMED = "http://snomed.info/sct"
+
+
+def _condition(
+    text: str | None = None,
+    coding: tuple[str, str, str | None] | None = None,
+    clinical: str = "active",
+    verification: str = "confirmed",
+) -> dict[str, Any]:
+    code: dict[str, Any] = {} if text is None else {"text": text}
+    if coding is not None:
+        system, value, display = coding
+        code["coding"] = [{"system": system, "code": value, "display": display}]
+    return {
+        "resourceType": "Condition",
+        "id": "c1",
+        "clinicalStatus": {"coding": [{"code": clinical}]},
+        "verificationStatus": {"coding": [{"code": verification}]},
+        "code": code,
+    }
+
+
+def _report_for(*resources: dict[str, Any]) -> CareGapReport:
+    patient = {"resourceType": "Patient", "id": "p1", "birthDate": "1950-05-10", "gender": "male"}
+    entries = [{"resource": resource} for resource in (patient, *resources)]
+    return evaluate_care_gaps(
+        {"resourceType": "Bundle", "entry": entries}, as_of=date(2026, 12, 13)
+    )
+
+
+@pytest.mark.parametrize(
+    ("condition", "reason"),
+    [
+        (_condition("Family history of diabetes mellitus"), "family history"),
+        (_condition("Diabetes mellitus (family history)"), "family history"),
+        (_condition("Mother with type 2 diabetes"), "family history"),
+        (_condition("Family history of hypertension, diabetes"), "family history"),
+        (_condition("Diabetes", (_ICD10, "Z83.3", None)), "code Z83.3"),
+        (_condition("Diabetes", (_SNOMED, "160303001", None)), "code 160303001"),
+        (_condition("Diabetes", (_SNOMED, "1", "Family history: Diabetes")), "family history"),
+        (_condition("At risk for type 2 diabetes"), "risk"),
+        (_condition("Diabetes risk"), "risk"),
+        (_condition("No history of hypertension or diabetes"), "negated"),
+        (_condition("Obesity without type 2 diabetes"), "negated"),
+        (_condition(None, (_ICD10, "Z13.1", "Encounter for screening for diabetes")), "code Z13.1"),
+        (_condition("Diabetes mellitus screening"), "screening"),
+        (_condition("Type 2 diabetes ruled out"), "ruled out"),
+        (_condition("Suspected diabetes"), "unconfirmed"),
+        (_condition("Type 2 diabetes", verification="provisional"), "verificationStatus"),
+        (_condition(None, (_ICD10, "E11.9", None), verification="differential"), "verification"),
+        (_condition("Nephrogenic diabetes insipidus"), "diabetes insipidus"),
+        (_condition("Family: diabetes"), "family history"),
+        (_condition("Diabetes in father"), "family history"),
+        (_condition("no diabetes " * 100), "longer than"),
+    ],
+)
+def test_conditions_that_are_not_the_patients_diabetes(
+    condition: dict[str, Any], reason: str
+) -> None:
+    """Family history, risk, screening, negation and unconfirmed entries are not a diagnosis."""
+    report = _report_for(condition)
+
+    measures = {f.measure_id for f in report.findings}
+    assert "ada_diabetes_hba1c" not in measures
+    assert "uspstf_diabetes_screening" in measures
+    (warning,) = report.warnings
+    assert "Condition/c1" in warning
+    assert reason in warning
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        _condition("History of type 2 diabetes"),
+        _condition("History of type 2 diabetes", clinical="resolved"),
+        _condition("Type 2 diabetes in remission", clinical="remission"),
+        _condition(None, (_ICD10, "E11.65", None)),
+        _condition(None, (_SNOMED, "46635009", None)),
+        _condition("Type 2 diabetes, family history of heart disease"),
+        _condition("Family history of heart disease; type 2 diabetes"),
+        _condition("No known allergies, type 2 diabetes"),
+        _condition("Retinopathy without macular edema due to type 2 diabetes mellitus"),
+        _condition("Type 2 diabetes mellitus without complications"),
+        _condition("Non-insulin-dependent diabetes mellitus"),
+        _condition("Diabetes", (_SNOMED, "44054006", "Type 2 diabetes mellitus")),
+        _condition("Prediabetes"),
+        _condition("Screening for retinopathy in type 2 diabetes"),
+        _condition("Risk of hypoglycemia in type 2 diabetes"),
+        _condition("Family history of heart disease, patient has type 2 diabetes"),
+        _condition("Type 2 diabetes, family hx CAD"),
+        _condition("Type 2 diabetes, mother with breast cancer"),
+        _condition("Diabetes in pregnancy", (_ICD10, "E11.9", None), clinical="resolved"),
+    ],
+)
+def test_conditions_that_keep_the_yearly_hba1c_check(condition: dict[str, Any]) -> None:
+    """A recorded diagnosis counts whatever its clinical status or surrounding words."""
+    report = _report_for(condition)
+
+    finding = next(f for f in report.findings if f.measure_id == "ada_diabetes_hba1c")
+    assert (finding.status, finding.evidence_resource_ids) == ("due", ["Condition/c1"])
+    assert report.warnings == []
+
+
+@pytest.mark.parametrize("clinical", ["resolved", "remission", "inactive"])
+def test_past_diabetes_says_why_hba1c_is_still_checked(clinical: str) -> None:
+    report = _report_for(_condition("Type 2 diabetes", clinical=clinical))
+
+    finding = next(f for f in report.findings if f.measure_id == "ada_diabetes_hba1c")
+    assert "at least yearly" in finding.rationale
+
+
+def test_unconfirmed_status_given_only_as_text_is_not_counted() -> None:
+    condition = _condition("Type 2 diabetes")
+    condition["verificationStatus"] = {"text": "Provisional"}
+
+    (warning,) = _report_for(condition).warnings
+    assert "verificationStatus provisional" in warning
+
+
+def test_resolved_gestational_diabetes_is_still_not_counted() -> None:
+    report = _report_for(_condition("Gestational diabetes mellitus", clinical="resolved"))
+
+    assert "ada_diabetes_hba1c" not in {f.measure_id for f in report.findings}
+
+
+@pytest.mark.parametrize(
+    ("label", "measure_id", "status"),
+    [
+        ("Family history of high blood pressure", "uspstf_hypertension_bp", "due"),
+        ("Family history of hepatitis C", "uspstf_hepatitis_c", "due"),
+        ("No history of hepatitis C", "uspstf_hepatitis_c", "due"),
+        ("Hepatitis C risk assessment", "uspstf_hepatitis_c", "due"),
+        ("No prior history of colonoscopy", "uspstf_colorectal_cancer", "due"),
+        ("Family: hepatitis C", "uspstf_hepatitis_c", "due"),
+        ("Hepatitis C (family history)", "uspstf_hepatitis_c", "due"),
+        ("Family history of hypertension, hepatitis C", "uspstf_hepatitis_c", "due"),
+        ("No prior colonoscopy", "uspstf_colorectal_cancer", "due"),
+        ("Colonoscopy risk assessment", "uspstf_colorectal_cancer", "due"),
+        ("No hepatitis C antibody detected", "uspstf_hepatitis_c", "up_to_date"),
+        (
+            "Family history of colon cancer, screening colonoscopy",
+            "uspstf_colorectal_cancer",
+            "up_to_date",
+        ),
+        ("Hepatitis C virus Ab", "uspstf_hepatitis_c", "up_to_date"),
+        ("Colonoscopy, family history of colon cancer", "uspstf_colorectal_cancer", "up_to_date"),
+        ("No polyps on screening colonoscopy", "uspstf_colorectal_cancer", "up_to_date"),
+    ],
+)
+def test_history_and_risk_labels_are_not_completed_tests(
+    label: str, measure_id: str, status: str
+) -> None:
+    """An Observation about family history or risk does not show that the test was done."""
+    observation = {
+        "resourceType": "Observation",
+        "id": "o1",
+        "status": "final",
+        "code": {"text": label},
+        "effectiveDateTime": "2026-06-01",
+    }
+    patient = {"resourceType": "Patient", "id": "p1", "birthDate": "1960-05-10", "gender": "male"}
+    report = evaluate_care_gaps(
+        {"resourceType": "Bundle", "entry": [{"resource": patient}, {"resource": observation}]},
+        as_of=date(2026, 12, 13),
+    )
+
+    finding = next(f for f in report.findings if f.measure_id == measure_id)
+    assert finding.status == status
+
+
+def test_mammography_risk_assessment_is_not_a_mammogram() -> None:
+    bundle = _sample_female_bundle()
+    observation = {
+        "resourceType": "Observation",
+        "id": "o1",
+        "status": "final",
+        "code": {"text": "Mammography risk assessment"},
+        "effectiveDateTime": "2026-06-01",
+    }
+    bundle["entry"].append({"resource": observation})
+
+    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+
+    finding = next(f for f in report.findings if f.measure_id == "uspstf_breast_cancer")
+    assert finding.status == "due"
+
+
+def test_a_label_that_denies_the_test_outweighs_another_that_names_it() -> None:
+    code = {
+        "text": "No history of colonoscopy",
+        "coding": [{"system": "urn:local", "code": "C1", "display": "Colonoscopy"}],
+    }
+    observation = {
+        "resourceType": "Observation",
+        "id": "o1",
+        "status": "final",
+        "code": code,
+        "effectiveDateTime": "2026-06-01",
+    }
+    bundle = _sample_female_bundle()
+    bundle["entry"] = [e for e in bundle["entry"] if e["resource"]["id"] != "proc-colo"]
+    bundle["entry"].append({"resource": observation})
+
+    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+
+    finding = next(f for f in report.findings if f.measure_id == "uspstf_colorectal_cancer")
+    assert finding.status == "due"
