@@ -22,9 +22,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from medagent.care_gaps.pneumococcal import assess, read_doses
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
-CareGapStatus = Literal["due", "up_to_date", "missing_data", "not_applicable"]
+# "not_yet_due": a series is incomplete, but the minimum interval to the next dose has not passed.
+CareGapStatus = Literal["due", "not_yet_due", "up_to_date", "missing_data", "not_applicable"]
 CareGapPriority = Literal["high", "medium", "low"]
 CareGapCategory = Literal[
     "cancer_screening",
@@ -77,6 +79,7 @@ class CareGapReport(BaseModel):
     patient_sex: str | None
     total_measures: int
     due_count: int
+    not_yet_due_count: int = 0
     up_to_date_count: int
     missing_data_count: int
     not_applicable_count: int
@@ -1045,30 +1048,22 @@ def evaluate_care_gaps(
             )
         )
     elif age >= 50:
-        pn_id, pn_dt = _latest_match(
-            immunizations,
-            concept_field="vaccineCode",
-            codes=frozenset({"216", "327", "215", "133", "33"}),
-            keywords=("pneumococcal", "pcv20", "pcv21", "pcv15", "ppsv23"),
-            as_of=ref_date,
-        )
+        doses = read_doses(immunizations, as_of=ref_date)
+        pneumo = assess(doses, birth_date=patient.get("birthDate"), as_of=ref_date)
+        dated = [dose for dose in doses if dose.latest is not None]
+        last_dose = max(dated, key=lambda dose: dose.latest or date.min, default=None)
         findings.append(
             CareGapFinding(
                 measure_id="acip_pneumococcal",
                 name="Adult pneumococcal immunization",
                 category="immunization",
-                status="up_to_date" if pn_id else "due",
+                status=pneumo.status,
                 priority="medium",
-                rationale=(
-                    f"Pneumococcal vaccine recorded ({pn_dt.isoformat() if pn_dt else 'undated'})."
-                    if pn_id
-                    else "No adult pneumococcal vaccine (PCV20/PCV21/PCV15) recorded for age >= 50."
-                ),
-                recommended_action=(
-                    None if pn_id else "Administer PCV20 or PCV21 per CDC ACIP adult schedule."
-                ),
-                last_completed_date=pn_dt.isoformat() if pn_dt else None,
-                evidence_resource_ids=[pn_id] if pn_id else [],
+                rationale=pneumo.rationale,
+                recommended_action=pneumo.action,
+                last_completed_date=last_dose.recorded_date if last_dose else None,
+                next_due_date=pneumo.next_due.isoformat() if pneumo.next_due else None,
+                evidence_resource_ids=[dose.reference for dose in doses],
                 citation=pneumo_cite,
             )
         )
@@ -1087,7 +1082,7 @@ def evaluate_care_gaps(
 
     counts = {
         s: sum(1 for f in findings if f.status == s)
-        for s in ("due", "up_to_date", "missing_data", "not_applicable")
+        for s in ("due", "not_yet_due", "up_to_date", "missing_data", "not_applicable")
     }
     return CareGapReport(
         as_of=ref_date.isoformat(),
@@ -1095,6 +1090,7 @@ def evaluate_care_gaps(
         patient_sex=sex,
         total_measures=len(findings),
         due_count=counts["due"],
+        not_yet_due_count=counts["not_yet_due"],
         up_to_date_count=counts["up_to_date"],
         missing_data_count=counts["missing_data"],
         not_applicable_count=counts["not_applicable"],
