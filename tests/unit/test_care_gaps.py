@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from medagent.api.main import app
-from medagent.care_gaps import CareGapReport, evaluate_care_gaps, to_cds_cards
+from medagent.care_gaps import CareGapFinding, CareGapReport, evaluate_care_gaps, to_cds_cards
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
 
@@ -223,6 +223,142 @@ def test_care_gaps_http_endpoint_returns_report_and_cds_cards() -> None:
 
     bad = client.post("/care-gaps/evaluate", json={"fhir_bundle": {"resourceType": "Patient"}})
     assert bad.status_code == 400
+
+
+_PCV7, _PCV13, _PCV15, _PCV20, _PCV21, _PPSV23 = "100", "133", "215", "216", "327", "33"
+_UNSPECIFIED = "109"
+
+
+def _pneumococcal(
+    *doses: tuple[str | dict[str, Any], str | None], birth_date: str = "1958-05-10"
+) -> tuple[CareGapFinding, list[dict[str, Any]]]:
+    """Evaluate a patient, 68 years old by default, with these (CVX code, date) doses."""
+    entries: list[dict[str, Any]] = [
+        {"resourceType": "Patient", "id": "p1", "birthDate": birth_date, "gender": "male"}
+    ]
+    for index, (vaccine, day) in enumerate(doses):
+        cvx = {"system": "http://hl7.org/fhir/sid/cvx", "code": vaccine}
+        entries.append(
+            {
+                "resourceType": "Immunization",
+                "id": f"i{index}",
+                "status": "completed",
+                "vaccineCode": {"coding": [cvx]} if isinstance(vaccine, str) else vaccine,
+                **({"occurrenceDateTime": day} if day else {"occurrenceString": "unknown"}),
+            }
+        )
+    bundle = {"resourceType": "Bundle", "entry": [{"resource": entry} for entry in entries]}
+    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+    finding = next(f for f in report.findings if f.measure_id == "acip_pneumococcal")
+    return finding, [c for c in to_cds_cards(report) if "pneumococcal" in c["summary"]]
+
+
+@pytest.mark.parametrize(
+    ("doses", "status", "next_due", "text"),
+    [
+        ([], "due", None, "No adult pneumococcal vaccine"),
+        ([(_PCV7, "2005-01-01")], "due", None, "PCV7"),
+        ([(_PPSV23, "2024-05-20")], "due", "2025-05-20", "1 year after"),
+        ([(_PPSV23, "2025-12-13")], "due", "2026-12-13", "1 year after"),
+        ([(_PPSV23, "2025-12-14")], "not_yet_due", "2026-12-14", "1 year after"),
+        ([(_PPSV23, "2015-01-01"), (_PPSV23, "2026-06-01")], "not_yet_due", "2027-06-01", ""),
+        ([(_PCV13, "2016-03-01")], "due", "2017-03-01", "1 year after"),
+        ([(_PCV15, "2025-01-15")], "due", "2026-01-15", "1 year after"),
+        ([(_PCV15, "2026-06-01")], "not_yet_due", "2027-06-01", "1 year after"),
+        ([(_PCV15, "2024-01-15"), (_PPSV23, "2025-01-15")], "up_to_date", None, "complete"),
+        ([(_PPSV23, "2019-01-15"), (_PCV15, "2024-01-15")], "up_to_date", None, "complete"),
+        ([(_PCV15, "2025-01-15"), (_PPSV23, "2025-06-15")], "missing_data", None, "8 weeks"),
+        ([(_PCV20, "2023-01-15")], "up_to_date", None, "No further"),
+        ([(_PPSV23, "2019-01-15"), (_PCV21, None)], "up_to_date", None, "No further"),
+        ([(_PCV13, "2016-01-01"), (_PPSV23, "2017-01-01")], "due", "2022-01-01", "5 years"),
+        ([(_PCV13, "2023-01-01"), (_PPSV23, "2022-01-01")], "not_yet_due", "2028-01-01", "5 y"),
+        ([(_PCV13, "2016-01-01"), (_PPSV23, "2023-05-09")], "not_yet_due", "2028-05-09", "5 y"),
+        ([(_PCV13, "2016-01-01"), (_PPSV23, "2023-05-10")], "up_to_date", None, "shared clinical"),
+    ],
+)
+def test_pneumococcal_status_follows_the_vaccines_received(
+    doses: list[tuple[str, str]], status: str, next_due: str | None, text: str
+) -> None:
+    """Each history and interval in the CDC adult schedule notes for age 50 or older."""
+    finding, cards = _pneumococcal(*doses)
+
+    assert (finding.status, finding.next_due_date) == (status, next_due), finding.rationale
+    assert text in finding.rationale
+    assert finding.evidence_resource_ids == [f"Immunization/i{i}" for i in range(len(doses))]
+    assert len(cards) == (1 if status == "due" else 0)
+
+
+@pytest.mark.parametrize(
+    ("doses", "text"),
+    [
+        ([(_UNSPECIFIED, "2020-01-01")], "product"),
+        ([({"text": "Pneumococcal vaccine"}, "2020-01-01")], "product"),
+        ([(_PPSV23, "2020-01-01"), (_UNSPECIFIED, "2023-01-01")], "product"),
+        ([(_PPSV23, None)], "date"),
+        ([(_PCV13, None)], "date"),
+        ([(_PCV15, None)], "date"),
+        ([(_PCV15, "2024-01-01"), (_PPSV23, None)], "date"),
+        ([(_PCV13, "2016-01-01"), (_PPSV23, None)], "65"),
+        ([(_PCV13, "2016-01-01"), (_PPSV23, "2023")], "65"),
+        ([(_PPSV23, "2025")], "date"),
+    ],
+)
+def test_pneumococcal_unknown_product_or_date_is_missing_data(
+    doses: list[tuple[str | dict[str, Any], str | None]], text: str
+) -> None:
+    finding, cards = _pneumococcal(*doses)
+
+    assert finding.status == "missing_data", finding.rationale
+    assert text in finding.rationale
+    assert finding.recommended_action
+    assert cards == []
+
+
+def test_pneumococcal_partial_date_is_enough_when_every_possible_day_agrees() -> None:
+    finding, _ = _pneumococcal((_PPSV23, "2020"))
+
+    assert (finding.status, finding.last_completed_date) == ("due", "2020")
+
+
+@pytest.mark.parametrize(
+    ("label", "status"),
+    [
+        ("Pneumococcal polysaccharide vaccine, 23 valent", "due"),
+        ("Pneumovax 23", "due"),
+        ("PCV13", "due"),
+        ("Pneumococcal conjugate vaccine 20-valent (PCV20), polysaccharide CRM197", "up_to_date"),
+        ("Prevnar 20", "up_to_date"),
+        ("CAPVAXIVE", "up_to_date"),
+        ("Prevnar", "missing_data"),
+    ],
+)
+def test_pneumococcal_product_is_read_from_the_label(label: str, status: str) -> None:
+    finding, _ = _pneumococcal(({"text": label}, "2020-01-01"))
+
+    assert finding.status == status, finding.rationale
+
+
+def test_not_yet_due_is_counted_in_the_report() -> None:
+    bundle = _sample_female_bundle()
+    ppsv23 = {
+        "resourceType": "Immunization",
+        "id": "ppsv23",
+        "status": "completed",
+        "vaccineCode": {"coding": [{"code": _PPSV23}]},
+        "occurrenceDateTime": "2026-10-15",
+    }
+    bundle["entry"].append({"resource": ppsv23})
+
+    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+
+    assert report.not_yet_due_count == 1
+    assert report.total_measures == (
+        report.due_count
+        + report.not_yet_due_count
+        + report.up_to_date_count
+        + report.missing_data_count
+        + report.not_applicable_count
+    )
 
 
 _ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"
