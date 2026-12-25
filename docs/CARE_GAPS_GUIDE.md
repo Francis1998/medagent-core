@@ -28,6 +28,7 @@
 - **Invalidated resources excluded**: `status` in `{entered-in-error, cancelled, not-done}` and `verificationStatus` in `{entered-in-error, refuted}` are never counted as completed screenings.
 - **Deterministic reference date**: Pass `as_of` (`YYYY-MM-DD`) to reproduce exact lookback windows and `next_due_date` calculations across test runs and retrospective audits.
 - **Missing data stays explicit**: Missing `birthDate`, `gender`, `BMI`, or pack-year history produces `status: "missing_data"` rather than silently guessing.
+- **Pack-years, not packs per day**: The lung cancer rule reads Observations coded SNOMED CT `401201003` (cigarette pack-years, the code in the [US Core example](https://hl7.org/fhir/us/core/Observation-pack-years-example.html)) or labelled "pack-years". LOINC [`8663-7`](https://loinc.org/8663-7) is the current number of packs per day; it is ignored, because pack-years also depend on how long the person smoked.
 - **Per-gap FHIR provenance**: Every finding lists the exact `evidence_resource_ids` (`Procedure/...`, `Observation/...`, `Immunization/...`, `Condition/...`) that drove its status.
 - **HL7 CDS Hooks 2.0 ready**: Set `include_cds_cards: true` (or call `to_cds_cards(report)`) to render spec-compliant `patient-view` cards with mandatory disclaimers and guideline source links.
 

@@ -60,7 +60,7 @@ def run_demo() -> list[str]:
                     "resourceType": "Observation",
                     "id": "obs-packyears",
                     "status": "final",
-                    "code": {"coding": [{"code": "8663-7", "display": "Pack-years"}]},
+                    "code": {"coding": [{"code": "401201003", "display": "Pack-years"}]},
                     "valueQuantity": {"value": 30, "unit": "pack-years"},
                     "effectiveDateTime": "2026-01-10",
                 }
