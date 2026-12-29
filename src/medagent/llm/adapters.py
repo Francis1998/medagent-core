@@ -569,7 +569,8 @@ class KimiAdapter(BaseLLMAdapter):
                 {"role": "system", "content": sys_msg},
                 {"role": "user", "content": prompt},
             ],
-            "max_tokens": max_tokens or settings.llm_max_output_tokens,
+            # Moonshot deprecates ``max_tokens`` in favour of this field.
+            "max_completion_tokens": max_tokens or settings.llm_max_output_tokens,
         }
         if accepts_temperature(self.provider_name, self._model):
             request["temperature"] = temperature
