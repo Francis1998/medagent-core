@@ -94,12 +94,12 @@ async def test_bad_requests_are_4xx_without_echo(
     assert recorded_audit == []
 
 
-async def test_json_numbers_are_read_exactly() -> None:
+async def test_a_json_number_that_would_be_rounded_is_refused() -> None:
     """2.0999...9 is below 2.1, but the nearest binary float prints as 2.1."""
     text = json.dumps(body()).replace('"value": 2.1,', '"value": 2.09999999999999999,')
-    result = (await post(content=text)).json()
-    assert result["skipped_by_reason"]["unsupported_precision"] == 2
-    assert [item["value"] for item in result["results"]] == [1, 1.1, 124, 1.8]
+    response = await post(content=text)
+    assert response.status_code == 422
+    assert "more digits than can be read exactly" in response.json()["detail"]
 
 
 async def test_a_body_over_the_limit_is_413(monkeypatch: pytest.MonkeyPatch) -> None:

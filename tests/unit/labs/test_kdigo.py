@@ -138,6 +138,17 @@ def test_4_mg_dl_is_stage_3_only_once_the_definition_is_met() -> None:
     assert pair(327.0, 353.5, "umol/L") == ("criteria_met", 1)
 
 
+def test_4_mg_dl_after_an_earlier_rise_leaves_stage_3_open() -> None:
+    """3.8 meets the definition. The guideline does not say how long that lasts for 4.0."""
+    days = [cr(v, f"2026-12-0{d}T08:00:00Z") for v, d in ((3.5, 5), (3.8, 6), (3.9, 7), (4.0, 8))]
+    result = aki(*days, baseline=3.5)
+    assert verdict(result) == ("criteria_met", 1)
+    assert result["stage_is_minimum"] is True
+    assert result["latest"]["status"] == "insufficient_data"
+    assert any("4.0 mg/dL" in reason for reason in result["reasons"])
+    assert aki(*days[:3], baseline=3.5)["stage_is_minimum"] is False
+
+
 def test_the_callers_decimal_context_changes_nothing() -> None:
     results = (cr(100, "2026-12-08T08:00:00Z", "umol/L"), cr(1.5, "2026-12-09T08:00:00Z"))
     expected = aki(*results)

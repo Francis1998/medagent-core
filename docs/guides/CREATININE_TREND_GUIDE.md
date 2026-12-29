@@ -95,6 +95,8 @@ of one of them, a withdrawn result and a potassium, which is ignored.
 - a `history` Bundle, or one with a `DELETE` entry. Send the current version of each resource;
 - more than 500 creatinine readings in the reviewed period and the 7 days before it. This is checked
   while reading, before any comparison;
+- a creatinine value or baseline with more digits than a 64-bit float holds, such as
+  `1.29999999999999999`, which would otherwise be read as 1.3;
 - a supplied baseline outside 0.1–25 mg/dL.
 
 Other errors match the other FHIR endpoints: 400 for a body that is not JSON, 413 above 8 MiB, 422
@@ -120,7 +122,6 @@ the reviewed time is listed under `skipped`:
 | `release_time_only` | Only `issued`, which is when the result was released, not collected |
 | `effective_period` | A period instead of one collection time |
 | `data_absent`, `no_numeric_value`, `comparator` | No value, text, or a bound such as `>10` |
-| `unsupported_precision` | More digits than a 64-bit float holds, such as `1.29999999999999999` |
 | `no_subject` | No subject, or an Observation about someone else (`focus`) |
 | `unsupported_unit`, `out_of_range` | Missing or foreign unit, or a value outside 0.1–25 mg/dL |
 | `unrecognised_code` | May be a creatinine: a blood creatinine code that is not read, or no LOINC code and either a name like "creatinine" or a unit that fits or is missing |
@@ -169,6 +170,10 @@ How the text is applied:
   to have happened within 7 days. Without one, each result is compared with the lowest usable result
   of the 7 days before it. The usual creatinine may be lower than that, so a stage below 3 is then
   always a minimum (`stage_is_minimum`).
+- **4.0 mg/dL after an earlier rise.** With a baseline of 3.5, the series 3.5, 3.8, 3.9, 4.0 on four
+  days meets the definition at 3.8, but 4.0 is no longer 0.3 above the 48 hours before it. It is
+  stage 3 if both belong to one episode. The guideline does not say how long an episode lasts, so the
+  stage is reported as a minimum with that reason.
 - **Thresholds are exact.** 48 h 00 min counts, 48 h 01 min does not. A rise of exactly 0.3 mg/dL and
   a ratio of exactly 1.5 count. The arithmetic is decimal, on the digits written in the JSON.
 - **Two printed limits.** 0.3 mg/dL is 26.52 µmol/L, but the guideline prints 26.5. The 0.3 mg/dL
@@ -188,7 +193,8 @@ How the text is applied:
 5. No result contradicts the baseline: none reaches 1.5 times a result of the 7 days before it that is
    below the supplied baseline.
 6. Nothing was skipped except exact repeats.
-7. The Bundle is complete: no `next` or `previous` link, no `total` above the number of matches, no
+7. The Bundle is complete: no `next` or `previous` link, no `total` above the number of
+   entries marked `search.mode: match`, no
    entry without a resource, no `OperationOutcome`, and no Observation inside another resource.
 
 If any of these fails, the answer is `insufficient_data` and `reasons` says which. **Even

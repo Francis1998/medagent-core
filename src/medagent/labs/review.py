@@ -26,6 +26,7 @@ from medagent.calculators.fhir_inputs import (
     read_patient_record,
 )
 from medagent.calculators.fhir_mapping import LOINC
+from medagent.extraction.fhir_parser import _extract_patient_id
 from medagent.json_numbers import is_exact
 from medagent.labs.kdigo import AkiReview, Baseline, review_aki
 from medagent.labs.schema import CREATININE_TREND_INPUT_SCHEMA, DEFAULT_LOOKBACK_DAYS
@@ -121,7 +122,7 @@ class CreatinineTrendReview:
 
     def _data_notes(self) -> list[str]:
         birth, today = self.record.birth, self.request.as_of.date()
-        if birth is not None and completed_years(birth.earliest, today) < 18:
+        if birth is not None and completed_years(birth.latest, today) < 18:
             return [
                 "the patient is or may be under 18: KDIGO's eGFR criterion for stage 3 is not "
                 "assessed"
@@ -193,6 +194,14 @@ def _supplied_baseline(arguments: Mapping[str, Any], path: str) -> Baseline | No
     return Baseline(converted[0], value, raw["unit"], converted[1])
 
 
+def _is_identified(patient: Mapping[str, Any]) -> bool:
+    """Does the shared reader find an id or identifier to hash, and not its ``unknown``?"""
+    try:
+        return _extract_patient_id(dict(patient)).strip() not in ("", "None", "unknown")
+    except (AttributeError, TypeError):
+        return False
+
+
 def _check_bundle(bundle: Mapping[str, Any]) -> None:
     """Refuse bundles whose results cannot be tied to one patient or to a current version."""
     entries = bundle.get("entry", [])
@@ -207,7 +216,7 @@ def _check_bundle(bundle: Mapping[str, Any]) -> None:
         )
     if not any(
         entry.get("resource", {}).get("resourceType") == "Patient"
-        and any(entry["resource"].get(name) for name in ("id", "identifier"))
+        and _is_identified(entry["resource"])
         for entry in entries
     ):
         raise FhirCalculatorInputError(

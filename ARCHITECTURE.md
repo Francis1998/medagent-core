@@ -582,7 +582,7 @@ with a reason and the range of instants it can stand for; any listed reading tha
 reviewed window (except an exact repeat) turns "not met" into `insufficient_data`. Values stay
 `Decimal` and are compared in µmol/L, because mg/dL × 88.4 is exact while the inverse is not.
 `medagent.json_numbers.RecordedFloat` keeps the digits written in the JSON beside each float, so a
-number that a float cannot hold is recognised instead of rounded. See the
+number that a float cannot hold is refused instead of rounded. See the
 [creatinine trend guide](docs/guides/CREATININE_TREND_GUIDE.md).
 
 ---

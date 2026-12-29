@@ -54,7 +54,6 @@ SKIP_REASONS = (
     "data_absent",
     "no_numeric_value",
     "comparator",
-    "unsupported_precision",
     "no_subject",
     "unsupported_unit",
     "out_of_range",
@@ -206,10 +205,10 @@ def _may_be_creatinine(element: Mapping[str, Any], codes: list[tuple[str, str | 
     """Could an element without a reviewed code be a creatinine result?"""
     if codes:
         return any(code in OTHER_CREATININE_CODES for code, _ in codes)
-    if not any(key.startswith("value") for key in element):
-        return False
+    has_value = any(key.startswith("value") for key in element)
     if any("atinin" in text.lower() for text in _texts(element.get("code"))):
-        return True
+        # The heading of a panel has components instead of a value of its own.
+        return has_value or not element.get("component") or "dataAbsentReason" in element
     quantity = element.get("valueQuantity")
     if not isinstance(quantity, dict):
         return False
@@ -332,12 +331,11 @@ def _unread(bundle: Mapping[str, Any], record: PatientRecord) -> tuple[str, ...]
     found = []
     total = bundle.get("total")
     matches = sum(
-        not isinstance(search := entry.get("search"), dict)
-        or search.get("mode") not in ("include", "outcome")
+        isinstance(search := entry.get("search"), dict) and search.get("mode") == "match"
         for entry in entries
     )
     if record.paginated or (isinstance(total, int) and total > matches):
-        found.append("the bundle is one page of a larger result, so results may be missing")
+        found.append("the bundle may be a part of a larger search result")
     empty = sum(not entry.get("resource") for entry in entries)
     if empty:
         found.append(f"{empty} bundle entries hold no resource")
@@ -382,8 +380,6 @@ def _measured(reading: _Reading) -> Point | tuple[str, str]:
     if reading.comparator is not None:
         shown = reading.comparator if reading.comparator in ("<", "<=", ">=", ">") else "other"
         return "comparator", f"valueQuantity.comparator {shown}: a bound, not a measurement"
-    if not is_exact(reading.raw_value, source.value):
-        return "unsupported_precision", "the number has more digits than can be read exactly"
     converted = comparable(source.value, source.unit)
     if converted is None:
         return "unsupported_unit", "unit missing or not convertible"
@@ -419,6 +415,9 @@ def _settle(
     for item in points:
         draws.setdefault(item[1].at, []).append(item)
     for at, draw in draws.items():
+        # Of two equal results, keep the one in moles whatever their order in the Bundle: the
+        # guideline's limit for a rise depends on the recorded unit.
+        draw.sort(key=lambda item: not item[1].in_umol)
         values = {point.value for _, point in draw}
         problem = None
         if len(values) > 1:
@@ -438,7 +437,8 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
     Results from the 7 days before the period are kept: they are only compared with.
 
     Raises:
-        FhirCalculatorInputError: More than ``MAX_RESULTS`` readings, before any comparison.
+        FhirCalculatorInputError: More than ``MAX_RESULTS`` readings, or a number that was
+            rounded when the JSON was decoded. Both are checked before any comparison.
     """
     tz = record.as_of.tzinfo if isinstance(record.as_of.tzinfo, timezone) else timezone.utc
     redact = _patient_redactor(record.patient)
@@ -452,6 +452,13 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
     outside = 0
     for index, entry in entries.items():
         for reading in _readings(index, entry["resource"], reader, tz):
+            number = reading.source.value
+            if number is not None and not is_exact(reading.raw_value, number):
+                raise FhirCalculatorInputError(
+                    "unsupported_precision",
+                    "FHIR data rejected: a creatinine value has more digits than can be read "
+                    "exactly.",
+                )
             if not reading.span.may_overlap(record.as_of, lookback + BASELINE_WINDOW):
                 outside += 1
                 continue

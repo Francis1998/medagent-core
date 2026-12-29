@@ -3665,7 +3665,7 @@ through `POST /labs/creatinine-trend` (`src/medagent/api/labs.py`) and the read-
 - **Dates stay uncertain.** A date without a time is never compared. `issued` (the release time) is
   never used as the collection time.
 - **Exact thresholds.** Comparisons use decimals without rounding, on the digits written in the JSON.
-  A number that a 64-bit float cannot hold is not used. Printed numbers are never rounded across a
+  A creatinine that a 64-bit float cannot hold is refused. Printed numbers are never rounded across a
   cut-off shown beside them.
 - **PII (§3.5).** Bundles go through the same path as §14: one patient, scope enforcement, a hashed
   patient id and de-identified text. Collection dates on a possible birth date are withheld. Repeats

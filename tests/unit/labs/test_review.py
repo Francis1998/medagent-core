@@ -114,6 +114,13 @@ def test_identifiers_and_values_stay_out_of_logs_and_audit_rows(
     assert review.summary().endswith(MANDATORY_DISCLAIMER)
 
 
+@pytest.mark.parametrize(("born", "noted"), [("2008", True), ("2007", False)])
+def test_a_partial_birth_date_that_allows_under_18_is_noted(born: str, noted: bool) -> None:
+    patient = {"resourceType": "Patient", "id": "p", "birthDate": born}
+    review = review_creatinine_trend(bundle(patient=patient), as_of="2026-06-01T00:00:00Z")
+    assert bool(review.structured()["data_notes"]) is noted
+
+
 def test_a_result_on_the_date_of_birth_does_not_reveal_it() -> None:
     patient = {"resourceType": "Patient", "id": "p", "birthDate": "2026-12-08"}
     resources = [

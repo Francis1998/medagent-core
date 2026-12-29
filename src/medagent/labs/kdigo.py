@@ -72,6 +72,10 @@ _LOWER_THAN_BASELINE = (
     "a result from the 7 days before is below the supplied baseline, and against it the stage "
     "would be higher"
 )
+_EARLIER_DEFINITION = (
+    "a result of 4.0 mg/dL or more follows an earlier one that met the definition: it is stage 3 "
+    "if both belong to one episode, which the guideline leaves to judgement"
+)
 _NO_BASELINE = "no baseline was supplied, and the usual creatinine may be lower than any result"
 
 
@@ -91,8 +95,6 @@ class Assessment:
     """One creatinine result against the results before it.
 
     ``possible_stage`` is the highest stage that the open questions in ``reasons`` allow.
-    ``stage_from_lowest`` uses the lowest result of the 7 days before as the baseline: when it
-    is higher than ``stage``, the results contradict the supplied baseline.
     """
 
     point: Point
@@ -101,7 +103,6 @@ class Assessment:
     baseline: Baseline | None
     rise_from: Point | None
     compared_within_48_hours: bool
-    stage_from_lowest: int
     reasons: tuple[str, ...]
 
     @property
@@ -132,7 +133,9 @@ def _stage(value: Decimal, risen: bool, baseline: Decimal | None) -> int:
     return 1 if risen or times("1.5") else 0
 
 
-def _assess(index: int, series: Series, supplied: Baseline | None) -> Assessment:
+def _assess(
+    index: int, series: Series, supplied: Baseline | None, *, defined_before: bool
+) -> Assessment:
     point = series.points[index]
     before = [p for p in series.points[:index] if point.at - p.at <= BASELINE_WINDOW]
     recent = [p for p in before if point.at - p.at <= RISE_WINDOW]
@@ -150,23 +153,23 @@ def _assess(index: int, series: Series, supplied: Baseline | None) -> Assessment
         reasons.append(_NO_BASELINE)
     if not recent:
         reasons.append("no earlier usable result is within the 48 hours before it")
-    window = BASELINE_WINDOW if supplied is None else RISE_WINDOW
     hidden = sum(
-        item.may_hide_result and item.span.may_overlap(point.at, window) for item in series.skipped
+        item.may_hide_result and item.span.may_overlap(point.at, BASELINE_WINDOW)
+        for item in series.skipped
     )
     if hidden:
-        reasons.append(
-            f"{hidden} skipped result(s) could be from the {window // timedelta(hours=1)} hours "
-            "before it"
-        )
+        reasons.append(f"{hidden} skipped result(s) could be from the 7 days before it")
     reasons += series.unread
-    if supplied is None:
+    if supplied is None or hidden or series.unread:
         possible = 3
     else:
-        possible = _stage(point.value, True, supplied.value) if reasons else stage
-        if from_lowest > stage:
-            possible = max(possible, from_lowest)
-            reasons.append(_LOWER_THAN_BASELINE)
+        possible = stage if recent else _stage(point.value, True, supplied.value)
+    if from_lowest > stage:
+        possible = max(possible, from_lowest)
+        reasons.append(_LOWER_THAN_BASELINE)
+    if defined_before and stage < 3 and point.value >= STAGE_3_UMOL:
+        possible = 3
+        reasons.append(_EARLIER_DEFINITION)
     return Assessment(
         point,
         stage,
@@ -174,7 +177,6 @@ def _assess(index: int, series: Series, supplied: Baseline | None) -> Assessment
         baseline,
         rise_from,
         bool(recent),
-        from_lowest,
         tuple(reasons) if possible > stage else (),
     )
 
@@ -270,19 +272,22 @@ def review_aki(
     series: Series, record: PatientRecord, lookback: timedelta, supplied: Baseline | None
 ) -> AkiReview:
     """Stage every result of the reviewed period and say what could change the answer."""
-    assessments = tuple(
-        _assess(index, series, supplied)
-        for index, point in enumerate(series.points)
-        if record.as_of - point.at <= lookback
-    )
+    every: list[Assessment] = []
+    for index in range(len(series.points)):
+        defined = any(item.stage for item in every)
+        every.append(_assess(index, series, supplied, defined_before=defined))
+    assessments = tuple(item for item in every if record.as_of - item.point.at <= lookback)
     highest = max((item.stage for item in assessments), default=0)
     if highest == 3:
         return AkiReview(record, supplied, assessments, ())
     reasons = []
     if assessments:
         reasons += _unanchored(assessments, supplied)
-        if any(item.stage_from_lowest > highest for item in assessments):
-            reasons.append(_LOWER_THAN_BASELINE)
+        reasons += [
+            reason
+            for reason in (_LOWER_THAN_BASELINE, _EARLIER_DEFINITION)
+            if any(reason in item.reasons and item.possible_stage > highest for item in assessments)
+        ]
     else:
         reasons.append("no usable serum or plasma creatinine result is in the reviewed period")
     hidden = sum(item.may_hide_result for item in series.skipped)

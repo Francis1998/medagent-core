@@ -101,7 +101,16 @@ def test_one_result_with_both_codes_is_read_once() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("patient", [None, {"resourceType": "Patient", "gender": "female"}])
+@pytest.mark.parametrize(
+    "patient",
+    [
+        None,
+        {"resourceType": "Patient", "gender": "female"},
+        {"resourceType": "Patient", "identifier": [{"system": "urn:mrn"}]},
+        {"resourceType": "Patient", "identifier": ["x"]},
+        {"resourceType": "Patient", "id": "p", "identifier": [{"value": " "}]},
+    ],
+)
 def test_an_identified_patient_resource_is_required(patient: Any) -> None:
     subjects = {"display": "Ann"}, {"display": "Bob"}
     data = bundle(
@@ -144,7 +153,8 @@ def test_histories_and_deletions_are_refused(change: dict[str, Any]) -> None:
     [
         {"link": [{"relation": "next", "url": "https://fhir.example/next"}]},
         {"total": 40},
-        {"total": 4, "entry": [{"resource": STEADY[0], "search": {"mode": "include"}}] * 2},
+        # Three entries, but none says that it is a match.
+        {"total": 3},
         {"entry": [{"fullUrl": "https://fhir.example/Observation/9"}]},
         {"entry": [{"resource": {"resourceType": "OperationOutcome"}}]},
         {"entry": [{"resource": {"resourceType": "DiagnosticReport", "contained": [STEADY[0]]}}]},
@@ -155,6 +165,14 @@ def test_an_incomplete_bundle_never_supports_not_met(change: dict[str, Any]) -> 
     assert verdict(review(data, 1.0)) == NOT_MET
     data["entry"] += change.pop("entry", [])
     assert verdict(review({**data, **change}, 1.0)) == OPEN
+
+
+def test_a_complete_search_result_supports_not_met() -> None:
+    data = bundle(*STEADY)
+    for entry, mode in zip(data["entry"], ("include", "match", "match"), strict=True):
+        entry["search"] = {"mode": mode}
+    assert verdict(review({**data, "total": 2}, 1.0)) == NOT_MET
+    assert verdict(review({**data, "total": 3}, 1.0)) == OPEN
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +212,13 @@ LOCAL = {"coding": [{"system": "urn:local", "code": "CREA"}]}
         (cr(88.0, BETWEEN), "out_of_range"),
         ({**cr(3.0, BETWEEN), "code": LOCAL}, "unrecognised_code"),
         ({**cr(3.0, BETWEEN, "U/L"), "code": {"text": "S-Kreatinin"}}, "unrecognised_code"),
+        (
+            {
+                **cr(None, BETWEEN, valueQuantity=None, dataAbsentReason={"text": "lost"}),
+                "code": {"text": "Creatinine"},
+            },
+            "unrecognised_code",
+        ),
         (obs("38483-4", 3.0, "mg/dL", BETWEEN), "unrecognised_code"),
         (cr(1.5, D8), "conflict"),
     ],
@@ -253,13 +278,16 @@ def test_an_earlier_skipped_result_blocks_not_met() -> None:
 
 
 def test_a_skipped_result_makes_a_proven_stage_a_minimum() -> None:
-    def minimum(*extra: dict[str, Any]) -> bool:
+    """A skipped 0.4 from the 7 days before 1.6 would make it stage 3."""
+
+    def minimum(*extra: dict[str, Any]) -> tuple[bool, bool]:
         result = review(bundle(cr(1.0, D8), cr(1.6, D9), *extra), 1.0)
         assert verdict(result) == ("criteria_met", 1)
-        return bool(result["kdigo_aki"]["stage_is_minimum"])
+        aki = result["kdigo_aki"]
+        return aki["stage_is_minimum"], aki["latest"]["stage_is_minimum"]
 
-    assert minimum() is False
-    assert minimum(cr(3.0, BETWEEN, status="preliminary")) is True
+    assert minimum() == (False, False)
+    assert minimum(cr(0.4, "2026-12-06T08:00:00Z", status="preliminary")) == (True, True)
 
 
 # ---------------------------------------------------------------------------
@@ -353,18 +381,19 @@ def test_the_size_limit_applies_before_results_are_compared(
 
 
 @pytest.mark.parametrize(
-    ("literal", "expected"),
+    ("literal", "exact"),
     [
-        ("1.3", ("criteria_met", 1)),
-        ("1.30", ("criteria_met", 1)),
-        ("13e-1", ("criteria_met", 1)),
+        ("1.3", True),
+        ("1.30", True),
+        ("13e-1", True),
         # Below 1.3, but the nearest binary float prints as 1.3.
-        ("1.29999999999999999", OPEN),
-        ("1.3" + "0" * 50 + "1", OPEN),
-        ("1.3e-999999999999999999999", OPEN),
+        ("1.29999999999999999", False),
+        ("1.3" + "0" * 50 + "1", False),
+        ("1.3e-999999999999999999999", False),
     ],
 )
-def test_the_mcp_server_reads_json_numbers_exactly(literal: str, expected: Any) -> None:
+def test_the_mcp_server_never_rounds_a_json_number(literal: str, exact: bool) -> None:
+    """A rounded value is refused, so it can neither be staged nor hide a contradiction."""
     message = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -380,7 +409,19 @@ def test_the_mcp_server_reads_json_numbers_exactly(literal: str, expected: Any) 
     }
     response = MedagentMcpServer().handle_line(json.dumps(message).replace('"NUMBER"', literal))
     assert response is not None
-    assert verdict(response["result"]["structuredContent"]) == expected
+    result = response["result"]
+    assert result["isError"] is not exact
+    if exact:
+        assert verdict(result["structuredContent"]) == ("criteria_met", 1)
+    else:
+        assert "more digits than can be read exactly" in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_the_order_of_equal_readings_in_two_units_changes_nothing(order: int) -> None:
+    """1.2998 mg/dL is 26.50 µmol/L above 88.4 µmol/L, but less than 0.3 above 1.0 mg/dL."""
+    pair = [cr(1.0, D8), cr(88.4, D8, "umol/L")][::order]
+    assert verdict(review(bundle(*pair, cr(1.2998, D9)), 1.0)) == ("criteria_met", 1)
 
 
 def test_a_supplied_baseline_with_lost_digits_is_rejected() -> None:
