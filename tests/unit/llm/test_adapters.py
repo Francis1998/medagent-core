@@ -211,7 +211,10 @@ class TestGoogleAdapterModernSDK:
     async def test_google_adapter_falls_back_to_the_configured_model(
         self, monkeypatch: pytest.MonkeyPatch, candidates: list[dict[str, Any]]
     ) -> None:
-        """A response without model version, usage or finish reason keeps the old defaults."""
+        """A response without model version, usage or finish reason gets honest defaults.
+
+        No finish reason does not mean a finished answer, so it must not read as ``stop``.
+        """
         import google.genai as genai
         from google.genai import types
 
@@ -225,7 +228,7 @@ class TestGoogleAdapterModernSDK:
         assert response.content == ("Pneumonia." if candidates else "")
         assert response.model == "gemini-4-neon"
         assert (response.prompt_tokens, response.completion_tokens) == (0, 0)
-        assert response.finish_reason == "stop"
+        assert response.finish_reason == "unknown"
 
 
 # Request fields that must never reach a model that fixes or rejects sampling.
@@ -294,6 +297,25 @@ class TestSamplingParameterCompatibility:
             "chest pain", max_tokens=2_048
         )
         assert captured["request"]["max_completion_tokens"] == 2_048
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("adapter_cls", [OpenAIAdapter, KimiAdapter])
+    async def test_reply_without_finish_reason_is_not_a_finished_answer(
+        self, monkeypatch: pytest.MonkeyPatch, adapter_cls: Any
+    ) -> None:
+        """A gateway that omits the reason may have cut the answer, so the router moves on."""
+        import openai
+
+        choice = MagicMock(message=MagicMock(content='{"hypotheses": [{"la'), finish_reason=None)
+        create = AsyncMock(return_value=MagicMock(choices=[choice], model="m", usage=None))
+        client = MagicMock()
+        client.chat.completions.create = create
+        monkeypatch.setattr(openai, "AsyncOpenAI", MagicMock(return_value=client))
+        adapter = adapter_cls(api_key="k", model="served-model")
+
+        assert (await adapter.complete("chest pain")).finish_reason == "unknown"
+        with pytest.raises(LLMAdapterError, match="finish_reason=unknown"):
+            await MedicalRouter(openai=adapter).route_differential("chest pain")
 
     @pytest.mark.asyncio()
     async def test_kimi_uses_configurable_international_endpoint(

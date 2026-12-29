@@ -185,7 +185,7 @@ class OpenAIAdapter(BaseLLMAdapter):
             model=response.model,
             prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
             completion_tokens=response.usage.completion_tokens if response.usage else 0,
-            finish_reason=choice.finish_reason or "stop",
+            finish_reason=choice.finish_reason or "unknown",
         )
 
     async def _complete_with_responses(
@@ -373,7 +373,7 @@ class AnthropicAdapter(BaseLLMAdapter):
             model=response.model,
             prompt_tokens=response.usage.input_tokens,
             completion_tokens=response.usage.output_tokens,
-            finish_reason=response.stop_reason or "stop",
+            finish_reason=response.stop_reason or "unknown",
         )
 
 
@@ -469,7 +469,8 @@ def _gemini_llm_response(response: Any, requested_model: str) -> LLMResponse:
     ``model_used`` audit field names the model that answered. Completion tokens include
     thinking tokens, which Gemini bills as output, and the finish reason is Gemini's own,
     lower-cased (``max_tokens`` for an answer cut off by the budget). A field the response
-    does not report falls back to the requested model, zero tokens or ``stop``.
+    does not report falls back to the requested model, zero tokens or ``unknown``: Gemini
+    leaves the finish reason empty while an answer is unfinished.
 
     Args:
         response: ``google.genai.types.GenerateContentResponse``.
@@ -492,7 +493,7 @@ def _gemini_llm_response(response: Any, requested_model: str) -> LLMResponse:
             _token_count(usage, "candidates_token_count")
             + _token_count(usage, "thoughts_token_count")
         ),
-        finish_reason=reason.lower() if isinstance(reason, str) and reason else "stop",
+        finish_reason=reason.lower() if isinstance(reason, str) and reason else "unknown",
     )
 
 
@@ -587,7 +588,7 @@ class KimiAdapter(BaseLLMAdapter):
             model=response.model,
             prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
             completion_tokens=response.usage.completion_tokens if response.usage else 0,
-            finish_reason=choice.finish_reason or "stop",
+            finish_reason=choice.finish_reason or "unknown",
         )
 
 

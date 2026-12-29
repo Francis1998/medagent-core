@@ -128,7 +128,7 @@ class TestMedicalRouter:
     @pytest.mark.asyncio()
     @pytest.mark.parametrize(
         "finish_reason",
-        ["length", "content_filter", "max_tokens", "MAX_TOKENS", "refusal", "safety"],
+        ["length", "content_filter", "max_tokens", "MAX_TOKENS", "refusal", "safety", "unknown"],
     )
     async def test_unfinished_answer_falls_back_to_next_adapter(self, finish_reason: str) -> None:
         """A cut, blocked or refused answer can carry text, but it is not the answer."""
