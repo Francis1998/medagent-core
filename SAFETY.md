@@ -2651,14 +2651,17 @@ through `POST /labs/creatinine-trend` (`src/medagent/api/labs.py`) and the read-
   error carries the mandatory disclaimer (§3.1).
 - **Doubt is never a negative.** `criteria_not_met` needs a supplied baseline, an earlier result
   within 48 hours of the latest one, no result that contradicts the baseline, a complete Bundle and
-  no skipped reading except exact repeats.
-  Anything else is `insufficient_data` with reasons, and every answer states that urine output and
-  dialysis were not assessed.
+  no skipped reading except exact repeats. Anything else is `insufficient_data` with reasons, and
+  every answer states that urine output and dialysis were not assessed.
+- **A supplied baseline is not trusted against the results.** A rise from it is presumed to be at most
+  7 days old only while no earlier result shows that the creatinine was already raised.
 - **Withdrawn and contradicting results are not used.** All versions of an Observation are compared
-  first: if one is `entered-in-error` or they differ, none is staged. Different values at one instant
+  first, by id, `fullUrl` and business identifier: if one is `entered-in-error` or they differ, none is
+  staged. Different values at one instant
   are all set aside.
 - **One person.** A Bundle without an identified Patient, or with a result that refers to someone
-  else, is refused. So are history Bundles and deletions.
+  else, is refused. So are history Bundles and deletions. A subject identifier must match in system
+  and value.
 - **Dates stay uncertain.** A date without a time is never compared. `issued` (the release time) is
   never used as the collection time.
 - **Exact thresholds.** Comparisons use decimals without rounding, on the digits written in the JSON.
