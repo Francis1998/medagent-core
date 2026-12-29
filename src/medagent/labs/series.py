@@ -135,18 +135,32 @@ class Skipped:
 
 @dataclass(frozen=True)
 class Series:
-    """Usable results in time order, skipped readings, and what could not be read at all.
+    """Every creatinine up to ``as_of``: usable results in time order and skipped readings.
 
-    ``older`` is the last result before ``points``. ``older_unknown`` is True when there is
-    one but it cannot be used.
+    All of them are compared with. ``near`` and ``near_skipped`` are those from the last
+    ``reach``: the reviewed period and the 7 days before it.
     """
 
     points: tuple[Point, ...]
     skipped: tuple[Skipped, ...]
-    outside_period: int
+    later: int
     unread: tuple[str, ...]
-    older: Point | None = None
-    older_unknown: bool = False
+    as_of: datetime
+    reach: timedelta
+
+    @property
+    def near(self) -> tuple[Point, ...]:
+        return tuple(p for p in self.points if self.as_of - p.at <= self.reach)
+
+    @property
+    def near_skipped(self) -> tuple[Skipped, ...]:
+        return tuple(s for s in self.skipped if s.span.may_overlap(self.as_of, self.reach))
+
+    @property
+    def outside_period(self) -> int:
+        """Readings later than ``as_of`` or before the last ``reach``."""
+        every = len(self.points) + len(self.skipped)
+        return self.later + every - len(self.near) - len(self.near_skipped)
 
 
 @dataclass(frozen=True)
@@ -320,12 +334,28 @@ def _readings(
         )
 
 
+def _names(concept: Any) -> set[str]:
+    """The codings and the text by which two Observations can be recognised as one test."""
+    if not isinstance(concept, dict):
+        return set()
+    codings = concept.get("coding")
+    names = {
+        f"{coding.get('system')}|{coding['code']}"
+        for coding in (codings if isinstance(codings, list) else [])
+        if isinstance(coding, dict) and isinstance(coding.get("code"), str)
+    }
+    text = concept.get("text")
+    return names | ({text.strip().lower()} if isinstance(text, str) and text.strip() else set())
+
+
 def _same_observation(
     entries: Mapping[int, Mapping[str, Any]], creatinine: set[int]
 ) -> list[list[int]]:
     """Groups of entries that hold the same Observation, by ``id``, ``fullUrl`` or identifier.
 
-    Different tests of one sample often share an identifier, so it only groups creatinines.
+    Different tests of one sample often share an identifier. It groups creatinines, and an
+    Observation without one only when it has the code of an Observation that holds one: a
+    withdrawn panel may come without its components.
     """
     parent = {index: index for index in entries}
 
@@ -346,8 +376,11 @@ def _same_observation(
             keys.append(("url", url))
             if tail := _OBSERVATION_URL.search(url):
                 keys.append(("id", tail[1]))
-        if index in creatinine:
-            keys += [("identifier", "|".join(p)) for p in _identifiers(entry["resource"])]
+        names = _names(entry["resource"].get("code"))
+        for pair in map("|".join, _identifiers(entry["resource"])):
+            if index in creatinine or not names:
+                keys.append(("identifier", pair))
+            keys += [("identifier and code", f"{pair}|{name}") for name in names]
         for key in keys:
             parent[find(index)] = find(seen.setdefault(key, index))
     groups: dict[int, list[int]] = {}
@@ -500,9 +533,10 @@ def _settle(
 
 
 def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: timedelta) -> Series:
-    """Read every creatinine of ``bundle`` that can matter to the reviewed period.
+    """Read every creatinine of ``bundle`` up to ``as_of``.
 
-    Results from the 7 days before the period are kept: they are only compared with.
+    An episode can have started long before the reviewed period, so ``lookback`` only marks
+    which results are reported.
 
     Raises:
         FhirCalculatorInputError: More than ``MAX_RESULTS`` readings, or a number that was
@@ -518,9 +552,8 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
     }
     patient = record.patient or {}
     readings: list[_Reading] = []
-    older: list[_Reading] = []
     creatinine: set[int] = set()
-    outside = 0
+    later = 0
     for index, entry in entries.items():
         for reading in _readings(index, entry["resource"], reader, tz, patient):
             creatinine.add(index)
@@ -531,17 +564,14 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
                     "FHIR data rejected: a creatinine value has more digits than can be read "
                     "exactly.",
                 )
-            if not reading.span.may_overlap(record.as_of, lookback + BASELINE_WINDOW):
-                outside += 1
-                if reading.span.last < record.as_of:
-                    older.append(reading)
+            if reading.span.first > record.as_of:
+                later += 1
                 continue
             readings.append(reading)
             if len(readings) > MAX_RESULTS:
                 raise FhirCalculatorInputError(
                     "too_many_results",
-                    f"More than {MAX_RESULTS} creatinine results are in the reviewed period and "
-                    "the 7 days before it; use a smaller lookback_days.",
+                    f"The Bundle holds more than {MAX_RESULTS} creatinine results up to as_of.",
                 )
 
     versions = _version_problems(entries, creatinine)
@@ -568,26 +598,14 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
             skipped.append(Skipped(reading.span, evidence))
     points.sort(key=lambda point: point.at)
     skipped.sort(key=lambda item: item.span.last)
-    before = _last(older, versions)
     return Series(
         tuple(points),
         tuple(skipped),
-        outside,
+        later,
         _unread(bundle, record),
-        before,
-        bool(older) and before is None,
+        record.as_of,
+        lookback + BASELINE_WINDOW,
     )
-
-
-def _last(older: list[_Reading], versions: Mapping[int, tuple[str, str]]) -> Point | None:
-    """The last result before the results that are read, or None when it is in doubt."""
-    if not older:
-        return None
-    end = max(reading.span.last for reading in older)
-    found = [versions.get(r.entry) or _usable(r) for r in older if r.span.last == end]
-    points = [item for item in found if isinstance(item, Point)]
-    same = len(points) == len(found) and len({point.value for point in points}) == 1
-    return points[0] if same else None
 
 
 def count_reasons(skipped: tuple[Skipped, ...]) -> dict[str, int]:
