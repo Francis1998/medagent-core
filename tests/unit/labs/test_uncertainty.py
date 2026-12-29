@@ -504,6 +504,13 @@ def test_a_skipped_older_result_blocks_a_presumed_rise_at_any_lookback() -> None
     data = bundle(cr(1.6, "2026-12-01"), cr(1.6, "2026-12-19T08:00:00Z"))
     for days in (2, 90):
         assert verdict(review(data, 1.0, lookback_days=days)) == OPEN
+    # Also when a usable result is older still: 1.7 is 1.5 times 1.1, but not 1.5 times 1.6.
+    data["entry"][1:] = [
+        {"resource": cr(1.1, "2026-11-30T08:00:00Z", rid="first")},
+        {"resource": cr(1.6, "2026-12-08T08:00:00Z", rid="skipped", status="preliminary")},
+        {"resource": cr(1.7, "2026-12-19T08:00:00Z", rid="last")},
+    ]
+    assert verdict(review(data, 1.0)) == OPEN
     # A rise that the results show needs no presumption.
     data["entry"].append({"resource": cr(1.0, "2026-12-18T20:00:00Z", rid="low")})
     assert verdict(review(data, 1.0)) == ("criteria_met", 1)

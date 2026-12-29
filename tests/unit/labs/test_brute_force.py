@@ -148,3 +148,48 @@ def test_random_histories_agree_with_a_separate_reading_of_the_guideline() -> No
         ("insufficient_data", None),
         *(("criteria_met", stage) for stage in (1, 2, 3)),
     }
+
+
+def hide(resource: dict[str, Any], how: int) -> None:
+    """Make a result unusable in one of six ways."""
+    if how == 0:
+        resource["effectiveDateTime"] = resource["effectiveDateTime"][:10]
+    elif how == 1:
+        del resource["effectiveDateTime"]
+    elif how == 2:
+        del resource["subject"]
+    elif how == 3:
+        del resource["valueQuantity"]["unit"]
+    else:
+        resource["status"] = ("preliminary", "entered-in-error")[how - 4]
+
+
+def test_hiding_results_never_gives_an_answer_that_the_full_history_denies() -> None:
+    rng = random.Random(381)
+    for _ in range(HISTORIES):
+        resources, rows = history(rng)
+        for resource in resources:
+            if rng.random() < 0.2:
+                hide(resource, rng.randrange(6))
+        baseline = rng.choice([None, 0.6, 1.0, 1.4, 2.4, 3.3, 3.6])
+        as_of = rows[-1][0] + 3 * HOUR
+        days = rng.choice([1, 3, 10, 400])
+        options: dict[str, Any] = {"as_of": as_of, "lookback_days": days}
+        if baseline is not None:
+            options["baseline_creatinine"] = {"value": baseline, "unit": "mg/dL"}
+        result = review_creatinine_trend(bundle(*resources), **options).structured()["kdigo_aki"]
+
+        supplied = None if baseline is None else Fraction(str(baseline)) * PER_MG
+        start = as_of - timedelta(days=days)
+        full = [
+            pair
+            for (time, *_), pair in zip(rows, bounds(rows, supplied, False), strict=True)
+            if time >= start
+        ]
+        proven, conceivable = max(low for low, _ in full), max(high for _, high in full)
+        context = (rows, resources, baseline, days, result["reasons"])
+        if result["status"] == "criteria_not_met":
+            assert conceivable == 0, context
+        elif result["stage"] is not None:
+            assert result["stage"] <= proven, context
+            assert result["stage"] == proven or result["stage_is_minimum"], context

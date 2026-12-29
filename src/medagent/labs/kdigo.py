@@ -186,12 +186,12 @@ def _reference(
         for item in series.skipped
     )
     levels = [p.value for p in before]
+    if unseen:
+        return max(supplied.value, min(levels)) if levels else None, _OLDER_UNKNOWN
     if start is not None:
         lowest = min([start.value, *levels])
         if lowest > supplied.value:
             return lowest, _NOT_WITHIN_7_DAYS
-    if unseen:
-        return max(supplied.value, min(levels)) if levels else None, _OLDER_UNKNOWN
     return supplied.value, None
 
 
