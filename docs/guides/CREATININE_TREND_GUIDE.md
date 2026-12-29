@@ -134,8 +134,8 @@ and makes a stage below 3 a minimum. `counts.outside_period` counts the readings
 later than `as_of` or more than `lookback_days` + 7 days before it.
 
 **Versions.** Entries with the same `id` or `fullUrl`, and creatinines with the same
-`Observation.identifier`, are the same Observation. All versions are compared before any is used. If they differ, none is used: `entered_in_error` when one is withdrawn,
-`conflict` otherwise.
+`Observation.identifier`, are the same Observation. All versions are compared before any is used. If
+they differ, none is used: `entered_in_error` when one is withdrawn, `conflict` otherwise.
 
 **Same time.** Results at the same instant count once when they are exactly equal after conversion.
 Otherwise all of them are a `conflict`. There is no rounding allowance: 1.3 mg/dL (114.92 µmol/L)
@@ -166,22 +166,23 @@ How the text is applied:
 
 - **Every result in the reviewed period is compared with the results before it.** Results from the 7
   days before the period are compared with, but not staged themselves.
-- **Baseline.** A supplied `baseline_creatinine` is used for every result, and the rise is *presumed*
-  to have happened within 7 days, as the guideline allows. The presumption ends when the results
-  contradict it: if the last result from 7 or more days before, and every one since, was already above
-  the baseline, the lowest of those is used and the difference is reported as a doubt. So 1.4 rising
-  by 0.05 a day to 2.1 over 14 days is `insufficient_data`, not stage 1. Without a baseline, each result is compared with the lowest usable result
-  of the 7 days before it. The usual creatinine may be lower than that, so a stage below 3 is then
-  always a minimum (`stage_is_minimum`).
+- **Baseline.** A supplied `baseline_creatinine` is used for every result, and the rise is
+  *presumed* to have happened within 7 days, as the guideline allows. The presumption ends when the
+  results contradict it: if the last result from 7 or more days before, and every one since, was
+  already above the baseline, the lowest of those is used and the difference is reported as a doubt.
+  So 1.4 rising by 0.05 a day to 2.1 over 14 days is `insufficient_data`, not stage 1. Without a
+  baseline, each result is compared with the lowest usable result of the 7 days before it. The usual
+  creatinine may be lower than that, so a stage below 3 is then always a minimum
+  (`stage_is_minimum`).
 - **4.0 mg/dL after an earlier rise.** 3.5, 3.8 and 4.0 at 0, 24 and 72 hours meet the definition at
   3.8, so 4.0 is stage 3 although it is not 0.3 above the 48 hours before it. This needs the earlier
   result to be at most 7 days old and no lower result since. Otherwise both may belong to different
   episodes, which the guideline does not define, and the stage is reported as a minimum.
-- **Thresholds are exact.** 48 h 00 min counts, 48 h 01 min does not. A rise of exactly 0.3 mg/dL and
-  a ratio of exactly 1.5 count. The arithmetic is decimal, on the digits written in the JSON.
-- **Two printed limits.** 0.3 mg/dL is 26.52 µmol/L, but the guideline prints 26.5. Results
-  recorded in one unit are held to the limit printed in it. For mixed units, a rise from 26.5 to
-  26.52 µmol/L is undecided and named in `reasons`.
+- **Thresholds are exact.** 48 h 00 min counts, 48 h 01 min does not. A rise of exactly 0.3 mg/dL
+  and a ratio of exactly 1.5 count. The arithmetic is decimal, on the digits written in the JSON.
+- **Two printed limits.** 0.3 mg/dL is 26.52 µmol/L, but the guideline prints 26.5. Results recorded
+  in one unit are held to the limit printed in it. For mixed units, a rise from 26.5 to 26.52 µmol/L
+  is undecided and named in `reasons`.
 
 ## When the answer is "not met"
 
@@ -194,13 +195,12 @@ How the text is applied:
 4. Every other result has one too, or is less than 0.3 mg/dL above the baseline. Otherwise it may
    have risen within 48 hours without a sample to show it. This includes the 7 days before the
    period.
-5. No result contradicts the baseline: none reaches 1.5 times a result of the 7 days before it that is
-   below the supplied baseline.
+5. No result contradicts the baseline: none reaches 1.5 times a result of the 7 days before it that
+   is below the supplied baseline.
 6. Nothing was skipped except exact repeats.
-7. The Bundle is complete: no `next` or `previous` link, no `total` above the number of
-   entries marked `search.mode: match`, no
-   entry without a resource, no `OperationOutcome`, and no Observation or Bundle inside another
-   resource, as in a batch response.
+7. The Bundle is complete: no `next` or `previous` link, no `total` above the number of entries
+   marked `search.mode: match`, no entry without a resource, no `OperationOutcome`, and no
+   Observation or Bundle inside another resource, as in a batch response.
 
 If any of these fails, the answer is `insufficient_data` and `reasons` says which. **Even
 `criteria_not_met` is not "no AKI"**: urine output and dialysis were not looked at.
