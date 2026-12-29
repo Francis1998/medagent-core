@@ -44,7 +44,7 @@ Every alternative below gets the same request shaping as its provider's default 
 | OpenAI | `gpt-6.2-sol` | OpenAI's go-to model for everyday work, from coding to powering agents at scale (released 2026-11-17); supersedes `gpt-6.1-sol` at the same price ($2 / $10), a quarter of GPT-6.3 Astra's; 1,050,000-token context, 128,000 max output; Chat Completions without tools is supported | `gpt-6.3-astra` (current frontier flagship for the hardest work, $8 / $40, 1.05M context / 128K output, persistent reasoning on Responses API; supersedes `gpt-6.2-astra` and `gpt-6-astra`), `gpt-6.1-terra` ($1 / $5) and `gpt-6-luna` ($0.10 / $0.50) for faster, cheaper calls; `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` ($10 / $50) remain available — [models](https://developers.openai.com/api/docs/models), [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) |
 | Anthropic | `claude-opus-5-5` | Keep existing deployments on their configured retention terms ($4 / $20) | `claude-opus-5-6` (opt-in, $4 / $20), `claude-fable-5-2` ($8 / $40), `claude-sonnet-5-6` ($2 / $10), `claude-haiku-5-5` (from $0.10 / $0.50) — [models](https://platform.claude.com/docs/en/models/overview), [Opus 5.6 migration guide](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) |
 | Google | `gemini-4-neon` | Replaces the deprecated `gemini-4-argon`, which medagent chose for flagship reasoning with fewer thinking tokens per turn than Carbon. For that goal Google points Argon users to Neon: quality close to Carbon with faster responses and a lower token spend per turn (GA 2026-11-18; $3 / $15, below Carbon's $4 / $20; paid tier only; 1,048,576-token context) | `gemini-4-carbon` (strongest reasoning and Google's direct replacement for Argon; $4 / $20 / $0.20 cached since the introductory $2 / $10 ended on 2026-11-30; more thinking per turn), `gemini-helium` (the lower-latency choice, GA 2026-12-18, $1.50 / $7.50), `gemini-4-hydrogen` (Helium's predecessor at the same price; still works), `gemini-3.8-flash` (previous-generation Flash, $0.75 / $3.75 through 2026-12-31, then $1.50 / $7.50); `gemini-4-argon` still works but is [deprecated](#gemini-4-argon-deprecation-2026-12-01) — [models](https://aistudio.google.com/docs/models), [Neon](https://aistudio.google.com/docs/models/gemini-4-neon), [Helium](https://aistudio.google.com/docs/whats-new-gemini-helium), [deprecations](https://aistudio.google.com/docs/deprecations), [pricing](https://aistudio.google.com/docs/pricing) |
-| Kimi | `kimi-k3.1-pro` | Kimi's flagship ($2 / $10, 1,048,576-token context); the K2 series closed to new users on 2026-10-31 and retires by the end of December 2026 | `kimi-k3.1-pro-highspeed` (2–3× faster, $4 / $20), `kimi-k3` ($3 / $15) — [quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md), [pricing](https://platform.kimi.ai/docs/pricing/chat.md) |
+| Kimi | `kimi-k3.1-pro` | Kimi's flagship ($2 / $10, 1,048,576-token context); the K2 series closed to new users on 2026-10-31 and retires by the end of December 2026 | `kimi-k3.2-flash` ($0.30 / $1.20, [notes below](#kimi-k32-flash)), `kimi-k3.1-pro-highspeed` (2–3× faster, $4 / $20), `kimi-k3` ($3 / $15) — [quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md), [pricing](https://platform.kimi.ai/docs/pricing/chat.md) |
 
 Prices are per 1M input / output tokens from the linked provider pages and change over time.
 
@@ -186,6 +186,23 @@ rate with a 30-minute minimum lifetime
 ([prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)). medagent sets no
 `prompt_cache_options`.
 
+### Kimi K3.2 Flash
+
+Moonshot added `kimi-k3.2-flash` to its open platform in December 2026 for high-volume and
+latency-sensitive work ([quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart),
+[pricing](https://platform.kimi.ai/docs/pricing/chat), checked on 2026-12-29). It costs $0.30 / $1.20
+per 1M input / output tokens. Set `KIMI_MODEL=kimi-k3.2-flash` to use it for trying out prompts and
+running synthetic cases cheaply. The default stays `kimi-k3.1-pro`: Moonshot recommends that model for
+complex work, and nobody has compared the two on medagent's clinical prompts.
+
+Flash always reasons before it answers. medagent sends no `reasoning_effort`, so it runs at `max`,
+where Moonshot says it tends to overthink. Reasoning tokens are billed as output and share the
+`LLM_MAX_OUTPUT_TOKENS` budget with the answer.
+
+Since this release the Kimi adapter sends that budget as `max_completion_tokens`. It used to send
+`max_tokens`, which Moonshot's [API reference](https://platform.kimi.ai/docs/api/chat) marks as
+deprecated.
+
 ### Sampling-parameter compatibility
 
 Current reasoning models fix or reject sampling parameters, so each adapter shapes its request
@@ -205,7 +222,7 @@ sampling-parameter `400`.
 | Claude (every model) | `400` for `temperature`, `top_p` or `top_k` on every model since API version 2026-10-21. Claude Opus 5.6, Sonnet 5.6 and Fable 5.2 use always-on adaptive thinking; `output_config.effort` controls effort | never sent; `thinking` is omitted too |
 | OpenAI GPT-5+/o-series | `temperature`, `top_p`, `top_logprobs` (and `logprobs` on Chat Completions) rejected unless reasoning effort is `none`. GPT-6.2 Sol / GPT-6.2 Astra reject `none` (OpenAI: use `low` instead of `none` or `minimal`), so they never accept these parameters; GPT-6.1 Sol / GPT-6 Astra support only `low`…`max`, GPT-6.1 Terra / GPT-6 Luna accept `none` | omitted (no `reasoning_effort` is sent, so the model default applies); budget sent as `max_completion_tokens`. Healthcare configurations: Responses API with `reasoning.effort` `medium` and `max_output_tokens` |
 | Every Gemini model after 2.x (incl. `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen`, the deprecated `gemini-4-argon` and aliases such as `gemini-flash-latest`) | Google says to remove `temperature`, `top_p` and `top_k`; in-range `temperature` and `top_p` values are ignored. Default thinking level is `medium` on Carbon (and Argon) and `high` on Neon, Helium and Hydrogen (Helium offers `minimal` to `xhigh`; Neon and Hydrogen `low` to `xhigh`) | omitted; no thinking config is sent |
-| Kimi K2.6 / K2.7 / K3 series | `temperature` is fixed (`1.0`; `kimi-k2.6` uses `0.6` with thinking off); other values return an error (`reasoning_effort` `low`/`high`/`max` is the K3 knob) | omitted |
+| Kimi K2.6 / K2.7 / K3 series | `temperature` is fixed (`1.0`; `kimi-k2.6` uses `0.6` with thinking off); other values return an error (`reasoning_effort` `low`/`high`/`max` is the K3 knob; `kimi-k3.2-flash` also takes `medium` and `xhigh`; the default is `max`) | omitted |
 | Older models (e.g. `gpt-4.1`, Gemini 2.5) | Accept sampling parameters. From 2026-12-01 Google serves `gemini-2.5-pro` requests with `gemini-3.8-flash` (and `gemini-2.5-flash` with `gemini-3.5-flash-lite`), which ignore the temperature. Kimi's `moonshot-v1` and original K2 preview models are already retired | `temperature=0.1` |
 
 Sources: Anthropic [sampling parameters](https://platform.claude.com/docs/en/build-with-claude/thinking.md),

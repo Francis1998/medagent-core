@@ -268,7 +268,7 @@ request shaping as its provider's default.
 | OpenAI healthcare (opt-in) | — | `gpt-6.2-sol-healthcare`, `gpt-6.2-astra-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6-astra-healthcare` (released 2026-11-24; Responses API only) | Sent to the Responses API: system prompt as the leading `developer` item, reasoning effort `medium`, `store: false`, budget as `max_output_tokens`; no tools (so no web search) and no sampling parameters |
 | Anthropic | `claude-opus-5-5` | `claude-opus-5-6` (opt-in), `claude-fable-5-2` (demanding reasoning), `claude-sonnet-5-6`, `claude-haiku-5-5` | Never receives `temperature`, `top_p`, `top_k` or a `thinking` override; thinking blocks are never returned as the answer |
 | Google | `gemini-4-neon` | `gemini-4-carbon` (strongest reasoning; serves the deprecated `gemini-4-argon` from 2026-12-15), `gemini-helium` (lower latency; succeeds `gemini-4-hydrogen`, which still works), `gemini-3.8-flash` | No sampling parameters or thinking config for Gemini 3 and later; the model version Gemini reports is recorded as the model used |
-| Kimi | `kimi-k3.1-pro` | `kimi-k3.1-pro-highspeed`, `kimi-k3` | No `temperature` (fixed at 1.0 for K3); endpoint set by `KIMI_BASE_URL` |
+| Kimi | `kimi-k3.1-pro` | `kimi-k3.2-flash` (low cost, for high-volume work; checked 2026-12-29), `kimi-k3.1-pro-highspeed`, `kimi-k3` | No `temperature` (fixed at 1.0 for K3); budget sent as `max_completion_tokens`; endpoint set by `KIMI_BASE_URL` |
 
 Override any default in `.env`. Defaults, prices and provider sources are in
 [CONFIGURATION.md](CONFIGURATION.md#why-these-defaults-verified-2026-12-24). Every request is sized

@@ -255,7 +255,9 @@ class TestSamplingParameterCompatibility:
     """Current reasoning models reject or ignore caller-set sampling parameters."""
 
     @pytest.mark.asyncio()
-    @pytest.mark.parametrize("model", ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"])
+    @pytest.mark.parametrize(
+        "model", ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3.2-flash", "kimi-k3"]
+    )
     async def test_kimi_k3_series_never_receives_temperature(
         self, monkeypatch: pytest.MonkeyPatch, model: str
     ) -> None:
@@ -269,6 +271,25 @@ class TestSamplingParameterCompatibility:
 
         assert not SAMPLING_PARAMETERS & captured["request"].keys()
         assert captured["request"]["model"] == model
+
+    @pytest.mark.asyncio()
+    async def test_kimi_sends_the_budget_as_max_completion_tokens(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Moonshot deprecates ``max_tokens``; the budget covers reasoning and the answer."""
+        import openai
+
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr(openai, "AsyncOpenAI", _openai_style_client(captured))
+
+        await KimiAdapter(api_key="k", model="kimi-k3.2-flash").complete("chest pain")
+        assert captured["request"]["max_completion_tokens"] == 32_768
+        assert "max_tokens" not in captured["request"]
+
+        await KimiAdapter(api_key="k", model="kimi-k3.2-flash").complete(
+            "chest pain", max_tokens=2_048
+        )
+        assert captured["request"]["max_completion_tokens"] == 2_048
 
     @pytest.mark.asyncio()
     async def test_kimi_uses_configurable_international_endpoint(
