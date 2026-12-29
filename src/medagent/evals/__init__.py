@@ -17,6 +17,7 @@ Submodules:
 * :mod:`medagent.evals.generate` — answers from medagent's offline pipeline.
 * :mod:`medagent.evals.report` — JSON + Markdown reports.
 * :mod:`medagent.evals.compare` — paired regression checks on saved JSON reports.
+* :mod:`medagent.evals.worst_at_k` — score consistency across repeated runs (saved reports).
 * :mod:`medagent.evals.cli` — ``python -m medagent.evals`` entry point.
 
 RESEARCH USE ONLY. A rubric score is a benchmark signal, not evidence that an
