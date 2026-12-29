@@ -17,6 +17,7 @@ class RecordingAdapter(BaseLLMAdapter):
     name: str
     response_text: str = "This is a valid medical routing response."
     should_fail: bool = False
+    finish_reason: str = "stop"
     prompts: list[str] = field(default_factory=list)
 
     @property
@@ -40,6 +41,7 @@ class RecordingAdapter(BaseLLMAdapter):
             content=self.response_text,
             model=f"{self.name}-test",
             completion_tokens=7,
+            finish_reason=self.finish_reason,
         )
 
 
@@ -122,3 +124,50 @@ class TestMedicalRouter:
 
         assert result == openai.response_text
         assert router.last_model_used == "openai/openai-test"
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize(
+        "finish_reason",
+        ["length", "content_filter", "max_tokens", "MAX_TOKENS", "refusal", "safety"],
+    )
+    async def test_unfinished_answer_falls_back_to_next_adapter(self, finish_reason: str) -> None:
+        """A cut, blocked or refused answer can carry text, but it is not the answer."""
+        anthropic = RecordingAdapter(
+            "anthropic",
+            response_text='{"hypotheses": [{"label": "Pulmonary embolism", "evid',
+            finish_reason=finish_reason,
+        )
+        openai = RecordingAdapter("openai")
+        router = MedicalRouter(anthropic=anthropic, openai=openai)
+
+        result = await router.route_differential("rank diagnoses")
+
+        assert result == openai.response_text
+        assert router.last_model_used == "openai/openai-test"
+
+    @pytest.mark.asyncio()
+    async def test_unfinished_answers_everywhere_fail_without_quoting_the_provider(self) -> None:
+        """With no complete answer the route fails, and an unlisted reason is not echoed."""
+        router = MedicalRouter(
+            anthropic=RecordingAdapter("anthropic", finish_reason="max_tokens"),
+            openai=RecordingAdapter("openai", finish_reason="cut: patient Jane Roe"),
+        )
+
+        with pytest.raises(LLMAdapterError) as error:
+            await router.route_differential("rank diagnoses")
+
+        assert "anthropic: answer is incomplete (finish_reason=max_tokens)" in str(error.value)
+        assert "openai: answer is incomplete (finish_reason=unknown)" in str(error.value)
+        assert "Jane Roe" not in str(error.value)
+        assert router.last_model_used is None
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("finish_reason", ["stop", "STOP", "end_turn", "stop_sequence"])
+    async def test_finished_answer_is_returned(self, finish_reason: str) -> None:
+        """Every provider's normal end of an answer is accepted."""
+        anthropic = RecordingAdapter("anthropic", finish_reason=finish_reason)
+        router = MedicalRouter(anthropic=anthropic, openai=RecordingAdapter("openai"))
+
+        await router.route_differential("rank diagnoses")
+
+        assert router.last_model_used == "anthropic/anthropic-test"

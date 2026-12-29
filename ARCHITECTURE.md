@@ -196,7 +196,7 @@ unfinished response, or no answer text, so the router falls back. An unknown `*-
 fails at startup — see
 [CONFIGURATION.md](CONFIGURATION.md#openai-healthcare-model-configurations-opt-in).
 
-All responses pass through `MedicalOutputValidator` before returning. If the validator rejects the response (prohibited prescription language), the fallback chain is tried automatically.
+All responses pass through `MedicalOutputValidator` before returning. If the validator rejects the response (prohibited prescription language), the fallback chain is tried automatically. The router also rejects an answer whose finish reason says it is incomplete: cut off by the token budget, blocked by a content filter, or refused. Only `stop`, `end_turn` and `stop_sequence` count as complete.
 
 ---
 

@@ -158,7 +158,8 @@ class TestGoogleAdapterModernSDK:
         Google serves deprecated ids with their replacements: every ``gemini-4-argon`` request
         with ``gemini-4-carbon`` from 2026-12-15, and ``gemini-2.5-pro`` with
         ``gemini-3.8-flash`` since 2026-12-01. Thinking tokens count as completion tokens, as
-        on the other adapters, and an answer cut off by the budget keeps Gemini's reason.
+        on the other adapters, and an answer cut off by the budget keeps Gemini's reason, so
+        the router does not take it for a complete one.
         """
         import google.genai as genai
         from google.genai import types
@@ -182,8 +183,11 @@ class TestGoogleAdapterModernSDK:
         monkeypatch.setattr(genai, "Client", MagicMock(return_value=fake_client))
         router = MedicalRouter(google=GoogleAdapter(api_key="k", model="gemini-4-argon"))
 
-        await router.route_differential("cough and fever")
         response = await GoogleAdapter(api_key="k", model="gemini-4-argon").complete("cough")
+        with pytest.raises(LLMAdapterError, match="finish_reason=max_tokens"):
+            await router.route_differential("cough and fever")
+        served.candidates[0].finish_reason = types.FinishReason.STOP
+        await router.route_differential("cough and fever")
 
         assert router.last_model_used == "google/gemini-4-carbon"
         assert response.content == "Differential: pneumonia."
