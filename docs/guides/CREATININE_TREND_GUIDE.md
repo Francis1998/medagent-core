@@ -84,7 +84,7 @@ of one of them, a withdrawn result and a potassium, which is ignored.
 | --- | --- | --- |
 | `bundle` | required | FHIR R4 Bundle with one Patient and that patient's resources, at most 5,000 entries |
 | `as_of` | now (UTC) | Evaluation time, RFC 3339 with a UTC offset. Later results are ignored |
-| `lookback_days` | 90 | Review the results of this many days before `as_of` (1–3650) |
+| `lookback_days` | 90 | Report on the results of this many days before `as_of` (1–3650). Older results are still compared with |
 | `baseline_creatinine` | none | The patient's usual creatinine: `{"value": 0.9, "unit": "mg/dL"}` or `umol/L` |
 | `patient_ref` | none | Your own reference; stored only as a keyed hash |
 
@@ -93,8 +93,8 @@ of one of them, a withdrawn result and a potassium, which is ignored.
 - a Bundle without a Patient resource that has an `id` or `identifier`, or with results that refer to
   anyone else;
 - a `history` Bundle, or one with a `DELETE` entry. Send the current version of each resource;
-- more than 500 creatinine readings in the reviewed period and the 7 days before it. This is checked
-  while reading, before any comparison;
+- more than 500 creatinine readings up to `as_of`, whatever `lookback_days` is. This is checked while
+  reading, before any comparison;
 - a creatinine value or baseline with more digits than a 64-bit float holds, such as
   `1.29999999999999999`, which would otherwise be read as 1.3;
 - a supplied baseline outside 0.1–25 mg/dL.
@@ -133,9 +133,10 @@ the reviewed time is listed under `skipped`:
 and makes a stage below 3 a minimum. `counts.outside_period` counts the readings that are certainly
 later than `as_of` or more than `lookback_days` + 7 days before it.
 
-**Versions.** Entries with the same `id` or `fullUrl`, and creatinines with the same
-`Observation.identifier`, are the same Observation. All versions are compared before any is used. If
-they differ, none is used: `entered_in_error` when one is withdrawn, `conflict` otherwise.
+**Versions.** Entries with the same `id` or `fullUrl`, creatinines with the same
+`Observation.identifier`, and Observations with the same identifier and code (a withdrawn panel may
+come without its components) are the same Observation. All versions are compared before any is used.
+If they differ, none is used: `entered_in_error` when one is withdrawn, `conflict` otherwise.
 
 **Same time.** Results at the same instant count once when they are exactly equal after conversion.
 Otherwise all of them are a `conflict`. There is no rounding allowance: 1.3 mg/dL (114.92 µmol/L)
@@ -164,8 +165,9 @@ are staged "according to the highest (worst) stage", so the overall stage is the
 
 How the text is applied:
 
-- **Every result in the reviewed period is compared with the results before it.** Results from the 7
-  days before the period are compared with, but not staged themselves.
+- **Every result in the reviewed period is compared with all results before it.** `lookback_days` only
+  chooses which results are reported, because an episode can start before the period. Results from the
+  7 days before the period are listed, but not reported as assessments.
 - **Baseline.** A supplied `baseline_creatinine` is used for every result, and the rise is
   *presumed* to have happened within 7 days, as the guideline allows. The presumption ends when the
   results contradict it: if the last result from 7 or more days before, and every one since, was
@@ -177,8 +179,8 @@ How the text is applied:
   (`stage_is_minimum`).
 - **4.0 mg/dL after an earlier rise.** 3.5, 3.8 and 4.0 at 0, 24 and 72 hours meet the definition at
   3.8, so 4.0 is stage 3 although it is not 0.3 above the 48 hours before it. This needs the earlier
-  result to be at most 7 days old and no lower result since. Otherwise both may belong to different
-  episodes, which the guideline does not define, and the stage is reported as a minimum.
+  result to be at most 7 days old, no lower result since and no skipped reading in between that could
+  hide one, such as `<3.8`. Otherwise both may belong to different episodes, which the guideline does not define, and the stage is reported as a minimum.
 - **Thresholds are exact.** 48 h 00 min counts, 48 h 01 min does not. A rise of exactly 0.3 mg/dL
   and a ratio of exactly 1.5 count. The arithmetic is decimal, on the digits written in the JSON.
 - **Two printed limits.** 0.3 mg/dL is 26.52 µmol/L, but the guideline prints 26.5. Results recorded
@@ -256,8 +258,7 @@ plus a text summary. See the [MCP Server Guide](MCP_SERVER_GUIDE.md) for connect
 - Only recorded results are compared. A rise and fall between two samples is not seen, and one
   earlier sample is enough to answer the 48-hour question.
 - With a supplied baseline, a raised result with none before it is presumed to have risen within 7
-  days, as the guideline allows. Of the results more than 7 days before the period, only the last is
-  looked at. The guideline discusses estimating an unknown baseline; this tool
+  days, as the guideline allows. The guideline discusses estimating an unknown baseline; this tool
   does not.
 - Creatinine also moves with fluids, muscle mass, some drugs and a change of laboratory or method.
   Recorded values are compared as they are; the rounding a laboratory applied is not modelled.

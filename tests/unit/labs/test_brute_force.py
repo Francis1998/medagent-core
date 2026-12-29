@@ -38,9 +38,7 @@ def least(units: set[str]) -> Fraction:
     return Fraction("26.52") if units == {"mg/dL"} else Fraction("26.5")
 
 
-def bounds(
-    rows: list[Row], supplied: Fraction | None, first_is_older: bool
-) -> list[tuple[int, int]]:
+def bounds(rows: list[Row], supplied: Fraction | None) -> list[tuple[int, int]]:
     """(proven, conceivable) stage of every result."""
     found: list[tuple[int, int]] = []
     for i, (time, value, units) in enumerate(rows):
@@ -57,11 +55,7 @@ def bounds(
         base = lowest
         if supplied is not None:
             base = supplied
-            old = [
-                k
-                for k in range(i)
-                if time - rows[k][0] >= 168 * HOUR or (k == 0 and first_is_older)
-            ]
+            old = [k for k in range(i) if time - rows[k][0] >= 168 * HOUR]
             if old:
                 base = max(base, min(v for _, v, _ in rows[old[-1] : i]))
         defined = any(
@@ -75,13 +69,13 @@ def bounds(
         conceivable = max(
             ratio_stage(value, b, maybe, ever) for b in (supplied, lowest, base) if b or not week
         )
-        found.append((0 if i == 0 and first_is_older else proven, conceivable))
+        found.append((proven, conceivable))
     return found
 
 
 def history(rng: random.Random) -> tuple[list[dict[str, Any]], list[Row]]:
     """A drifting series in both units, some samples of which are reported in each."""
-    level = rng.choice([0.6, 1.0, 1.4, 2.4, 3.3, 3.6])
+    level = rng.choice([0.6, 1.0, 1.4, 2.4, 3.3, 3.5, 3.6])
     drift = rng.choice([0, 0.02, 0.05, 0.1, 0.3, -0.1])
     time, resources, rows = START, [], []
     for _ in range(rng.randint(1, 14)):
@@ -107,9 +101,9 @@ def test_random_histories_agree_with_a_separate_reading_of_the_guideline() -> No
     seen: set[tuple[str, int | None]] = set()
     for _ in range(HISTORIES):
         resources, rows = history(rng)
-        baseline = rng.choice([None, 0.6, 1.0, 1.4, 2.4, 3.3, 3.6])
+        baseline = rng.choice([None, 0.6, 1.0, 1.4, 2.4, 3.3, 3.5, 3.6])
         as_of = rows[-1][0] + 3 * HOUR
-        days = rng.choice([1, 3, 10, 400])
+        days = rng.choice([1, 2, 3, 4, 5, 7, 10, 14, 30, 400])
         options: dict[str, Any] = {"as_of": as_of, "lookback_days": days}
         if baseline is not None:
             options["baseline_creatinine"] = {"value": baseline, "unit": "mg/dL"}
@@ -123,20 +117,17 @@ def test_random_histories_agree_with_a_separate_reading_of_the_guideline() -> No
             result["reasons"],
         )
 
-        # What is older than the period and the 7 days before it is only known by its last result.
-        start = as_of - timedelta(days=days)
-        old = [k for k, row in enumerate(rows) if row[0] < start - 168 * HOUR]
-        known = rows[old[-1] :] if old else rows
         supplied = None if baseline is None else Fraction(str(baseline)) * PER_MG
-        stages = list(zip(known, bounds(known, supplied, bool(old)), strict=True))
-        stages = stages[1:] if old else stages
+        start = as_of - timedelta(days=days)
+        stages = list(zip(rows, bounds(rows, supplied), strict=True))
         reviewed = [pair for (time, *_), pair in stages if time >= start]
         context = (rows, baseline, days, result["reasons"])
         assert [item["stage"] for item in result["assessments"]] == [
             low or None for low, _ in reviewed
         ], context
         top = max(low for low, _ in reviewed)
-        conceivable = max(high for _, high in (pair for _, pair in stages))
+        near = start - 168 * HOUR
+        conceivable = max(high for (time, *_), (_, high) in stages if time >= near)
         assert result["stage"] == (top or None), context
         if conceivable > top:
             assert result["status"] == "insufficient_data" or result["stage_is_minimum"], context
@@ -151,7 +142,7 @@ def test_random_histories_agree_with_a_separate_reading_of_the_guideline() -> No
 
 
 def hide(resource: dict[str, Any], how: int) -> None:
-    """Make a result unusable in one of six ways."""
+    """Make a result unusable in one of seven ways."""
     if how == 0:
         resource["effectiveDateTime"] = resource["effectiveDateTime"][:10]
     elif how == 1:
@@ -160,6 +151,8 @@ def hide(resource: dict[str, Any], how: int) -> None:
         del resource["subject"]
     elif how == 3:
         del resource["valueQuantity"]["unit"]
+    elif how == 6:
+        resource["valueQuantity"]["comparator"] = "<"
     else:
         resource["status"] = ("preliminary", "entered-in-error")[how - 4]
 
@@ -170,10 +163,10 @@ def test_hiding_results_never_gives_an_answer_that_the_full_history_denies() -> 
         resources, rows = history(rng)
         for resource in resources:
             if rng.random() < 0.2:
-                hide(resource, rng.randrange(6))
-        baseline = rng.choice([None, 0.6, 1.0, 1.4, 2.4, 3.3, 3.6])
+                hide(resource, rng.randrange(7))
+        baseline = rng.choice([None, 0.6, 1.0, 1.4, 2.4, 3.3, 3.5, 3.6])
         as_of = rows[-1][0] + 3 * HOUR
-        days = rng.choice([1, 3, 10, 400])
+        days = rng.choice([1, 2, 3, 4, 5, 7, 10, 14, 30, 400])
         options: dict[str, Any] = {"as_of": as_of, "lookback_days": days}
         if baseline is not None:
             options["baseline_creatinine"] = {"value": baseline, "unit": "mg/dL"}
@@ -183,7 +176,7 @@ def test_hiding_results_never_gives_an_answer_that_the_full_history_denies() -> 
         start = as_of - timedelta(days=days)
         full = [
             pair
-            for (time, *_), pair in zip(rows, bounds(rows, supplied, False), strict=True)
+            for (time, *_), pair in zip(rows, bounds(rows, supplied), strict=True)
             if time >= start
         ]
         proven, conceivable = max(low for low, _ in full), max(high for _, high in full)

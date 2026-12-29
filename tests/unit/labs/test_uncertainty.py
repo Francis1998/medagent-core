@@ -82,6 +82,20 @@ def test_a_result_withdrawn_by_its_business_identifier_is_not_staged() -> None:
     )
 
 
+def test_a_withdrawn_panel_without_its_components_withdraws_the_creatinine_in_it() -> None:
+    panel = {"coding": [{"system": LOINC, "code": "24323-8"}]}
+    part = {"code": STEADY[0]["code"], "valueQuantity": {"value": 3.0, "unit": "mg/dL"}}
+    label = [{"system": "urn:lab", "value": "4711"}]
+    original = {**cr(None, D9, identifier=label), "code": panel, "component": [part]}
+    del original["valueQuantity"]
+    withdrawn = {k: v for k, v in original.items() if k != "component"}
+    withdrawn["status"] = "entered-in-error"
+    assert verdict(review(bundle(cr(1.0, D8), original))) == ("criteria_met", 3)
+    result = review(bundle(cr(1.0, D8), original, withdrawn))
+    assert verdict(result) == OPEN
+    assert result["skipped_by_reason"] == {"entered_in_error": 1}
+
+
 @pytest.mark.parametrize("rid", [None, "same-id"])
 @pytest.mark.parametrize("moles", [(111, 119), (115, 118)])
 def test_conflicting_readings_at_one_instant_are_all_set_aside(
@@ -348,6 +362,27 @@ def test_a_result_just_before_the_period_is_still_compared_with() -> None:
     assert verdict(result) == ("criteria_met", 2)
     assert len(result["kdigo_aki"]["assessments"]) == 3
     assert "only compared with" in result["results"][0]["detail"]
+
+
+@pytest.mark.parametrize("days", [1, 2, 10])
+def test_the_lookback_only_chooses_what_is_reported(days: int) -> None:
+    """3.8 on day 2 meets the definition and lasts until 4.0 on day 9, whatever the period."""
+    values = ((3.5, 0), (3.7, 1), (3.8, 2), (3.8, 4), (3.8, 6), (3.9, 8), (4.0, 9))
+    data = bundle(*(cr(v, f"2026-12-{10 + day}T00:00:00Z") for v, day in values))
+    assert verdict(review(data, 3.5, lookback_days=days)) == ("criteria_met", 3)
+
+
+def test_a_skipped_result_that_may_hide_a_fall_ends_the_episode() -> None:
+    def with_third(**quantity: Any) -> dict[str, Any]:
+        third = cr(3.8, "2026-12-10T08:00:00Z")
+        third["valueQuantity"].update(quantity)
+        last = cr(4.0, "2026-12-11T08:00:00Z")
+        return review(bundle(cr(3.5, D8), cr(3.8, D9), third, last), 3.5)
+
+    assert verdict(with_third()) == ("criteria_met", 3)
+    result = with_third(comparator="<")
+    assert verdict(result) == ("criteria_met", 1)
+    assert result["kdigo_aki"]["stage_is_minimum"] is True
 
 
 def test_criteria_met_just_before_the_period_block_not_met() -> None:

@@ -75,9 +75,9 @@ _LOWER_THAN_BASELINE = (
     "would be higher"
 )
 _EARLIER_DEFINITION = (
-    "a result of 4.0 mg/dL or more follows an earlier one that met the definition, but the "
-    "creatinine fell in between or more than 7 days passed: it is stage 3 if both belong to one "
-    "episode"
+    "a result of 4.0 mg/dL or more follows an earlier one that met or may have met the "
+    "definition, but the creatinine fell or may have fallen in between, or more than 7 days "
+    "passed: it is stage 3 if both belong to one episode"
 )
 _NOT_WITHIN_7_DAYS = (
     "a result from 7 or more days before was already above the supplied baseline, so the rise "
@@ -153,14 +153,18 @@ def _stage(value: Decimal, risen: bool, baseline: Decimal | None) -> int:
     return 1 if risen or times("1.5") else 0
 
 
-def _established(every: list[Assessment], point: Point) -> Point | None:
+def _established(every: list[Assessment], point: Point, series: Series) -> Point | None:
     """The earlier result that met the definition in the same episode as ``point``.
 
-    It is certain only when that was at most 7 days before and no result since was lower.
+    It is certain only when that was at most 7 days before, no result since was lower, and
+    no skipped reading since could have been.
     """
     lowest = point.value
     for item in reversed(every):
-        if point.at - item.point.at > BASELINE_WINDOW:
+        if point.at - item.point.at > BASELINE_WINDOW or any(
+            skip.may_hide_result and skip.span.first <= point.at and skip.span.last >= item.point.at
+            for skip in series.skipped
+        ):
             break
         lowest = min(lowest, item.point.value)
         if item.stage and lowest >= item.point.value:
@@ -178,8 +182,8 @@ def _reference(
     result exists but was skipped.
     """
     long_ago = [p for p in series.points if point.at - p.at >= BASELINE_WINDOW]
-    start = long_ago[-1] if long_ago else series.older
-    unseen = (series.older_unknown and not long_ago) or any(
+    start = long_ago[-1] if long_ago else None
+    unseen = any(
         item.may_hide_result
         and point.at - item.span.first >= BASELINE_WINDOW
         and (start is None or item.span.last > start.at)
@@ -195,12 +199,13 @@ def _reference(
     return supplied.value, None
 
 
-def _may_be_defined(every: list[Assessment], series: Series, supplied: Baseline | None) -> bool:
+def _may_be_defined(
+    every: list[Assessment], point: Point, series: Series, supplied: Baseline | None
+) -> bool:
     """May any earlier result have met the definition, also one with nothing to show it?"""
-    if series.older_unknown or any(item.stage or _raised(item, supplied) for item in every):
-        return True
-    older = series.older
-    return older is not None and supplied is not None and rose(older, supplied) is not False
+    return any(item.stage or _raised(item, supplied) for item in every) or any(
+        item.may_hide_result and item.span.first <= point.at for item in series.skipped
+    )
 
 
 def _raised(item: Assessment, supplied: Baseline | None) -> bool:
@@ -216,16 +221,15 @@ def _assess(
     index: int, series: Series, supplied: Baseline | None, every: list[Assessment]
 ) -> Assessment:
     point = series.points[index]
-    earlier = [*([series.older] if series.older else []), *series.points[:index]]
-    before = [p for p in earlier if point.at - p.at <= BASELINE_WINDOW]
+    before = [p for p in series.points[:index] if point.at - p.at <= BASELINE_WINDOW]
     recent = [p for p in before if point.at - p.at <= RISE_WINDOW]
     risen = [p for p in recent if rose(point, p)]
     between = not risen and any(rose(point, p) is None for p in recent)
     low = min(before, key=lambda p: p.value, default=None)
-    established = _established(every, point)
+    established = _established(every, point, series) if point.value >= STAGE_3_UMOL else None
 
     def stage_against(level: Decimal | None, *, up: bool = bool(risen)) -> int:
-        if established is not None and point.value >= STAGE_3_UMOL:
+        if established is not None:
             return 3
         return _stage(point.value, up, level)
 
@@ -261,7 +265,11 @@ def _assess(
     if from_lowest > stage:
         possible = max(possible, from_lowest)
         reasons.append(_LOWER_THAN_BASELINE)
-    if stage < 3 and point.value >= STAGE_3_UMOL and _may_be_defined(every, series, supplied):
+    if (
+        stage < 3
+        and point.value >= STAGE_3_UMOL
+        and _may_be_defined(every, point, series, supplied)
+    ):
         possible = 3
         reasons.append(_EARLIER_DEFINITION)
     return Assessment(
@@ -364,17 +372,18 @@ def review_aki(
     for index in range(len(series.points)):
         every.append(_assess(index, series, supplied, every))
     assessments = tuple(item for item in every if record.as_of - item.point.at <= lookback)
+    near = every[len(every) - len(series.near) :]
     highest = max((item.stage for item in assessments), default=0)
     if highest == 3:
         return AkiReview(record, supplied, assessments, ())
     reasons = []
-    if any(item.stage > highest for item in every):
+    if any(item.stage > highest for item in near):
         reasons.append(
             "a result from the 7 days before the reviewed period reached a higher stage; use a "
             "larger lookback_days"
         )
     if assessments:
-        reasons += _unanchored(every, highest, supplied)
+        reasons += _unanchored(near, highest, supplied)
         reasons += [
             reason
             for reason in (
@@ -384,11 +393,11 @@ def review_aki(
                 _LOWER_THAN_BASELINE,
                 _EARLIER_DEFINITION,
             )
-            if any(reason in item.reasons and item.possible_stage > highest for item in every)
+            if any(reason in item.reasons and item.possible_stage > highest for item in near)
         ]
     else:
         reasons.append("no usable serum or plasma creatinine result is in the reviewed period")
-    hidden = sum(item.may_hide_result for item in series.skipped)
+    hidden = sum(item.may_hide_result for item in series.near_skipped)
     if hidden:
         reasons.append(f"{hidden} skipped result(s) could change the answer")
     reasons += series.unread

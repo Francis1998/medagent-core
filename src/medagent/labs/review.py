@@ -87,12 +87,12 @@ class CreatinineTrendReview:
                     "baseline_creatinine_supplied": self.aki.supplied is not None,
                 },
                 "kdigo_aki": self.aki.structured(),
-                "results": [self._evidence(point).structured() for point in self.series.points],
-                "skipped": [item.evidence.structured() for item in self.series.skipped],
-                "skipped_by_reason": count_reasons(self.series.skipped),
+                "results": [self._evidence(point).structured() for point in self.series.near],
+                "skipped": [item.evidence.structured() for item in self.series.near_skipped],
+                "skipped_by_reason": count_reasons(self.series.near_skipped),
                 "counts": {
-                    "results": len(self.series.points),
-                    "skipped": len(self.series.skipped),
+                    "results": len(self.series.near),
+                    "skipped": len(self.series.near_skipped),
                     "outside_period": self.series.outside_period,
                 },
                 "data_notes": self._data_notes(),
@@ -132,7 +132,7 @@ class CreatinineTrendReview:
 
     def summary(self) -> str:
         """Human-readable text block for MCP clients; ends with the disclaimer."""
-        points, skipped = self.series.points, self.series.skipped
+        points, skipped = self.series.near, self.series.near_skipped
         lines = [
             f"medagent review_creatinine_trend: {len(points)} usable creatinine result(s) and "
             f"{len(skipped)} skipped in the {self.lookback_days} days before "
@@ -168,8 +168,8 @@ class CreatinineTrendReview:
             "patient_ref_hash": self.request.patient_ref_hash,
             "as_of": self.request.as_of.date().isoformat(),
             "lookback_days": self.lookback_days,
-            "result_count": len(self.series.points),
-            "skipped_count": len(self.series.skipped),
+            "result_count": len(self.series.near),
+            "skipped_count": len(self.series.near_skipped),
             "baseline_supplied": self.aki.supplied is not None,
         }
 
@@ -275,7 +275,7 @@ def review_creatinine_trend_request(
         series = build_series(bundle, record, lookback)
         aki = review_aki(series, record, lookback, baseline)
     logger.info(
-        "creatinine_trend_reviewed", results=len(series.points), skipped=len(series.skipped)
+        "creatinine_trend_reviewed", results=len(series.near), skipped=len(series.near_skipped)
     )
     return CreatinineTrendReview(request, record, lookback_days, series, aki)
 
