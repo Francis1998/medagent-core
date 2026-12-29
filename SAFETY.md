@@ -238,6 +238,7 @@ The checker returns no findings for patients under 65 or of unknown age. Medicat
 `safety/antibiotic_stewardship_checker.py` flags high-risk antimicrobial-use patterns that are not surfaced by allergy, duplicate-therapy, QT, renal/hepatic dose, STOPP/START, or FDA boxed-warning checkers: fluoroquinolones without a documented indication, duplicate antimicrobial coverage (e.g. duplicate anaerobic, MRSA, macrolide, fluoroquinolone, or antipseudomonal beta-lactam coverage), and prolonged-course cues such as `for 21 days`, `3 week course`, `day 15 of therapy`, or chronic/suppressive language.
 
 Medication matching is deterministic and whole-token based, so substring look-alikes (e.g. `ciprofloxacinoid`) never trigger. Fluoroquinolone indication context is supplied as free-text indications / clinical notes and matched against a conservative set of recognized infectious indications; absent or unrelated context produces an advisory `AntibioticStewardshipRisk`. Duplicate coverage is judged over distinct canonical antibiotic agents, so duplicate entries for the same drug are not flagged. Findings are **advisory** — they never auto-modify antibiotics, stop dates, or culture-directed plans. See also `docs/guides/ANTIBIOTIC_STEWARDSHIP_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
 ### 3.27 QTc Drug-Drug Interaction Panel Checking
 `safety/qtc_ddi_checker.py` flags named **QTc-prolonging drug-drug interaction pairs** whose synergistic risk is more specific than the additive medication count in `safety/qt_prolongation_checker.py`. The conservative panel includes high-risk combinations such as methadone + ondansetron, azithromycin + amiodarone, clarithromycin/erythromycin + amiodarone, sotalol/dofetilide + azithromycin, citalopram + ondansetron, and amiodarone + moxifloxacin.
 
@@ -247,6 +248,7 @@ The checker returns one `QtcDdiRisk` per unique canonical pair, records both med
 `safety/lactation_checker.py` flags a conservative curated panel of active medications with breastfeeding-specific concerns: radioactive iodine / I-131 aliases, antineoplastic or antimetabolite chemotherapy agents (cyclophosphamide, doxorubicin, methotrexate, fluorouracil, capecitabine), amiodarone, lithium, codeine, and tramadol. This hazard is distinct from pregnancy teratogenicity because the exposed patient is the breastfed infant rather than the fetus, and it is not surfaced by interaction, allergy, duplicate-therapy, QT, renal/hepatic dose, or boxed-warning checks.
 
 The check is gated on a `breastfeeding` flag and returns **no** findings when breastfeeding/lactation is not documented. Medication names are matched with deterministic whole-token / whole-phrase logic (for example `Lithiumfree` and `Radioiodinefree` do not match, while `I-131` and `radioactive iodine` map to radioactive iodine). Each finding yields a `LactationRisk` record with the matched agent, concern category, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications, breastfeeding plans, monitoring, or infant care. See also `docs/guides/LACTATION_CHECKER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
 ### 3.29 Taper-Schedule Advisory Checking
 `safety/taper_schedule_checker.py` flags conservative **taper-schedule review opportunities** for chronic/scheduled opioids, benzodiazepines/Z-drugs, proton-pump inhibitors (PPIs), and SSRIs/SNRIs. Unlike geriatric deprescribing, Beers, STOPP/START, opioid MED, or duplicate-therapy checks, this hazard is a *withdrawal/rebound/relapse review* judgement: it asks whether abrupt discontinuation could be unsafe or poorly tolerated and whether a qualified clinician should review individualized taper planning.
 The checker requires whole-token medication matching plus scheduled/chronic-use cues before emitting a `TaperScheduleRisk`. PPI findings are suppressed when protective high-risk GI indications are documented (for example Barrett esophagus, erosive esophagitis, GI bleed, peptic ulcer, gastroprotection, or Zollinger-Ellison syndrome). Each finding records the medication, canonical agent, medication class (`opioid`, `benzodiazepine_z_drug`, `ppi`, `ssri`, or `snri`), taper-opportunity category, non-prescriptive suggested review, abrupt-stop concern, taper-candidate flag, and severity (`HIGH` for opioids and benzodiazepines/Z-drugs, `MODERATE` for SSRIs/SNRIs, `LOW` for PPIs). Findings are **RESEARCH USE ONLY**, **advisory**, and **not taper instructions** — they never prescribe, stop, auto-generate a taper schedule, or modify a medication list. See also `docs/guides/TAPER_SCHEDULE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
@@ -275,6 +277,7 @@ The checker returns one `AnticoagBleedingRisk` per unique canonical anticoagulan
 `safety/inr_ttr_checker.py` flags when **INR monitoring is missing or overdue**, or when **time in therapeutic range (TTR) is below a quality threshold**, for patients on warfarin / vitamin K antagonist (VKA) therapy — a clinical decision-support gap versus clinic INR/TTR surveillance cadence. The conservative panel includes warfarin (aliases coumadin, jantoven), acenocoumarol, and phenprocoumon. Direct oral anticoagulants are intentionally out of scope. This hazard is distinct from anticoagulant × bleeding-risk augmenter pairs (`anticoag_bleeding_checker.py`) and lab critical-value INR panic thresholds (`lab_critical_value_checker.py`).
 
 The checker applies a **7-day initiation** INR interval when `on_initiation=True` and a **28-day maintenance** interval by default. An `overdue_inr` finding is emitted when `last_inr_days_ago` is unknown/missing or exceeds the interval (severity `HIGH` on maintenance, `CRITICAL` on initiation). A `low_ttr` finding is emitted when documented `ttr_percent` is strictly below the threshold (default **65%**; values &lt;50% elevate severity to `CRITICAL`). Medication names are matched with deterministic whole-token logic (for example `Pseudowarfarin` does not match). Each finding yields an `InrTtrRisk` record with finding kind, matched agent, monitoring phase or TTR fields, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications, order labs, or change anticoagulation plans. See also `docs/guides/INR_TTR_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
 ### 3.35 Beers 2023 Criteria Update-Delta Checking
 `safety/beers_2023_delta_checker.py` flags a conservative curated panel of **2023 AGS Beers Criteria update deltas** — medications newly added or strengthened as avoid/caution recommendations versus the prior Beers edition — rather than reproducing the classic PIM catalog in `safety/beers_criteria_checker.py` (Safety Control #15). The educational/demo panel covers avoiding initiation of aspirin for primary cardiovascular prevention, preferring DOACs over warfarin as initial therapy for most NVAF/VTE, using rivaroxaban and dabigatran with caution for higher GI bleeding risk, expanding sulfonylurea avoidance to agents such as glipizide and glimepiride, adding SNRIs (duloxetine, venlafaxine, desvenlafaxine) to the falls/fractures caution table, and avoiding concurrent opioids with gabapentinoids.
 
@@ -304,18 +307,471 @@ The conservative panel includes amoxicillin, azithromycin, cephalexin, ceftriaxo
 `safety/electrolyte_qt_checker.py` flags **QT-prolonging medications** when **potassium or magnesium laboratory values are missing or below conservative thresholds** — complementing `qt_prolongation_checker.py` (additive QT drug count) and `qtc_monitoring_checker.py` (ECG surveillance cadence). Hypokalemia and hypomagnesemia increase the risk of QT prolongation and torsades de pointes, especially with QT-prolonging agents.
 
 The conservative QT panel includes methadone, ondansetron, azithromycin, amiodarone, haloperidol, citalopram, escitalopram, sotalol, and dofetilide. Thresholds are K &lt; 3.5 mmol/L and Mg &lt; 1.7 mg/dL. A `missing_electrolytes` finding is emitted when potassium and/or magnesium is not documented; `low_potassium` and `low_magnesium` findings are emitted when values fall below thresholds. Medication names are matched with deterministic whole-token logic. Each finding yields an `ElectrolyteQtRisk` record with finding kind, matched agent, electrolyte values, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications or order labs. See also `docs/guides/ELECTROLYTE_QT_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
 ### 3.41 Opioid + Benzodiazepine/Z-Drug CNS Depression
 `safety/opioid_benzo_checker.py` provides a focused **opioid × benzodiazepine/Z-drug cross-check** that flags co-prescription of opioids with sedative-hypnotics — combinations that markedly increase the risk of profound CNS and respiratory depression, overdose, and death. This hazard is distinct from opioid MED summation (`opioid_med_checker.py`) and taper-schedule advisory flagging (`taper_schedule_checker.py`).
 
 The conservative opioid panel includes oxycodone, hydrocodone, morphine, fentanyl, hydromorphone, codeine, tramadol, and methadone. Benzodiazepine/Z-drug partners include alprazolam, lorazepam, diazepam, clonazepam, midazolam, temazepam, zolpidem, zopiclone, and eszopiclone. Every opioid × benzodiazepine/Z-drug pair yields an `OpioidBenzoRisk` record with both medication names, matched agents, partner drug class, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/OPIOID_BENZO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
----
+### 3.42 Chemotherapy Emetogenicity and Antiemetic Prophylaxis
+`safety/chemo_emesis_checker.py` flags **high/moderate emetogenic chemotherapy** when **antiemetic prophylaxis cues are missing** from the medication list, or when `days_since_chemo` suggests the **delayed CINV window (days 2–5)** without delayed-phase antiemetic coverage (aprepitant, fosaprepitant, dexamethasone, or olanzapine). This hazard is distinct from lactation chemotherapy flagging and QT-prolonging antiemetic surveillance.
 
+The conservative emetogenic panel includes cisplatin, carboplatin, doxorubicin, cyclophosphamide, dacarbazine, ifosfamide, and oxaliplatin (high or moderate emetogenicity). Antiemetic prophylaxis agents include ondansetron, granisetron, palonosetron, aprepitant, fosaprepitant, dexamethasone, and olanzapine. A `missing_antiemetic_prophylaxis` finding is emitted when no antiemetic is documented; a `delayed_phase_uncovered` finding is emitted when `days_since_chemo` falls in the delayed window without delayed-phase coverage. Medication names are matched with deterministic whole-token logic. Each finding yields a `ChemoEmesisRisk` record with finding kind, emetogenic level, days since chemo, antiemetic agents found, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications or prescribe antiemetics. See also `docs/guides/CHEMO_EMESIS_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.43 Digoxin Toxicity Risk
+`safety/digoxin_toxicity_checker.py` flags **digoxin** when **hypokalemia** (K &lt; 3.5 mmol/L), **hypomagnesemia** (Mg &lt; 1.7 mg/dL), or **loop diuretic co-prescription without K/Mg repletion cues** elevates toxicity risk. This hazard is distinct from electrolyte × QT checking and focuses on digoxin narrow therapeutic index concerns.
+
+The loop diuretic panel includes furosemide, bumetanide, and torsemide. Repletion cues include potassium, kcl, magnesium, spironolactone, eplerenone, amiloride, and triamterene. A `low_potassium`, `low_magnesium`, or `loop_diuretic_without_repletion` finding is emitted per applicable risk factor. Medication names are matched with deterministic whole-token logic. Each finding yields a `DigoxinToxicityRisk` record with finding kind, electrolyte values, loop diuretic and repletion agents found, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications or prescribe repletion. See also `docs/guides/DIGOXIN_TOXICITY_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.44 Statin + Strong CYP3A4 Inhibitor
+`safety/statin_cyp3a4_checker.py` flags **simvastatin, lovastatin, and atorvastatin** co-prescribed with **strong CYP3A4 inhibitors** — combinations that markedly increase systemic statin exposure and the risk of myopathy and rhabdomyolysis. This hazard is distinct from generic drug-drug interaction screening and drug-food grapefruit flagging.
+
+The conservative statin panel includes simvastatin, lovastatin, and atorvastatin. Strong CYP3A4 inhibitor partners include clarithromycin, itraconazole, ketoconazole, ritonavir, and grapefruit. Every statin × inhibitor pair yields a `StatinCyp3a4Risk` record with both medication names, matched agents, severity (`CRITICAL` for simvastatin/lovastatin, `HIGH` for atorvastatin), and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/STATIN_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.45 Insulin Stacking
+`safety/insulin_stacking_checker.py` flags **overlapping rapid-acting insulin boluses** when `hours_since_last_bolus` is below three hours without documented meal or correction context, and **concurrent premix plus bolus insulin** regimens that create cumulative rapid-acting exposure.
+
+The rapid-acting panel includes lispro, aspart, and glulisine. Premix markers include protamine, mix, 70/30, 75/25, and 50/50. A `rapid_bolus_stacking` finding is emitted when bolus interval is too short without context; a `premix_plus_bolus` finding is emitted when premix and bolus insulins are co-prescribed. Medication names are matched with deterministic whole-token logic. Each finding yields an `InsulinStackingRisk` record with finding kind, bolus timing, context flags, partner medication when applicable, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify insulin regimens. See also `docs/guides/INSULIN_STACKING_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.46 Triple Whammy (NSAID + ACEI/ARB/ARNI + Diuretic)
+`safety/triple_whammy_checker.py` flags concurrent **NSAID**, **ACEI/ARB/ARNI**, and **loop or thiazide diuretic** therapy — the "triple whammy" combination that impairs renal autoregulation and markedly increases acute kidney injury risk. This hazard is distinct from generic drug-drug interaction screening and single-axis renal dose adjustment.
+
+The NSAID panel includes ibuprofen, naproxen, diclofenac, ketorolac, and meloxicam. The ACEI/ARB/ARNI panel includes lisinopril, enalapril, ramipril, losartan, valsartan, and sacubitril. The diuretic panel includes furosemide, bumetanide, torsemide, hctz, hydrochlorothiazide, and chlorthalidone. Every NSAID × ACEI/ARB/ARNI × diuretic triad yields a `TripleWhammyRisk` record with all three medication names, matched agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TRIPLE_WHAMMY_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.47 Methotrexate Without Folate Co-therapy
+`safety/mtx_folate_checker.py` flags **methotrexate** prescribed **without folic acid, folate, or leucovorin** co-therapy — a preventable supportive-care gap that increases mucositis and hematologic toxicity risk. This hazard is distinct from generic drug-drug interaction screening.
+
+The methotrexate panel includes methotrexate. Folate co-therapy cues that suppress findings include folic, folate, and leucovorin. When methotrexate is present and no folate co-therapy cue is found, a `MtxFolateRisk` record is emitted with `HIGH` severity and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_FOLATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.48 Digoxin + Amiodarone Level Monitoring
+`safety/digoxin_amio_checker.py` flags **digoxin / lanoxin** co-prescribed with **amiodarone / cordarone** — a combination that inhibits digoxin clearance and can approximately double digoxin serum concentrations. Findings recommend digoxin dose review and serum digoxin level monitoring. This hazard is distinct from digoxin toxicity electrolyte screening and generic drug-drug interaction flagging.
+
+The digoxin panel includes digoxin and lanoxin. Amiodarone partners include amiodarone and cordarone. Every digoxin × amiodarone pair yields a `DigoxinAmioRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DIGOXIN_AMIO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.49 Warfarin + NSAID Bleeding Intensifier
+`safety/warfarin_nsaid_checker.py` flags **warfarin / coumadin / jantoven** co-prescribed with an **NSAID bleed intensifier** (ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, or aspirin). Concurrent warfarin-class anticoagulation with an NSAID increases major bleeding risk via GI mucosal injury and platelet dysfunction. This hazard is distinct from the broader anticoagulation bleeding-risk panel and generic drug-drug interaction flagging.
+
+The warfarin-class panel includes warfarin, coumadin, and jantoven. NSAID partners include ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, and aspirin. Every warfarin × NSAID pair yields a `WarfarinNsaidRisk` record with both medication names, matched agents, `HIGH` severity for typical NSAIDs or `CRITICAL` for aspirin/ketorolac, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/WARFARIN_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.50 ACEI + ARB + ARNI Dual-Blockade Duplication
+`safety/acei_arb_duplication_checker.py` flags concurrent therapy across **≥2 distinct RAAS classes** among ACE inhibitors (lisinopril, enalapril, ramipril), ARBs (losartan, valsartan, olmesartan), and ARNIs (sacubitril). Dual blockade increases hyperkalemia, hypotension, and renal risk without outcome benefit. This hazard is distinct from the triple-whammy (NSAID + ACEI/ARB + diuretic) check and generic drug-drug interaction flagging.
+
+Every cross-class agent pair yields an `AceiArbDuplicationRisk` record with both medication names, matched agents, class labels, `classes_present`, `CRITICAL` severity when ACEI + ARB are both present (or `HIGH` for ACEI/ARB + ARNI two-class combinations without ACEI+ARB), and RESEARCH USE ONLY rationale. Same-class duplicates do not flag. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_ARB_DUPLICATION_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.51 Tramadol + SSRI/SNRI Seizure/Serotonin Dual Risk
+`safety/tramadol_ssri_checker.py` flags **tramadol / ultram** co-prescribed with an **SSRI or SNRI** antidepressant (sertraline, fluoxetine, paroxetine, citalopram, escitalopram, venlafaxine, duloxetine). Concurrent tramadol with an SSRI/SNRI elevates seizure risk and serotonergic toxicity. This hazard is distinct from MAOI serotonin cross-checks and broad serotonin-syndrome screening.
+
+The tramadol panel includes tramadol and ultram. SSRI/SNRI partners include sertraline, fluoxetine, paroxetine, citalopram, escitalopram, venlafaxine, and duloxetine. Every tramadol × SSRI/SNRI pair yields a `TramadolSsriRisk` record with both medication names, matched agents, partner drug class, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TRAMADOL_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.52 Clozapine ANC Monitoring
+`safety/clozapine_anc_checker.py` flags **clozapine** (clozapine, Clozaril, FazaClo) and reminds the reader to confirm that **absolute neutrophil count (ANC)** monitoring is current. Clozapine carries a boxed warning for severe neutropenia. The check is a monitoring reminder: it fires whenever one of these names is present and does not read ANC results.
+
+Each distinct agent yields one `ClozapineAncRisk` record with the medication name, matched agent, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CLOZAPINE_ANC_GUIDE.md`.
+
+### 3.53 SGLT2 + Loop Diuretic Volume Depletion
+`safety/sglt2_loop_checker.py` flags **SGLT2 inhibitors** (empagliflozin, dapagliflozin, canagliflozin, ertugliflozin) co-prescribed with **loop diuretics** (furosemide, bumetanide, torsemide, ethacrynic acid). Concurrent osmotic and loop diuresis increases volume depletion, hypotension, and acute kidney injury risk. This hazard is distinct from the triple-whammy renal panel and generic drug-drug interaction flagging.
+
+Every SGLT2 × loop diuretic pair yields an `Sglt2LoopRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SGLT2_LOOP_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.54 Macrolide + Digoxin P-glycoprotein Interaction
+`safety/macrolide_digoxin_checker.py` flags **digoxin / lanoxin** co-prescribed with **P-glycoprotein-inhibiting macrolides** (clarithromycin, erythromycin). Clarithromycin and erythromycin can raise digoxin serum concentrations and increase digoxin toxicity risk. Azithromycin is intentionally excluded as a weaker P-gp inhibitor. This hazard is distinct from digoxin + amiodarone level monitoring and digoxin toxicity electrolyte screening.
+
+Every digoxin × macrolide pair yields a `MacrolideDigoxinRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MACROLIDE_DIGOXIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.55 Lithium + NSAID Toxicity Interaction
+`safety/lithium_nsaid_checker.py` flags **lithium-class agents** (lithium, Lithobid, Eskalith) co-prescribed with **NSAIDs** (ibuprofen, naproxen, diclofenac, indomethacin, ketorolac, meloxicam, piroxicam, celecoxib). NSAIDs can reduce renal lithium clearance and raise serum lithium concentrations, increasing lithium toxicity risk. Acetaminophen and paracetamol are intentionally excluded because they are not NSAIDs. This hazard is distinct from lactation, pregnancy, renal-dose, and generic drug-drug interaction screening.
+
+Every lithium × NSAID pair yields a `LithiumNsaidRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LITHIUM_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.56 Methotrexate + TMP-SMX Toxicity Interaction
+`safety/mtx_tmpsmx_checker.py` flags **methotrexate** co-prescribed with **TMP-SMX / co-trimoxazole panel agents** (trimethoprim, sulfamethoxazole, bactrim, septra, cotrimoxazole). Trimethoprim–sulfamethoxazole can potentiate methotrexate antifolate toxicity and increase myelosuppression risk. This hazard is distinct from methotrexate-without-folate co-therapy screening and generic drug-drug interaction flagging.
+
+Every methotrexate × TMP-SMX pair yields a `MtxTmpsmxRisk` record with both medication names, matched agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_TMPSMX_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.57 DOAC + Antiplatelet Bleed Intensifier
+`safety/doac_antiplatelet_checker.py` flags **DOAC agents** (apixaban, rivaroxaban, edoxaban, dabigatran) co-prescribed with **antiplatelet partners** (aspirin, clopidogrel, prasugrel, ticagrelor). Concurrent DOAC anticoagulation with antiplatelet therapy intensifies major bleeding risk. This hazard is distinct from the broader anticoagulation bleeding-risk panel, warfarin + NSAID intensifier screening, and generic drug-drug interaction flagging.
+
+Every DOAC × antiplatelet pair yields a `DoacAntiplateletRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DOAC_ANTIPLATELET_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.58 Amiodarone + Warfarin INR Interaction
+`safety/amio_warfarin_checker.py` flags **amiodarone-class agents** (amiodarone, cordarone, pacerone) co-prescribed with **warfarin-class anticoagulants** (warfarin, coumadin, jantoven). Amiodarone potentiates warfarin anticoagulation and can raise INR, increasing bleeding risk. This hazard is distinct from digoxin + amiodarone level monitoring, warfarin + NSAID intensifier screening, and generic drug-drug interaction flagging.
+
+Every amiodarone × warfarin pair yields an `AmioWarfarinRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/AMIO_WARFARIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.59 Fluoroquinolone + Warfarin INR/Bleeding Interaction
+`safety/fluoroquinolone_warfarin_checker.py` flags **fluoroquinolone antibiotics** (ciprofloxacin, levofloxacin, moxifloxacin, ofloxacin) co-prescribed with **warfarin-class anticoagulants** (warfarin, Coumadin, Jantoven). Fluoroquinolones can potentiate warfarin anticoagulation, increasing INR variability and bleeding risk. This hazard is distinct from amiodarone + warfarin INR potentiation, warfarin + NSAID bleeding intensification, and generic drug-drug interaction screening.
+
+Every unique fluoroquinolone × warfarin-class pair across separate medication entries yields a `FluoroquinoloneWarfarinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications or monitoring plans. See also `docs/guides/FLUOROQUINOLONE_WARFARIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.60 ACEI/ARB + Potassium-Sparing Hyperkalemia Risk
+`safety/acei_ksparing_checker.py` flags an **ACE inhibitor or angiotensin receptor blocker (ARB)** co-prescribed with a **potassium-sparing agent** (spironolactone, eplerenone, amiloride, triamterene). Combined aldosterone suppression or potassium retention increases hyperkalemia and renal-function risk. This hazard is distinct from ACEI + ARB/ARNI dual-blockade duplication and the triple-whammy acute kidney injury panel.
+
+Every unique ACEI/ARB × potassium-sparing pair across separate medication entries yields an `AceiKsparingRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. The ACEI/ARB panel includes lisinopril, enalapril, ramipril, benazepril, captopril, fosinopril, perindopril, quinapril, trandolapril, losartan, valsartan, candesartan, irbesartan, olmesartan, telmisartan, azilsartan, and eprosartan. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications or monitoring plans. See also `docs/guides/ACEI_KSPARING_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.61 NSAID + SSRI/SNRI Bleeding Intensifier
+`safety/nsaid_ssri_checker.py` flags an **NSAID** co-prescribed with an **SSRI or SNRI antidepressant**. NSAID-related gastrointestinal mucosal injury and platelet inhibition combined with SSRI/SNRI-related impairment of platelet aggregation increases gastrointestinal and other bleeding risk. This hazard is distinct from warfarin + NSAID bleeding intensification and tramadol + SSRI/SNRI seizure/serotonin risk.
+
+The NSAID panel includes ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, celecoxib, indomethacin, piroxicam, and aspirin. SSRI/SNRI partners include sertraline, fluoxetine, paroxetine, citalopram, escitalopram, fluvoxamine, venlafaxine, desvenlafaxine, duloxetine, levomilnacipran, and milnacipran. Every unique NSAID × SSRI/SNRI pair across separate medication entries yields a `NsaidSsriBleedRisk` record with both medication names, canonical agents, partner drug class, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/NSAID_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.62 Fluoroquinolone + NSAID CNS / Seizure Risk
+`safety/fluoroquinolone_nsaid_checker.py` flags a **fluoroquinolone antibiotic** co-prescribed with an **NSAID**. Fluoroquinolones can lower the seizure threshold and cause CNS stimulation; concurrent NSAID use intensifies that CNS / seizure risk. This hazard is distinct from fluoroquinolone + warfarin INR potentiation and warfarin + NSAID bleeding intensification.
+
+The fluoroquinolone panel includes ciprofloxacin, levofloxacin, moxifloxacin, and ofloxacin. NSAID partners include ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, celecoxib, indomethacin, piroxicam, and aspirin. Every unique fluoroquinolone × NSAID pair across separate medication entries yields a `FluoroquinoloneNsaidRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FLUOROQUINOLONE_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.63 ACEI/ARB + Trimethoprim / TMP-SMX Hyperkalemia Risk
+`safety/acei_trimethoprim_checker.py` flags an **ACE inhibitor or ARB** co-prescribed with **trimethoprim or TMP-SMX**. ACEI/ARB therapy reduces aldosterone activity while trimethoprim blocks epithelial sodium channels in a potassium-sparing manner, increasing hyperkalemia risk. This hazard is distinct from ACEI/ARB + potassium-sparing diuretic hyperkalemia screening and methotrexate + TMP-SMX myelosuppression.
+
+The ACEI/ARB panel includes lisinopril, enalapril, ramipril, benazepril, captopril, fosinopril, perindopril, quinapril, trandolapril, losartan, valsartan, candesartan, irbesartan, olmesartan, telmisartan, azilsartan, and eprosartan. Trimethoprim / TMP-SMX partners include trimethoprim (`HIGH`), bactrim, septra, and cotrimoxazole (`CRITICAL`). Every unique ACEI/ARB × trimethoprim pair across separate medication entries yields an `AceiTrimethoprimRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_TRIMETHOPRIM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.64 SSRI/SNRI + Triptan Serotonin Syndrome Pair
+`safety/ssri_triptan_checker.py` flags an **SSRI or SNRI antidepressant** co-prescribed with a **triptan antimigraine agent**. Combining serotonergic antidepressants with triptans increases serotonin-syndrome risk as a focused pair. This hazard is distinct from the broader multi-class serotonin syndrome panel and from NSAID + SSRI/SNRI bleeding intensification.
+
+The SSRI/SNRI panel includes sertraline, fluoxetine, paroxetine, citalopram, escitalopram, fluvoxamine, venlafaxine, desvenlafaxine, duloxetine, levomilnacipran, and milnacipran. Triptan partners include sumatriptan, rizatriptan, eletriptan, zolmitriptan, naratriptan, almotriptan, and frovatriptan. Every unique SSRI/SNRI × triptan pair across separate medication entries yields an `SsriTriptanRisk` record with both medication names, canonical agents, antidepressant class, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SSRI_TRIPTAN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.65 Fluoroquinolone + Corticosteroid Tendon Risk
+`safety/fluoroquinolone_corticosteroid_checker.py` flags a **fluoroquinolone antibiotic** co-prescribed with a **systemic corticosteroid**. Concurrent fluoroquinolone and corticosteroid therapy increases tendon rupture and tendinopathy risk. This hazard is distinct from fluoroquinolone + NSAID CNS/seizure risk and fluoroquinolone + warfarin INR potentiation.
+
+The fluoroquinolone panel includes ciprofloxacin, levofloxacin, moxifloxacin, and ofloxacin. Corticosteroid partners include prednisone, prednisolone, methylprednisolone, dexamethasone, hydrocortisone, and betamethasone. Every unique fluoroquinolone × corticosteroid pair across separate medication entries yields a `FluoroquinoloneCorticosteroidRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FLUOROQUINOLONE_CORTICOSTEROID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.66 Digoxin + Verapamil Toxicity Interaction
+`safety/digoxin_verapamil_checker.py` flags **digoxin** co-prescribed with **verapamil**. Verapamil inhibits P-glycoprotein and reduces digoxin clearance, raising digoxin serum concentrations and toxicity risk. This hazard is distinct from digoxin + amiodarone level monitoring and macrolide + digoxin P-gp interaction screening.
+
+The digoxin panel includes digoxin and lanoxin. Verapamil partners include verapamil, calan, isoptin, and verelan. Every unique digoxin × verapamil pair across separate medication entries yields a `DigoxinVerapamilRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DIGOXIN_VERAPAMIL_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.67 Statin + Macrolide CYP3A4 Interaction
+`safety/statin_macrolide_checker.py` flags a **CYP3A4-metabolized statin** co-prescribed with a **strong CYP3A4-inhibiting macrolide**. Clarithromycin and erythromycin markedly increase systemic exposure to simvastatin and lovastatin (and to a lesser extent atorvastatin), raising myopathy and rhabdomyolysis risk. This hazard is a focused macrolide pair distinct from the broader statin + strong CYP3A4 inhibitor panel (`StatinCyp3a4Risk`).
+
+The statin panel includes simvastatin and lovastatin (`CRITICAL`) and atorvastatin (`HIGH`). Macrolide partners include clarithromycin and erythromycin (azithromycin intentionally excluded). Every unique statin × macrolide pair across separate medication entries yields a `StatinMacrolideRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/STATIN_MACROLIDE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.68 Warfarin + Systemic Azole Antifungal Interaction
+`safety/warfarin_azole_checker.py` flags **warfarin/Coumadin** co-prescribed with **fluconazole, ketoconazole, itraconazole, or voriconazole**. Systemic azoles inhibit CYP2C9 and other warfarin-metabolizing CYP pathways, potentially elevating INR and bleeding risk. This focused hazard is distinct from amiodarone + warfarin, fluoroquinolone + warfarin, and warfarin + NSAID controls.
+
+Every unique warfarin × systemic azole pair across separate medication entries yields a `WarfarinAzoleRisk` record with both medication names, canonical agents, `CRITICAL` severity for fluconazole/voriconazole or `HIGH` severity for ketoconazole/itraconazole, and RESEARCH USE ONLY rationale. Topical clotrimazole is intentionally excluded. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/WARFARIN_AZOLE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.69 Methotrexate + NSAID Toxicity
+`safety/mtx_nsaid_checker.py` flags **methotrexate** co-prescribed with an **NSAID** (ibuprofen, naproxen or diclofenac — `HIGH`; indomethacin or ketorolac — `CRITICAL`). NSAIDs can reduce the renal elimination of methotrexate and raise the risk of myelosuppression, mucositis, renal injury and hepatotoxicity. It matches the generic name only; the brand-aware check is §3.101.
+
+Every unique methotrexate × NSAID pair across separate medication entries yields a `MtxNsaidRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_NSAID_GUIDE.md`.
+
+### 3.70 ACE Inhibitor + Sacubitril/Entresto Contraindication
+`safety/acei_sacubitril_checker.py` flags an **ACE inhibitor** co-prescribed with **sacubitril or Entresto**. Concurrent ACE and neprilysin inhibition is contraindicated because it substantially increases angioedema risk; a minimum **36-hour washout** is required when switching. This focused hazard is distinct from broad ACEI/ARB/ARNI duplication screening.
+
+The ACE inhibitor panel includes lisinopril, enalapril, ramipril, benazepril, quinapril, captopril, fosinopril, perindopril, trandolapril, and moexipril. Every unique ACE inhibitor × sacubitril/Entresto pair across separate medication entries yields a `AceiSacubitrilRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_SACUBITRIL_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.71 DOAC + NSAID Bleeding Intensifier
+`safety/doac_nsaid_checker.py` flags a **direct oral anticoagulant (DOAC)** co-prescribed with an **NSAID**. Concurrent DOAC anticoagulation with an NSAID intensifies major bleeding risk through anticoagulation plus GI mucosal injury and platelet dysfunction. This focused hazard is distinct from DOAC + antiplatelet screening, warfarin + NSAID intensifier controls, and NSAID + SSRI/SNRI bleeding checks.
+
+The DOAC panel includes apixaban, rivaroxaban, edoxaban, and dabigatran. NSAID partners include ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, and celecoxib (aspirin intentionally excluded). Every unique DOAC × NSAID pair across separate medication entries yields a `DoacNsaidRisk` record with both medication names, canonical agents, `CRITICAL` severity for ketorolac or `HIGH` severity for other panel NSAIDs, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DOAC_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.72 SGLT2 Inhibitor + ACEI/ARB/ARNI Hyperkalemia / Volume-Depletion Risk
+`safety/sglt2_raasi_checker.py` flags an **SGLT2 inhibitor** co-prescribed with an **ACE inhibitor, ARB, or ARNI**. Concurrent SGLT2 inhibitor and RAAS blockade increases volume depletion, hypotension, acute kidney injury, and hyperkalemia risk. This focused hazard is distinct from SGLT2 + loop diuretic screening and ACEI/ARB duplication or potassium-sparing hyperkalemia controls.
+
+The SGLT2 panel includes empagliflozin, dapagliflozin, canagliflozin, and ertugliflozin. RAASI partners include lisinopril, enalapril, ramipril, benazepril, quinapril, captopril, fosinopril, perindopril, trandolapril, moexipril, losartan, valsartan, olmesartan, candesartan, irbesartan, telmisartan, sacubitril, and entresto. Every unique SGLT2 × RAASI pair across separate medication entries yields a `Sglt2RaasiRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SGLT2_RAASI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.73 Clopidogrel + CYP2C19-Inhibiting PPI Reduced-Activation Risk
+`safety/clopidogrel_ppi_checker.py` flags **clopidogrel or Plavix** co-prescribed with **omeprazole, esomeprazole, Prilosec, or Nexium**. Omeprazole and esomeprazole inhibit CYP2C19, reducing conversion of clopidogrel to its active metabolite and potentially diminishing antiplatelet effect. This focused hazard is distinct from DOAC + antiplatelet screening and generic PPI taper planning controls.
+
+Every unique clopidogrel × CYP2C19-inhibiting PPI pair across separate medication entries yields a `ClopidogrelPpiRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Pantoprazole is intentionally excluded from this focused panel. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CLOPIDOGREL_PPI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.74 PPI + Methotrexate Toxicity Risk
+`safety/ppi_mtx_checker.py` flags **methotrexate** co-prescribed with **omeprazole, esomeprazole, pantoprazole, lansoprazole, or rabeprazole**. PPIs may reduce methotrexate clearance, increasing exposure and toxicity risk. This focused hazard is distinct from methotrexate + NSAID and clopidogrel + PPI controls.
+
+Every unique methotrexate × PPI pair across separate medication entries yields a `PpiMtxRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/PPI_MTX_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.75 Linezolid + SSRI/SNRI Serotonin-Syndrome Risk
+`safety/linezolid_ssri_checker.py` flags **linezolid** co-prescribed with **sertraline, fluoxetine, paroxetine, citalopram, escitalopram, venlafaxine, or duloxetine**. Linezolid has reversible MAOI-like activity, and combining it with an SSRI or SNRI can precipitate potentially life-threatening serotonin syndrome. This focused hazard is distinct from tramadol + SSRI/SNRI and SSRI/SNRI + triptan controls.
+
+Every unique linezolid × SSRI/SNRI pair across separate medication entries yields a `LinezolidSsriRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LINEZOLID_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.76 Lithium + ACE Inhibitor/ARB Toxicity Risk
+`safety/lithium_acei_checker.py` flags **lithium, Lithobid, or Eskalith** co-prescribed with a supported **ACE inhibitor or ARB**, including lisinopril, enalapril, ramipril, losartan, and valsartan. ACE inhibitors and ARBs may reduce renal lithium clearance, increasing serum lithium concentrations and toxicity risk. This focused hazard is distinct from ACEI/ARB duplication, ACEI/ARB + trimethoprim, and lithium + NSAID controls.
+
+Every unique lithium × ACEI/ARB pair across separate medication entries yields a `LithiumAceiRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LITHIUM_ACEI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.77 Theophylline + CYP1A2-Inhibiting Quinolone Toxicity
+`safety/theophylline_cipro_checker.py` flags **theophylline-class agents** (theophylline, aminophylline, Uniphyl, TheoChron) co-prescribed with **focused CYP1A2-inhibiting quinolones** (ciprofloxacin/Cipro or enoxacin). CYP1A2 inhibition can reduce theophylline clearance, raise serum concentrations, and increase nausea, tremor, seizure, and serious-arrhythmia risk. Enoxacin is treated as the stronger interaction; levofloxacin, moxifloxacin, and ofloxacin are outside this focused panel.
+
+Every unique theophylline × supported quinolone pair across separate medication entries yields a `TheophyllineCiproRisk` record with both medication names, canonical agents, `HIGH` severity for ciprofloxacin/Cipro or `CRITICAL` severity for enoxacin, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/THEOPHYLLINE_CIPRO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.78 Amiodarone + Digoxin P-glycoprotein Interaction
+`safety/amiodarone_digoxin_checker.py` flags **amiodarone-class agents** (amiodarone, Cordarone, Pacerone) co-prescribed with **digoxin or Lanoxin**. Amiodarone inhibits P-glycoprotein and reduces digoxin clearance, which can substantially raise serum digoxin concentrations and toxicity risk. This named amiodarone-first record overlaps the older digoxin + amiodarone monitor but is distinct from digoxin + verapamil screening.
+
+Every unique amiodarone × digoxin pair across separate medication entries yields an `AmiodaroneDigoxinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/AMIODARONE_DIGOXIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.79 Carbamazepine + CYP3A4-Inhibiting Macrolide Toxicity
+`safety/carbamazepine_macrolide_checker.py` flags **carbamazepine-class agents** (carbamazepine, Tegretol, Carbatrol, Equetro) co-prescribed with **CYP3A4-inhibiting macrolides** (clarithromycin or erythromycin). CYP3A4 inhibition can reduce carbamazepine metabolism, raise serum concentrations, and increase neurologic and other dose-related toxicity. Azithromycin is intentionally excluded because it does not typically cause clinically important CYP3A4 inhibition.
+
+Every unique carbamazepine × supported macrolide pair across separate medication entries yields a `CarbamazepineMacrolideRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CARBAMAZEPINE_MACROLIDE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.80 Warfarin + Metronidazole/Tinidazole CYP2C9/INR Risk
+`safety/warfarin_metronidazole_checker.py` flags **warfarin-class agents** (warfarin, Coumadin, Jantoven) co-prescribed with **metronidazole or tinidazole**. Nitroimidazole-related CYP2C9 inhibition may reduce warfarin clearance, elevate INR, and increase bleeding risk. This focused hazard is distinct from warfarin + azole, fluoroquinolone, amiodarone, and NSAID controls.
+
+Every unique warfarin × supported nitroimidazole pair across separate medication entries yields a `WarfarinMetronidazoleRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications or monitoring plans. See also `docs/guides/WARFARIN_METRONIDAZOLE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.81 Colchicine + Strong CYP3A4 Inhibitor Critical Toxicity
+`safety/colchicine_cyp3a4_checker.py` flags **colchicine-class agents** (colchicine, Colcrys, Mitigare, Gloperba) co-prescribed with **strong CYP3A4 inhibitors** (clarithromycin, ketoconazole, itraconazole, ritonavir). Strong CYP3A4 inhibition can markedly increase colchicine exposure and cause severe or fatal gastrointestinal, neuromuscular, or bone-marrow toxicity.
+
+Every unique colchicine × supported inhibitor pair across separate medication entries yields a `ColchicineCyp3a4Risk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/COLCHICINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.82 Lithium + Thiazide Diuretic Toxicity Risk
+`safety/lithium_thiazide_checker.py` flags **lithium-class agents** (lithium, Lithobid, Eskalith) co-prescribed with **thiazide or thiazide-like diuretics** (hydrochlorothiazide/HCTZ, chlorthalidone, indapamide). Thiazide-related sodium loss can increase proximal lithium reabsorption, reduce renal lithium clearance, raise serum concentrations, and cause toxicity. This focused hazard is distinct from lithium + NSAID and lithium + ACEI/ARB controls.
+
+Every unique lithium × supported thiazide pair across separate medication entries yields a `LithiumThiazideRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LITHIUM_THIAZIDE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.83 Tramadol + Bupropion Seizure Risk
+`safety/tramadol_bupropion_checker.py` flags **tramadol-class agents** (tramadol, Ultram) co-prescribed with **bupropion-class agents** (bupropion, Wellbutrin, Zyban). Both agents lower the seizure threshold, so concurrent use can compound seizure risk. This focused hazard is distinct from tramadol + SSRI/SNRI seizure and serotonin-risk screening.
+
+Every unique tramadol × bupropion pair across separate medication entries yields a `TramadolBupropionRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TRAMADOL_BUPROPION_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.84 Methotrexate + Penicillin Toxicity Risk
+`safety/mtx_penicillin_checker.py` flags **methotrexate-class agents** (methotrexate, MTX) co-prescribed with **penicillin-class antibiotics** (penicillin, penicillin-V, Pen-VK, amoxicillin, ampicillin). Penicillin-class antibiotics can reduce renal methotrexate clearance, increase exposure, and raise toxicity risk. This focused hazard is distinct from methotrexate + NSAID and methotrexate + TMP-SMX controls.
+
+Every unique methotrexate × penicillin-class antibiotic pair across separate medication entries yields a `MtxPenicillinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_PENICILLIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.85 Sildenafil + Nitrate Critical Hypotension Risk
+`safety/sildenafil_nitrate_checker.py` flags **sildenafil-class agents** (sildenafil, Viagra, Revatio) co-prescribed with **organic nitrates** (nitroglycerin, isosorbide, Imdur, Monoket). PDE-5 inhibition amplifies nitrate-mediated cyclic-GMP vasodilation and can cause profound, life-threatening hypotension, syncope, ischemia, or shock.
+
+Every unique sildenafil × nitrate pair across separate medication entries yields a `SildenafilNitrateRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SILDENAFIL_NITRATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.86 Allopurinol + Azathioprine / 6-MP Toxicity Risk
+`safety/allopurinol_azathioprine_checker.py` flags **allopurinol-class agents** (allopurinol, Zyloprim) co-prescribed with **azathioprine or mercaptopurine** (azathioprine, Imuran, mercaptopurine, 6-MP, Purinethol). Xanthine oxidase inhibition markedly increases thiopurine exposure and can cause severe myelosuppression and other life-threatening toxicity.
+
+Every unique allopurinol × thiopurine pair across separate medication entries yields an `AllopurinolAzathioprineRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ALLOPURINOL_AZATHIOPRINE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.87 Codeine + CYP2D6 Inhibitor Analgesia Risk
+`safety/codeine_cyp2d6_checker.py` flags **codeine-class agents** (codeine, Tylenol-with-codeine) co-prescribed with **strong CYP2D6 inhibitors** (fluoxetine, paroxetine, bupropion, quinidine, terbinafine). Codeine requires CYP2D6 bioactivation to morphine; inhibitors can reduce analgesia and alter exposure. This focused hazard is distinct from opioid + benzodiazepine, opioid MED, and tramadol interaction checkers.
+
+Every unique codeine × CYP2D6-inhibitor pair across separate medication entries yields a `CodeineCyp2d6Risk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CODEINE_CYP2D6_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.88 ACEI/ARB + Potassium Supplement Hyperkalemia Risk
+`safety/acei_potassium_checker.py` flags **ACE inhibitors or ARBs** (lisinopril, enalapril, ramipril, and related ACEIs; losartan, valsartan, and related ARBs) co-prescribed with **potassium supplements** (potassium, KCl, Klor-Con, potassium chloride). Concurrent exogenous potassium increases hyperkalemia risk. This focused hazard is distinct from ACEI/ARB + potassium-sparing diuretic screening (#3.60) and ACEI/ARB + trimethoprim / TMP-SMX screening (#3.63).
+
+Every unique ACEI/ARB × potassium-supplement pair across separate medication entries yields an `AceiPotassiumRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_POTASSIUM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.89 Metformin + Iodinated Contrast Media Lactic Acidosis Risk
+`safety/metformin_contrast_checker.py` flags **metformin-class agents** (metformin, Glucophage, Fortamet, Glumetza, Riomet) co-prescribed with **iodinated contrast media** (contrast, contrast-media, iohexol, iodixanol, iopamidol). Iodinated contrast can transiently impair renal clearance of metformin, and accumulation can precipitate life-threatening lactic acidosis. This focused peri-contrast hazard is distinct from general metformin renal-dose checking.
+
+Every unique metformin × contrast-media pair across separate medication entries yields a `MetforminContrastRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METFORMIN_CONTRAST_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.90 Isotretinoin + Tetracycline-Class Pseudotumor Cerebri Risk
+`safety/isotretinoin_tetracycline_checker.py` flags **isotretinoin-class agents** (isotretinoin, Accutane, Absorica, Claravis, Myorisan, Zenatane) co-prescribed with **tetracycline-class antibiotics** (tetracycline, doxycycline, minocycline). Both agents are independently associated with idiopathic intracranial hypertension, and co-prescription can precipitate pseudotumor cerebri with irreversible vision loss.
+
+Every unique isotretinoin × tetracycline-class pair across separate medication entries yields an `IsotretinoinTetracyclineRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ISOTRETINOIN_TETRACYCLINE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.91 Methadone + QT-Prolonging Drug Intensification Risk
+`safety/methadone_qt_checker.py` flags **methadone** (methadone, Dolophine, Methadose) co-prescribed with **other QT-prolonging agents** (haloperidol, ziprasidone, citalopram — `CRITICAL`; ondansetron, azithromycin, escitalopram — `HIGH`). Methadone's baseline QT-prolonging effect can be intensified by a second QT-prolonging agent, increasing torsades de pointes risk. This methadone-focused intensifier is distinct from the general multi-drug QT-prolongation screen (`safety/qt_prolongation_checker.py`).
+
+Every unique methadone × QT-drug pair across separate medication entries yields a `MethadoneQtRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHADONE_QT_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.92 Valproate + Carbapenem Precipitous Level-Drop Risk
+`safety/valproate_carbapenem_checker.py` flags **valproate** (valproate, valproic acid, divalproex, Depakote, Depakene) co-prescribed with **carbapenem antibiotics** (meropenem, ertapenem, imipenem, doripenem, carbapenem — `CRITICAL`). Carbapenems can cause a precipitous drop in serum valproate levels, increasing breakthrough seizure risk. This focused valproate × carbapenem control is distinct from general AED interaction screens.
+
+Every unique valproate × carbapenem pair across separate medication entries yields a `ValproateCarbapenemRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/VALPROATE_CARBAPENEM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.93 Lamotrigine + Valproate SJS/TEN Risk
+`safety/lamotrigine_valproate_checker.py` flags **lamotrigine** (lamotrigine, Lamictal) co-prescribed with **valproate agents** (valproate, valproic acid, divalproex, Depakote — `CRITICAL`). Valproate inhibits lamotrigine metabolism, raising exposure and the risk of serious cutaneous reactions including SJS/TEN. This focused lamotrigine × valproate control is distinct from the valproate × carbapenem precipitous level-drop checker.
+
+Every unique lamotrigine × valproate pair across separate medication entries yields a `LamotrigineValproateRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LAMOTRIGINE_VALPROATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.94 Fentanyl + CYP3A4 Inhibitor Exposure / Respiratory-Depression Risk
+`safety/fentanyl_cyp3a4_checker.py` flags **fentanyl** (fentanyl, Duragesic, Abstral, Fentora, Actiq) co-prescribed with **CYP3A4 inhibitors** (ketoconazole, itraconazole, ritonavir, clarithromycin, nefazodone — `CRITICAL`; erythromycin, fluconazole, diltiazem, verapamil — `HIGH`). CYP3A4 inhibition raises fentanyl exposure and respiratory-depression risk. This fentanyl-focused CYP3A4 control is distinct from opioid + benzodiazepine CNS-depression (`opioid_benzo_checker.py`) and general opioid MED checking (`opioid_med_checker.py`).
+
+Every unique fentanyl × CYP3A4-inhibitor pair across separate medication entries yields a `FentanylCyp3a4Risk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FENTANYL_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.95 Colchicine + Strong CYP3A4/P-gp Inhibitor Critical Toxicity
+`safety/colchicine_cyp3a4_checker.py` flags **colchicine-class agents** (colchicine, Colcrys, Mitigare, Gloperba) co-prescribed with **strong CYP3A4 and/or P-gp inhibitors** (clarithromycin, ketoconazole, itraconazole, ritonavir, cyclosporine/ciclosporin, cobicistat, posaconazole — `CRITICAL`). Strong dual-pathway inhibition can markedly increase colchicine exposure and cause severe or fatal gastrointestinal, neuromuscular, or bone-marrow toxicity (FDA boxed-warning territory). This colchicine-focused CYP3A4/P-gp control is distinct from the fentanyl CYP3A4 exposure checker (`fentanyl_cyp3a4_checker.py`).
+
+Every unique colchicine × supported inhibitor pair across separate medication entries yields a `ColchicineCyp3a4Risk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/COLCHICINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.96 Clozapine + Strong CYP1A2 Inhibitor Exposure / Seizure-Myocarditis Risk
+`safety/clozapine_cyp1a2_checker.py` flags **clozapine** (clozapine, Clozaril, FazaClo, Versacloz) co-prescribed with **strong CYP1A2 inhibitors** (fluvoxamine/Luvox — `CRITICAL`; ciprofloxacin/Cipro — `HIGH`). Strong CYP1A2 inhibition can markedly elevate clozapine serum levels and increase seizure and myocarditis risk. This focused CYP1A2 control is distinct from the clozapine ANC monitoring checker (`clozapine_anc_checker.py`).
+
+Every unique clozapine × CYP1A2-inhibitor pair across separate medication entries yields a `ClozapineCyp1a2Risk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CLOZAPINE_CYP1A2_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.97 DOAC + Strong Inducer Thrombosis Risk
+`safety/doac_inducer_checker.py` flags **DOACs** (apixaban/Eliquis, rivaroxaban/Xarelto, edoxaban/Savaysa, dabigatran/Pradaxa) co-prescribed with **strong CYP3A4/P-gp inducers** (rifampin/rifampicin — `CRITICAL`; carbamazepine/Tegretol, phenytoin/Dilantin, St John's wort / hypericum — `HIGH`). Strong induction can reduce DOAC anticoagulant exposure and increase thrombosis risk. This DOAC-focused inducer control is distinct from warfarin interaction checkers and from DOAC + NSAID / antiplatelet bleeding controls.
+
+Every unique DOAC × inducer pair across separate medication entries yields a `DoacInducerRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DOAC_INDUCER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.98 Statin + Fibrate Myopathy / Rhabdomyolysis Risk
+`safety/statin_fibrate_checker.py` flags **statins** (simvastatin/Zocor, lovastatin/Mevacor/Altoprev, atorvastatin/Lipitor, rosuvastatin/Crestor, pravastatin/Pravachol, fluvastatin/Lescol, pitavastatin/Livalo) co-prescribed with **fibrates** (gemfibrozil/Lopid — `CRITICAL`; fenofibrate/Tricor/Lofibra or fenofibric acid/Trilipix — `HIGH`). Concurrent statin–fibrate therapy intensifies myopathy and rhabdomyolysis risk. This focused fibrate control is distinct from statin + CYP3A4 inhibitor (`statin_cyp3a4_checker.py`) and statin + macrolide (`statin_macrolide_checker.py`) checks.
+
+Every unique statin × fibrate pair across separate medication entries yields a `StatinFibrateRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/STATIN_FIBRATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.99 Warfarin + TMP-SMX INR Elevation / Bleed Risk
+`safety/warfarin_tmpsmx_checker.py` flags **warfarin** (warfarin, Coumadin, Jantoven) co-prescribed with **TMP-SMX / trimethoprim–sulfamethoxazole** (trimethoprim, sulfamethoxazole, Bactrim, Septra, cotrimoxazole, TMP-SMX — `CRITICAL`). TMP-SMX can potentiate warfarin anticoagulation, elevate INR, and increase major bleeding risk. This warfarin × TMP-SMX control is distinct from methotrexate + TMP-SMX (`mtx_tmpsmx_checker.py`) and fluoroquinolone + warfarin (`fluoroquinolone_warfarin_checker.py`) checks.
+
+Every unique warfarin × TMP-SMX pair across separate medication entries yields a `WarfarinTmpsmxRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/WARFARIN_TMPSMX_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.100 Quetiapine + Strong CYP3A4 Inhibitor QT / Sedation Exposure Risk
+`safety/quetiapine_cyp3a4_checker.py` flags **quetiapine** (quetiapine, Seroquel) co-prescribed with **strong CYP3A4 inhibitors** (ketoconazole, itraconazole, ritonavir, cobicistat — `CRITICAL`; clarithromycin — `HIGH`). Strong CYP3A4 inhibition can markedly increase quetiapine exposure and intensify QT-prolongation and sedation risk. This quetiapine-focused CYP3A4 control is distinct from colchicine CYP3A4/P-gp (`colchicine_cyp3a4_checker.py`) and fentanyl CYP3A4 (`fentanyl_cyp3a4_checker.py`) checks.
+
+Every unique quetiapine × CYP3A4-inhibitor pair across separate medication entries yields a `QuetiapineCyp3a4Risk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/QUETIAPINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.101 Methotrexate + NSAID Reduced-Clearance Toxicity Risk
+`safety/methotrexate_nsaid_checker.py` flags **methotrexate** (methotrexate, Trexall, Otrexup, Rasuvo, Xatmep) co-prescribed with **NSAIDs** (ibuprofen, naproxen, diclofenac, indomethacin, meloxicam, celecoxib, or generic NSAID — `HIGH`; ketorolac — `CRITICAL`). NSAIDs can reduce methotrexate clearance and increase toxicity risk. This brand-aware methotrexate × NSAID control is distinct from the legacy MTX + NSAID checker (`mtx_nsaid_checker.py`) and methotrexate + TMP-SMX antifolate checks.
+
+Every unique methotrexate × NSAID pair across separate medication entries yields a `MethotrexateNsaidRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHOTREXATE_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.102 Methotrexate + Trimethoprim / TMP-SMX Antifolate Synergy Risk
+`safety/methotrexate_trimethoprim_checker.py` flags **methotrexate** (methotrexate, Trexall, Otrexup, Rasuvo, Xatmep) co-prescribed with **trimethoprim / TMP-SMX** (trimethoprim, TMP-SMX, Bactrim, Septra, co-trimoxazole, trimethoprim-sulfamethoxazole — `CRITICAL`). Trimethoprim intensifies antifolate synergy and can precipitate pancytopenia. This brand-aware methotrexate × trimethoprim control is distinct from the legacy MTX + TMP-SMX checker (`mtx_tmpsmx_checker.py`) and warfarin + TMP-SMX (`warfarin_tmpsmx_checker.py`) checks.
+
+Every unique methotrexate × trimethoprim/TMP-SMX pair across separate medication entries yields a `MethotrexateTrimethoprimRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHOTREXATE_TRIMETHOPRIM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.103 Tizanidine + Strong CYP1A2 Inhibitor Hypotension / Sedation Risk
+`safety/tizanidine_cipro_checker.py` flags **tizanidine** (tizanidine, Zanaflex) co-prescribed with **strong CYP1A2 inhibitors** (ciprofloxacin/Cipro or fluvoxamine/Luvox — `CRITICAL`). Strong CYP1A2 inhibition can markedly elevate tizanidine exposure and precipitate profound hypotension and sedation. This tizanidine-focused CYP1A2 control is distinct from theophylline + cipro (`theophylline_cipro_checker.py`) and clozapine CYP1A2 (`clozapine_cyp1a2_checker.py`) checks.
+
+Every unique tizanidine × CYP1A2-inhibitor pair across separate medication entries yields a `TizanidineCiproRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TIZANIDINE_CIPRO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.104 Tacrolimus + Strong CYP3A4 Inhibitor Exposure Risk
+`safety/tacrolimus_cyp3a4_checker.py` flags **tacrolimus** (tacrolimus, Prograf, Envarsus, Astagraf) co-prescribed with a **strong CYP3A4 inhibitor** (ketoconazole, itraconazole, clarithromycin, ritonavir or cobicistat — `CRITICAL`). Inhibition can markedly raise tacrolimus exposure and the risk of nephrotoxicity and neurotoxicity.
+
+Every unique supported primary × partner pair across separate medication entries yields a `TacrolimusCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TACROLIMUS_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.105 Dabigatran + Strong P-gp Inhibitor Bleed Risk
+`safety/dabigatran_pgp_checker.py` flags **dabigatran** (dabigatran, Pradaxa) co-prescribed with a **strong P-gp inhibitor** (dronedarone, ketoconazole, itraconazole or cyclosporine/ciclosporin — `CRITICAL`). Inhibition can raise dabigatran exposure and the risk of major bleeding.
+
+Every unique supported primary × partner pair yields a `DabigatranPgpRisk` record. See `docs/guides/DABIGATRAN_PGP_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.106 Ivabradine + Strong CYP3A4 Inhibitor Bradycardia Risk
+`safety/ivabradine_cyp3a4_checker.py` flags **ivabradine** (ivabradine, Corlanor) co-prescribed with a **strong CYP3A4 inhibitor** (ketoconazole, clarithromycin, ritonavir, itraconazole or nefazodone — `CRITICAL`). Inhibition can raise ivabradine exposure and cause severe bradycardia or conduction disturbances.
+
+Every unique supported primary × partner pair yields a `IvabradineCyp3a4Risk` record. See `docs/guides/IVABRADINE_CYP3A4_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.107 Simvastatin + Amiodarone Myopathy/Rhabdomyolysis Risk
+`safety/simvastatin_amiodarone_checker.py` flags **simvastatin** (simvastatin, Zocor) co-prescribed with **amiodarone** (amiodarone, Cordarone — `CRITICAL`). Amiodarone inhibits the CYP3A4 metabolism of simvastatin and raises the risk of myopathy and rhabdomyolysis.
+
+Every unique supported primary × partner pair yields a `SimvastatinAmiodaroneRisk` record. See `docs/guides/SIMVASTATIN_AMIODARONE_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.108 Midazolam + Strong CYP3A4 Inhibitor Sedation Risk
+`safety/midazolam_cyp3a4_checker.py` flags **midazolam** (midazolam, Versed) co-prescribed with a **strong CYP3A4 inhibitor** (ketoconazole, clarithromycin, ritonavir, itraconazole or nefazodone — `CRITICAL`). Inhibition can raise midazolam exposure and prolong sedation and respiratory depression.
+
+Every unique supported primary × partner pair yields a `MidazolamCyp3a4Risk` record. See `docs/guides/MIDAZOLAM_CYP3A4_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.109 Cyclosporine + Statin Myopathy / Rhabdomyolysis Risk
+`safety/cyclosporine_statin_checker.py` flags **cyclosporine** (cyclosporine, ciclosporin, Neoral, Sandimmune, Gengraf) co-prescribed with **statins** (simvastatin/Zocor or lovastatin/Mevacor — `CRITICAL`; atorvastatin/Lipitor — `HIGH`). Cyclosporine can increase statin exposure and intensify myopathy and rhabdomyolysis risk. This cyclosporine × statin control is distinct from statin + fibrate (`statin_fibrate_checker.py`), simvastatin + amiodarone, and digoxin + amiodarone checks.
+
+Every unique cyclosporine × statin pair across separate medication entries yields a `CyclosporineStatinRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CYCLOSPORINE_STATIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.110 Sotalol QT-Prolongation Risk
+`safety/sotalol_qt_checker.py` flags **sotalol** (sotalol, Betapace, Betapace AF, Sorine, Sotylize) as a brand-aware QT-risk finding. Sotalol alone yields `HIGH` severity; co-prescription with other known QT-prolonging agents (ondansetron/Zofran, levofloxacin/Levaquin, haloperidol/Haldol, amiodarone/Cordarone — `CRITICAL`; azithromycin/Zithromax — `HIGH`) escalates torsades de pointes concern. This sotalol-specific control is distinct from the general multi-drug QT screen (`qt_prolongation_checker.py`) and electrolyte QT checks (`electrolyte_qt_checker.py`).
+
+Every unique sotalol solo finding or sotalol × QT-partner pair across separate medication entries yields a `SotalolQtRisk` record with medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SOTALOL_QT_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.111 Escitalopram / Citalopram QT-Prolongation Risk
+`safety/escitalopram_qt_checker.py` flags **escitalopram** (escitalopram, Lexapro) and **citalopram** (citalopram, Celexa) as brand-aware QT-risk findings. Alone yields `HIGH` severity; co-prescription with other known QT-prolonging agents (ondansetron/Zofran, haloperidol/Haldol, amiodarone/Cordarone, levofloxacin/Levaquin — `CRITICAL`; azithromycin/Zithromax — `HIGH`) escalates torsades de pointes concern. This SSRI-specific QT control is distinct from quetiapine CYP3A4 exposure checks (`quetiapine_cyp3a4_checker.py`) and the general multi-drug QT screen (`qt_prolongation_checker.py`).
+
+Every unique solo finding or primary × QT-partner pair across separate medication entries yields an `EscitalopramQtRisk` record with medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ESCITALOPRAM_QT_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.112 Spironolactone / Eplerenone + Potassium Hyperkalemia Risk
+`safety/spironolactone_potassium_checker.py` flags **mineralocorticoid receptor antagonists** (spironolactone/Aldactone, eplerenone/Inspra) co-prescribed with **potassium sources** (potassium chloride/KCl/Klor-Con/potassium — `CRITICAL`; salt substitutes/NoSalt — `HIGH`). MRA therapy plus exogenous potassium intensifies hyperkalemia risk. This MRA-focused control is distinct from ACEI/ARB + potassium (`acei_potassium_checker.py`) and ACEI/ARB + potassium-sparing diuretic (`acei_ksparing_checker.py`) checks.
+
+Every unique MRA × potassium-source pair across separate medication entries yields a `SpironolactonePotassiumRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SPIRONOLACTONE_POTASSIUM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.113 Tamoxifen + Strong CYP2D6 Inhibitor Risk
+`safety/tamoxifen_cyp2d6_checker.py` flags **Tamoxifen + Strong CYP2D6 Inhibitor** pairs. Tamoxifen is a prodrug activated by CYP2D6 to endoxifen. Strong CYP2D6 inhibitors (fluoxetine, paroxetine, bupropion, quinidine) can reduce activation and undermine breast-cancer endocrine therapy. Distinct from generic SSRI panels and codeine CYP2D6 checks.
+
+Every unique primary × partner pair across separate medication entries yields a `TamoxifenCyp2d6Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TAMOXIFEN_CYP2D6_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.114 Amlodipine + Clarithromycin Risk
+`safety/amlodipine_clarithromycin_checker.py` flags **Amlodipine + Clarithromycin** pairs. Amlodipine is a CYP3A4 substrate; clarithromycin is a strong CYP3A4 inhibitor. Co-prescription is linked to hospitalization for hypotension/shock in older adults. Distinct from simvastatin–macrolide and generic CCB panels.
+
+Every unique primary x partner pair across separate medication entries yields a `AmlodipineClarithromycinRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/AMLODIPINE_CLARITHROMYCIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.115 Methylene Blue + SSRI/SNRI Risk
+`safety/methylene_blue_ssri_checker.py` flags **Methylene Blue + SSRI/SNRI** pairs. Intravenous methylene blue inhibits monoamine oxidase A. Co-use with serotonergic antidepressants can cause serotonin syndrome (FDA warning). Distinct from linezolid+SSRI and tramadol+SSRI checkers.
+
+Every unique primary x partner pair across separate medication entries yields a `MethyleneBlueSsriRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHYLENE_BLUE_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.116 Apixaban + Strong CYP3A4/P-gp Inhibitor Risk
+`safety/apixaban_cyp3a4_checker.py` flags **Apixaban + Strong CYP3A4/P-gp** pairs. Apixaban is a CYP3A4/P-gp substrate; strong inhibitors (ketoconazole, itraconazole, ritonavir) raise exposure and bleeding risk. Distinct from dabigatran P-gp and DOAC inducer checkers.
+
+Every unique primary x partner pair across separate medication entries yields a `ApixabanCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/APIXABAN_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.117 Pimozide + Strong CYP3A4 Inhibitor Risk
+`safety/pimozide_cyp3a4_checker.py` flags **Pimozide + Strong CYP3A4** pairs. Pimozide is a CYP3A4 substrate with QT risk; strong CYP3A4 inhibitors are contraindicated (boxed-warning territory). Distinct from generic QT and quetiapine CYP3A4 checkers.
+
+Every unique primary x partner pair across separate medication entries yields a `PimozideCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/PIMOZIDE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.118 Ergotamine / DHE + Strong CYP3A4 Inhibitor Risk
+`safety/ergotamine_cyp3a4_checker.py` flags **Ergotamine + Strong CYP3A4** pairs. Ergot alkaloids are CYP3A4 substrates; strong inhibitors can cause ergot toxicity/vasospasm (contraindicated). Distinct from other CYP3A4 exposure checkers.
+
+Every unique primary x partner pair across separate medication entries yields a `ErgotamineCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ERGOTAMINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.119 Rifampin + Oral Contraceptive Efficacy Risk
+`safety/rifampin_oc_checker.py` flags **rifampin-class agents** (rifampin, rifampicin, Rifadin, Rimactane) co-prescribed with **oral contraceptives** (ethinylestradiol, levonorgestrel, norethindrone, desogestrel). Rifampin is a potent CYP3A4 inducer that dramatically reduces oral contraceptive efficacy, creating contraceptive failure risk. Alternative or additional contraception should be recommended when co-prescribed.
+
+Every unique rifampin × oral contraceptive pair across separate medication entries yields a `RifampinOcRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/RIFAMPIN_OC_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.120 Phenytoin + Fluconazole CYP2C9 Inhibition Risk
+`safety/phenytoin_fluconazole_checker.py` flags **phenytoin-class agents** (phenytoin, Dilantin, Phenytek, fosphenytoin, Cerebyx) co-prescribed with **fluconazole** (fluconazole, Diflucan). Fluconazole inhibits CYP2C9 and can increase phenytoin serum concentrations, raising toxicity risk (nystagmus, ataxia, seizures). Distinct from warfarin-azole and other CYP2C9 interaction checkers.
+
+Every unique phenytoin × fluconazole pair across separate medication entries yields a `PhenytoinFluconazoleRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/PHENYTOIN_FLUCONAZOLE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.121 Aminoglycoside + Vancomycin Additive Nephrotoxicity / Ototoxicity Risk
+`safety/gentamicin_vancomycin_checker.py` flags **aminoglycoside agents** (gentamicin, tobramycin, amikacin, Garamycin, TOBI) co-prescribed with **vancomycin** (vancomycin, Vancocin). Combining an aminoglycoside with vancomycin produces additive nephrotoxicity and ototoxicity; enhanced renal monitoring is required. Distinct from generic renal-dose and antibiotic-duration checkers.
+
+Every unique aminoglycoside × vancomycin pair across separate medication entries yields a `GentamicinVancomycinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/GENTAMICIN_VANCOMYCIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.122 Sofosbuvir + Amiodarone Bradycardia Risk
 `safety/sofosbuvir_amiodarone_checker.py` flags **sofosbuvir** (and aliases) co-prescribed with **amiodarone** (and aliases). Coadministration of sofosbuvir-containing HCV regimens with amiodarone can cause serious symptomatic bradycardia. Distinct from related DDI checkers covering other pairs.
 
 Every unique primary × partner pair across separate medication entries yields a `SofosbuvirAmiodaroneRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SOFOSBUVIR_AMIODARONE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.123 Rivaroxaban + Rifampin Induction Risk
+`safety/rivaroxaban_rifampin_checker.py` flags **rivaroxaban** (and aliases) co-prescribed with **rifampin** (and aliases). Rifampin strongly induces CYP3A4 and P-gp, reducing rivaroxaban exposure and increasing thrombotic risk. Distinct from related DDI checkers covering other pairs.
+
+Every unique primary × partner pair across separate medication entries yields a `RivaroxabanRifampinRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/RIVAROXABAN_RIFAMPIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.124 Flecainide + Strong CYP2D6 Inhibitor Risk
+`safety/flecainide_cyp2d6_checker.py` flags **flecainide** (and aliases) co-prescribed with **strong CYP2D6 inhibitors** (fluoxetine, paroxetine, bupropion, quinidine, and brands). Flecainide is a CYP2D6 substrate; strong CYP2D6 inhibitors raise flecainide levels and proarrhythmia risk. Distinct from related CYP/bleeding checkers covering other pairs.
+
+Every unique primary × partner pair across separate medication entries yields a `FlecainideCyp2d6Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FLECAINIDE_CYP2D6_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.125 Tacrolimus + Rifampin Induction Risk
+`safety/tacrolimus_rifampin_checker.py` flags **tacrolimus** (and aliases) co-prescribed with **rifampin** (and aliases). Rifampin strongly induces CYP3A4, markedly reducing tacrolimus exposure and raising transplant rejection risk. Distinct from tacrolimus CYP3A4 inhibitor exposure checking and other rifampin induction screens.
+
+Every unique primary × partner pair across separate medication entries yields a `TacrolimusRifampinRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TACROLIMUS_RIFAMPIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.126 Ethinylestradiol + Lamotrigine Level Reduction Risk
+`safety/ethinylestradiol_lamotrigine_checker.py` flags **lamotrigine** (and aliases) co-prescribed with **ethinylestradiol-containing combined oral contraceptives** (and aliases). Ethinylestradiol induces UGT glucuronidation of lamotrigine, reducing levels and increasing seizure risk. Distinct from lamotrigine + valproate SJS/TEN checking and rifampin + OC screens.
+
+Every unique primary × partner pair across separate medication entries yields a `EthinylestradiolLamotrigineRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ETHINYLESTRADIOL_LAMOTRIGINE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.127 Sirolimus + Strong CYP3A4 Inhibitor Risk
+`safety/sirolimus_strong_cyp3a4_checker.py` flags **sirolimus** (and aliases) co-prescribed with **strong CYP3A4 inhibitors** (ketoconazole, clarithromycin, itraconazole, ritonavir, and optional grapefruit). Sirolimus is a CYP3A4/P-gp substrate; strong CYP3A4 inhibitors raise sirolimus levels and toxicity risk. Distinct from tacrolimus CYP3A4 inhibitor exposure and other mTOR/CYP3A4 screens.
+
+Every unique primary × partner pair across separate medication entries yields a `SirolimusStrongCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SIROLIMUS_STRONG_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.128 Adult NEWS2-Style Vitals Triage
+`safety/vitals_triage_checker.py` maps adult **SpO2, respiratory rate, systolic BP, heart rate, and temperature** onto educational **NEWS2 single-parameter bands**, emitting advisory `VitalsTriageRisk` findings with NEWS2 scores and severities. This is deterministic triage education — distinct from MedPrompt-style free-text clinical triage prompting and from medication/DDI safety checkers.
+
+Unrecognized vital names are ignored. Temperature is interpreted in °C. Findings include RESEARCH USE ONLY rationales and are sorted by descending severity. Findings are **advisory** — they never modify vitals, order oxygen, or escalate care. Optional FHIR Observation parsing can populate `FHIRPatientContext.vital_signs`. See also `docs/guides/VITALS_TRIAGE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.129 Disease × Medication Contraindication Panel
+`safety/disease_contraindication_checker.py` flags curated **condition × drug** educational contraindications (heart failure + NSAIDs, asthma + nonselective beta-blockers, Parkinson disease + dopamine-blocking antiemetics, gout + thiazides, myasthenia gravis + aminoglycosides, CKD + NSAIDs). Whole-token matching is used for conditions and medications. This hazard is distinct from pairwise drug–drug interaction checkers and from MedPrompt-style free-text disease–drug prompting.
+
+Every matching panel × condition × medication × agent combination yields a `DiseaseContraindicationRisk` record with panel id, condition, agent, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications. See also `docs/guides/DISEASE_CONTRAINDICATION_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.130 Allergy Inter-Class Cross-Reactivity
+`safety/allergy_interclass_checker.py` flags curated **inter-class** allergy × medication educational risks (for example penicillin allergy ↔ cephalosporin medication, penicillin allergy ↔ carbapenem, cephalosporin allergy ↔ penicillin, sulfonamide allergy ↔ selected non-antibiotic sulfonamides). Whole-token matching is used for allergy and medication names. This hazard is distinct from the intra-class / direct `AllergyChecker` screen, which deliberately does not model inter-class cross-reactivity.
+
+Every matching panel × allergy × medication combination yields an `AllergyInterClassRisk` record with allergy/medication classes and agents, panel id, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications. See also `docs/guides/ALLERGY_INTERCLASS_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.131 Renal Dose Adjuster (Banded Regimen Suggestions)
+`safety/renal_dose_adjuster.py` emits **banded educational regimen suggestions** for a curated renally cleared panel (gabapentin, pregabalin, metformin, allopurinol, enoxaparin, digoxin, atenolol, colchicine) when eGFR is known. Each finding includes `band_label` and `suggested_regimen`. This control is distinct from `RenalDoseChecker`, which only emits avoid / reduce-dose flags without regimen bands.
+
+Every matching medication × eGFR band yields a `RenalDoseAdjustment` record with agent, eGFR, band label, suggested regimen, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications or prescribe therapy. See also `docs/guides/RENAL_DOSE_ADJUSTER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.132 Clinical Guideline Matcher
+`safety/clinical_guideline_matcher.py` matches patient conditions to a curated **educational clinical-guideline panel** (HFrEF GDMT cues, hypertension first-line classes, T2DM cardiorenal therapy cues, CKD ACEi/ARB + SGLT2 cues, atrial-fibrillation stroke-prevention awareness, ASCVD secondary-prevention cues). Whole-token matching is used for conditions. Optional medication lists annotate which cue agents are already present but do not block matches. This control is distinct from `DiseaseContraindicationChecker`, which flags condition × drug **contraindications** rather than positive guideline reminders.
+
+Every matching guideline × condition combination yields a `GuidelineMatch` record with guideline id/label, educational cue, present cue agents, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications or prescribe therapy. See also `docs/guides/CLINICAL_GUIDELINE_MATCHER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.133 Pediatric Weight Dose Adjuster (Banded Regimen Suggestions)
+`safety/pediatric_weight_dose_adjuster.py` emits **weight-banded educational regimen suggestions** for a curated paediatric panel (acetaminophen/paracetamol, ibuprofen, amoxicillin, cetirizine, ondansetron, diphenhydramine) when weight in kilograms is known. Each finding includes `band_label` and `suggested_regimen`. This control is distinct from `PediatricDoseChecker`, which only emits age-contraindication / mg/kg-excess flags without regimen bands.
+
+Every matching medication × weight band yields a `PediatricWeightDoseAdjustment` record with agent, weight, band label, suggested regimen, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications or prescribe therapy. See also `docs/guides/PEDIATRIC_WEIGHT_DOSE_ADJUSTER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.134 QT Prolongation Panel (Aggregate Multi-Drug Risk)
 `safety/qt_prolongation_panel.py` aggregates **multi-drug QT / torsades risk** into panel-level findings (multi-agent load, same-class clustering, optional prolonged QTc / low-electrolyte context). This control is distinct from per-drug `QTProlongationChecker` findings and named-pair `QtcDdiChecker` interactions.
@@ -398,7 +854,6 @@ See `docs/guides/QTC_ELECTROLYTE_BRIDGE_GUIDE.md`. Prefer frontier reasoning
 models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.144 Polypharmacy Deprescribe Suggester (HITL Candidates, Any Age)
 
 Surfaces advisory deprescribe *candidates* from polypharmacy heuristics that apply
@@ -413,20 +868,6 @@ candidate stops, severity, and RESEARCH USE ONLY rationale. **Distinct from**
 age-gated `GeriatricDeprescribingChecker` (catalog for adults ≥65). Findings are
 HITL review aids only — **never auto-stop** and never modify medications.
 See `docs/guides/POLYPHARMACY_DEPRESCRIBE_SUGGESTER_GUIDE.md`. Prefer frontier
-reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
-**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.147 Heparin Platelet Trend Bridge (HIT-Risk Cue)
-
-Combines **heparin / UFH / LMWH** exposure with serial platelet counts into
-HIT-risk advisory findings (`falling_platelets_on_heparin`,
-`falling_platelets_on_lmwh`, `hit_risk_platelet_decline`,
-`heparin_exposure_platelet_trend`). Every applicable alert yields a
-`HeparinPlateletTrendAlert` with agents, platelet series, percent change,
-severity, and RESEARCH USE ONLY rationale. **Distinct from** drug-agnostic
-`LabTrendAlertBridge` falling-platelet cues and single-draw critical-value
-checks. Never auto-modifies medications.
-See `docs/guides/HEPARIN_PLATELET_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
@@ -458,30 +899,19 @@ See `docs/guides/CORTICOSTEROID_NSAID_GI_BLEED_PANEL_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-### 3.149 Amiodarone Thyroid Bridge
+### 3.147 Heparin Platelet Trend Bridge (HIT-Risk Cue)
 
-Combines **amiodarone** exposure with abnormal serial **TSH / FT4** trends into
-thyroid-monitoring advisory findings (`rising_tsh_on_amiodarone`,
-`falling_tsh_on_amiodarone`, `abnormal_ft4_trend_on_amiodarone`,
-`amiodarone_thyroid_monitoring_advisory`). Every applicable alert yields an
-`AmiodaroneThyroidAlert` with agents, TSH/FT4 series, severity, and RESEARCH
-USE ONLY rationale. **Distinct from** pairwise `AmiodaroneDigoxinChecker` and
-`AmioWarfarinChecker`. Never auto-modifies medications.
-See `docs/guides/AMIODARONE_THYROID_BRIDGE_GUIDE.md`. Prefer frontier
-### 3.150 Warfarin INR Trend Bridge
-
-Combines **warfarin** exposure with serial **INR** values showing a rise and/or
-supratherapeutic level into bleeding-risk advisory findings
-(`rising_inr_on_warfarin`, `supratherapeutic_inr_on_warfarin`,
-`warfarin_inr_bleeding_risk`). Every applicable alert yields a
-`WarfarinInrTrendAlert` with agents, INR series, percent change, severity, and
-RESEARCH USE ONLY rationale. **Distinct from** pairwise `WarfarinNsaidChecker`
-and drug-agnostic `LabTrendAlertBridge` (no warfarin context). Never
-auto-modifies medications.
-See `docs/guides/WARFARIN_INR_TREND_BRIDGE_GUIDE.md`. Prefer frontier
+Combines **heparin / UFH / LMWH** exposure with serial platelet counts into
+HIT-risk advisory findings (`falling_platelets_on_heparin`,
+`falling_platelets_on_lmwh`, `hit_risk_platelet_decline`,
+`heparin_exposure_platelet_trend`). Every applicable alert yields a
+`HeparinPlateletTrendAlert` with agents, platelet series, percent change,
+severity, and RESEARCH USE ONLY rationale. **Distinct from** drug-agnostic
+`LabTrendAlertBridge` falling-platelet cues and single-draw critical-value
+checks. Never auto-modifies medications.
+See `docs/guides/HEPARIN_PLATELET_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 
 ### 3.148 SGLT2 Euglycemic DKA Bridge
 
@@ -495,6 +925,31 @@ severity, and RESEARCH USE ONLY rationale. **Distinct from**
 `HypoglycemiaRiskBridge` (insulin/SU + glucose) and
 `MetforminContrastChecker`. Never auto-modifies medications.
 See `docs/guides/SGLT2_EUGLYCEMIC_DKA_BRIDGE_GUIDE.md`. Prefer frontier
+reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
+**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.149 Amiodarone Thyroid Bridge
+
+Combines **amiodarone** exposure with abnormal serial **TSH / FT4** trends into
+thyroid-monitoring advisory findings (`rising_tsh_on_amiodarone`,
+`falling_tsh_on_amiodarone`, `abnormal_ft4_trend_on_amiodarone`,
+`amiodarone_thyroid_monitoring_advisory`). Every applicable alert yields an
+`AmiodaroneThyroidAlert` with agents, TSH/FT4 series, severity, and RESEARCH
+USE ONLY rationale. **Distinct from** pairwise `AmiodaroneDigoxinChecker` and
+`AmioWarfarinChecker`. Never auto-modifies medications.
+See `docs/guides/AMIODARONE_THYROID_BRIDGE_GUIDE.md`. Prefer frontier
+
+### 3.150 Warfarin INR Trend Bridge
+
+Combines **warfarin** exposure with serial **INR** values showing a rise and/or
+supratherapeutic level into bleeding-risk advisory findings
+(`rising_inr_on_warfarin`, `supratherapeutic_inr_on_warfarin`,
+`warfarin_inr_bleeding_risk`). Every applicable alert yields a
+`WarfarinInrTrendAlert` with agents, INR series, percent change, severity, and
+RESEARCH USE ONLY rationale. **Distinct from** pairwise `WarfarinNsaidChecker`
+and drug-agnostic `LabTrendAlertBridge` (no warfarin context). Never
+auto-modifies medications.
+See `docs/guides/WARFARIN_INR_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
@@ -644,7 +1099,6 @@ See `docs/guides/LITHIUM_TSH_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.161 Valproate Ammonia Trend Bridge
 
 Combines **valproate** (valproate / valproic / divalproex / depakote / etc.)
@@ -676,7 +1130,6 @@ See `docs/guides/HEPARIN_ANTIXA_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.163 Tacrolimus Level Trend Bridge
 
 Combines **tacrolimus** exposure with serial serum **tacrolimus** levels
@@ -689,7 +1142,6 @@ related DDI checkers. Never auto-modifies medications.
 See `docs/guides/TACROLIMUS_LEVEL_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 
 ### 3.164 Phenytoin Level Trend Bridge
 
@@ -730,7 +1182,6 @@ See `docs/guides/GENTAMICIN_LEVEL_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.167 Carbamazepine Level Trend Bridge
 
 Combines **carbamazepine** exposure with serial serum **carbamazepine** levels
@@ -743,7 +1194,6 @@ percent change, severity, and RESEARCH USE ONLY rationale. **Distinct from**
 See `docs/guides/CARBAMAZEPINE_LEVEL_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 
 ### 3.168 Linezolid Platelet Trend Bridge
 
@@ -758,7 +1208,6 @@ See `docs/guides/LINEZOLID_PLATELET_TREND_BRIDGE_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.169 HAS-BLED Bleed Risk Scorer
 
 `HasBledBleedRiskScorer` computes an advisory HAS-BLED total from hypertension,
@@ -769,7 +1218,6 @@ rationale. **Distinct from** `AnticoagBleedingChecker` / `AnticoagBleedStackPane
 Never auto-modifies medications. See `docs/guides/HAS_BLED_BLEED_RISK_SCORER_GUIDE.md`.
 Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**,
 **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 
 ### 3.170 CHA2DS2-VASc Stroke Risk Scorer
 
@@ -782,7 +1230,6 @@ Never auto-modifies medications. See `docs/guides/CHA2DS2_VASC_STROKE_RISK_SCORE
 Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**,
 **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.171 Child-Pugh Liver Severity Scorer
 
 `ChildPughLiverSeverityScorer` computes an advisory Child-Pugh total and class
@@ -794,8 +1241,6 @@ medications. See `docs/guides/CHILD_PUGH_LIVER_SEVERITY_SCORER_GUIDE.md`. Prefer
 frontier reasoning models when summarizing findings: **GPT-6.2 Astra**,
 **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
-
 ### 3.172 WellsPeProbability Scorer
 
 `WellsPeProbabilityScorer` computes an advisory score (MDCalc / UpToDate / EHR Wells PE calculator gap). Every call
@@ -804,7 +1249,6 @@ RESEARCH USE ONLY rationale. **Distinct from** `HasBledBleedRiskScorer / Cha2ds2
 auto-modifies medications. See `docs/guides/WELLS_PE_PROBABILITY_SCORER_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 
 ### 3.173 Curb65Pneumonia Scorer
 
@@ -851,7 +1295,6 @@ auto-modifies medications. See `docs/guides/CENTOR_STREP_PHARYNGITIS_SCORER_GUID
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.178 QSofaSepsisScreen Scorer
 
 `QSofaSepsisScreenScorer` computes an advisory score (MDCalc / SCCM / EHR qSOFA sepsis screen gap). Every call
@@ -860,7 +1303,6 @@ RESEARCH USE ONLY rationale. **Distinct from** `SofaOrganFailureScorer / VitalsT
 auto-modifies medications. See `docs/guides/QSOFA_SEPSIS_SCREEN_SCORER_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 
 ### 3.179 News2EarlyWarning Scorer
 
@@ -871,7 +1313,6 @@ auto-modifies medications. See `docs/guides/NEWS2_EARLY_WARNING_SCORER_GUIDE.md`
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.180 CapriniVteRisk Scorer
 
 `CapriniVteRiskScorer` computes an advisory score (MDCalc / ACCP / EHR Caprini VTE risk gap). Every call
@@ -880,8 +1321,6 @@ RESEARCH USE ONLY rationale. **Distinct from** `WellsPeProbabilityScorer / HasBl
 auto-modifies medications. See `docs/guides/CAPRINI_VTE_RISK_SCORER_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
 
 ### 3.181 OttawaAnkleRule Scorer
 
@@ -892,8 +1331,6 @@ auto-modifies medications. See `docs/guides/OTTAWA_ANKLE_RULE_SCORER_GUIDE.md`. 
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
-
 ### 3.182 PsiPortPneumonia Scorer
 
 `PsiPortPneumoniaScorer` computes an advisory score (MDCalc / ATS / EHR PSI/PORT pneumonia severity gap). Every call
@@ -902,8 +1339,6 @@ RESEARCH USE ONLY rationale. **Distinct from** `Curb65PneumoniaScorer / SofaOrga
 auto-modifies medications. See `docs/guides/PSI_PORT_PNEUMONIA_SCORER_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
 
 ### 3.183 PaduaVteRisk Scorer
 
@@ -1055,11 +1490,13 @@ reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5
 yields a `PesiPeSeverityRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. **Distinct from** `WellsPeProbabilityScorer / RevisedGenevaPeScorer`. Never
 auto-modifies medications. See `docs/guides/PESI_PE_SEVERITY_SCORER_GUIDE.md`. Prefer frontier
+
 ### 3.200 ApacheIiLite Scorer
 `ApacheIiLiteScorer` computes an advisory score (MDCalc / SCCM / EHR APACHE II lite score gap). Every call
 yields a `ApacheIiLiteRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. **Distinct from** `SofaOrganFailureScorer / QSofaSepsisScreenScorer`. Never
 auto-modifies medications. See `docs/guides/APACHE_II_LITE_SCORER_GUIDE.md`. Prefer frontier
+
 ### 3.201 OttawaKneeRule Scorer
 `OttawaKneeRuleScorer` computes an advisory score (MDCalc / ACEP / EHR Ottawa Knee Rule score gap). Every call
 yields a `OttawaKneeRuleRisk` with score, band, positive factors, severity, and
@@ -1092,14 +1529,6 @@ auto-modifies medications. See `docs/guides/CIWA_AR_WITHDRAWAL_SCORER_GUIDE.md`.
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-### 3.206 KillipClass Scorer
-`KillipClassScorer` computes an advisory score (MDCalc / ACC / EHR Killip classification gap). Every call
-yields a `KillipClassRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. **Distinct from** `TimiUaNstemiScorer / HeartScoreAcsScorer`. Never
-auto-modifies medications. See `docs/guides/KILLIP_CLASS_SCORER_GUIDE.md`. Prefer frontier
-reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
-**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 ### 3.205 HuntHessSah Scorer
 `HuntHessSahScorer` computes an advisory score (MDCalc / AHA / EHR Hunt-Hess SAH grade gap). Every call
 yields a `HuntHessSahRisk` with score, band, positive factors, severity, and
@@ -1108,19 +1537,19 @@ auto-modifies medications. See `docs/guides/HUNT_HESS_SAH_SCORER_GUIDE.md`. Pref
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
+### 3.206 KillipClass Scorer
+`KillipClassScorer` computes an advisory score (MDCalc / ACC / EHR Killip classification gap). Every call
+yields a `KillipClassRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. **Distinct from** `TimiUaNstemiScorer / HeartScoreAcsScorer`. Never
+auto-modifies medications. See `docs/guides/KILLIP_CLASS_SCORER_GUIDE.md`. Prefer frontier
+reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
+**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
 ### 3.207 Crb65Pneumonia Scorer
 `Crb65PneumoniaScorer` computes an advisory score (MDCalc / BTS / EHR CRB-65 pneumonia score gap). Every call
 yields a `Crb65PneumoniaRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. **Distinct from** `Curb65PneumoniaScorer / PsiPortPneumoniaScorer`. Never
 auto-modifies medications. See `docs/guides/CRB65_PNEUMONIA_SCORER_GUIDE.md`. Prefer frontier
-reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
-**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.210 NexusCspine Scorer
-`NexusCspineScorer` computes an advisory score (MDCalc / ACEP / EHR NEXUS C-spine rule gap). Every call
-yields a `NexusCspineRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. **Distinct from** `CanadianCspineRuleScorer / OttawaAnkleRuleScorer`. Never
-auto-modifies medications. See `docs/guides/NEXUS_CSPINE_SCORER_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
@@ -1137,6 +1566,14 @@ reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5
 yields a `GraceAcsRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. **Distinct from** `KillipClassScorer / HeartScoreAcsScorer / TimiUaNstemiScorer`. Never
 auto-modifies medications. See `docs/guides/GRACE_ACS_SCORER_GUIDE.md`. Prefer frontier
+reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
+**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.210 NexusCspine Scorer
+`NexusCspineScorer` computes an advisory score (MDCalc / ACEP / EHR NEXUS C-spine rule gap). Every call
+yields a `NexusCspineRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. **Distinct from** `CanadianCspineRuleScorer / OttawaAnkleRuleScorer`. Never
+auto-modifies medications. See `docs/guides/NEXUS_CSPINE_SCORER_GUIDE.md`. Prefer frontier
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
@@ -1212,7 +1649,6 @@ auto-modifies medications. See `docs/guides/JONES_CRITERIA_SCORER_GUIDE.md`. Pre
 reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
 **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.220 FeverPain Scorer
 `FeverPainScorer` computes an advisory score (MDCalc / NICE FeverPAIN pharyngitis score). Every call
 yields a `FeverPainRisk` with score, band, positive factors, severity, and
@@ -1267,9 +1703,9 @@ yields a `MaddreyDiscriminantRisk` with score, band, positive factors, severity,
 rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
 for narrative summaries only.
 
-### 3.231 LamsStrokeScale Scorer
-`LamsStrokeScaleScorer` computes an advisory score (MDCalc / AHA LAMS large-vessel occlusion screen). Every call
-yields a `LamsStrokeScaleRisk` with score, band, positive factors, severity, and
+### 3.229 StopBangOsa Scorer
+`StopBangOsaScorer` computes an advisory score (MDCalc / ASA STOP-BANG OSA screen). Every call
+yields a `StopBangOsaRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
 for narrative summaries only.
 
@@ -1279,9 +1715,9 @@ yields a `RaceStrokeScaleRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
 for narrative summaries only.
 
-### 3.229 StopBangOsa Scorer
-`StopBangOsaScorer` computes an advisory score (MDCalc / ASA STOP-BANG OSA screen). Every call
-yields a `StopBangOsaRisk` with score, band, positive factors, severity, and
+### 3.231 LamsStrokeScale Scorer
+`LamsStrokeScaleScorer` computes an advisory score (MDCalc / AHA LAMS large-vessel occlusion screen). Every call
+yields a `LamsStrokeScaleRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
 for narrative summaries only.
 
@@ -1345,15 +1781,15 @@ yields a `MorseFallRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
 for narrative summaries only.
 
-### 3.243 Gad7Anxiety Scorer
-`Gad7AnxietyScorer` computes an advisory score (MDCalc / USPSTF GAD-7 anxiety severity screen). Every call
-yields a `Gad7AnxietyRisk` with score, band, positive factors, severity, and
-rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
-for narrative summaries only.
-
 ### 3.242 BradenPressure Scorer
 `BradenPressureScorer` computes an advisory score (MDCalc / NPUAP Braden pressure-injury risk screen). Every call
 yields a `BradenPressureRisk` with score, band, positive factors, severity, and
+rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
+for narrative summaries only.
+
+### 3.243 Gad7Anxiety Scorer
+`Gad7AnxietyScorer` computes an advisory score (MDCalc / USPSTF GAD-7 anxiety severity screen). Every call
+yields a `Gad7AnxietyRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies medications. Prefer GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro
 for narrative summaries only.
 
@@ -1402,15 +1838,15 @@ rationale. RESEARCH USE ONLY — never modifies medications.
 yields a `News2SerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies medications.
 
-### 3.254 Curb65SerialDelta Panel
-`Curb65SerialDeltaPanel` computes an advisory score (MDCalc / CURB-65 serial delta-trend panel). Every call
-yields a `Curb65SerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 ### 3.253 QsofaSerialDelta Panel
 `QsofaSerialDeltaPanel` computes an advisory score (MDCalc / qSOFA serial delta-trend panel). Every call
 yields a `QsofaSerialDeltaRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.254 Curb65SerialDelta Panel
+`Curb65SerialDeltaPanel` computes an advisory score (MDCalc / CURB-65 serial delta-trend panel). Every call
+yields a `Curb65SerialDeltaRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
 medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
@@ -1420,13 +1856,11 @@ yields a `SofaSerialDeltaRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
 medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.256 MewsSerialDelta Panel
 `MewsSerialDeltaPanel` computes an advisory score (MDCalc / MEWS serial delta-trend panel). Every call
 yields a `MewsSerialDeltaRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
 medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
 
 ### 3.257 ForresterClass Scorer
 `ForresterClassScorer` computes an advisory score (MDCalc / Killip-Forrester hemodynamic class screen). Every call
@@ -1434,10 +1868,63 @@ yields a `ForresterClassRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
 medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
-
 ### 3.258 AspectsStroke Scorer
 `AspectsStrokeScorer` computes an advisory score (MDCalc / ASPECTS early ischemic change screen). Every call
 yields a `AspectsStrokeRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.259 ApacheSerialDelta Panel
+`ApacheSerialDeltaPanel` computes an advisory score (MDCalc / APACHE serial delta-trend panel). Every call
+yields a `ApacheSerialDeltaRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.260 ImproveVte Scorer
+`ImproveVteScorer` computes an advisory score (MDCalc / IMPROVE VTE risk screen). Every call
+yields a `ImproveVteRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.261 AbcIch Scorer
+`AbcIchScorer` computes an advisory score (MDCalc / ABC ICH volume/severity screen). Every call
+yields a `AbcIchRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.262 HeartSerialDelta Panel
+`HeartSerialDeltaPanel` computes an advisory score (MDCalc / HEART serial delta-trend panel). Every call
+yields a `HeartSerialDeltaRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.263 WellsPeSerialDelta Panel
+`WellsPeSerialDeltaPanel` computes an advisory score (MDCalc / Wells PE serial delta-trend panel). Every call
+yields a `WellsPeSerialDeltaRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.264 PsiSerialDelta Panel
+`PsiSerialDeltaPanel` computes an advisory score (MDCalc / PSI/PORT serial delta-trend panel). Every call
+yields a `PsiSerialDeltaRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.265 WellsDvtSerialDelta Panel
+`WellsDvtSerialDeltaPanel` computes an advisory score (MDCalc / Wells DVT serial delta-trend panel). Every call
+yields a `WellsDvtSerialDeltaRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.266 GenevaPeSerialDelta Panel
+`GenevaPeSerialDeltaPanel` computes an advisory score (MDCalc / Geneva PE serial delta-trend panel). Every call
+yields a `GenevaPeSerialDeltaRisk` with score, band, positive factors, severity, and
+RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
+medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+
+### 3.267 TimiSerialDelta Panel
+`TimiSerialDeltaPanel` computes an advisory score (MDCalc / TIMI serial delta-trend panel). Every call
+yields a `TimiSerialDeltaRisk` with score, band, positive factors, severity, and
 RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
 medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
@@ -1508,6 +1995,21 @@ rationale. RESEARCH USE ONLY — never modifies medications.
 ### 3.279 Abcd2SerialDelta Panel
 `Abcd2SerialDeltaPanel` computes an advisory score (MDCalc / ABCD2 serial delta-trend panel). Every call
 yields a `Abcd2SerialDeltaRisk` with score, band, positive factors, severity, and
+rationale. RESEARCH USE ONLY — never modifies medications.
+
+### 3.280 PsiPortSerialDelta Panel
+`PsiPortSerialDeltaPanel` computes an advisory score (MDCalc / PSI/PORT serial delta-trend panel). Every call
+yields a `PsiPortSerialDeltaRisk` with score, band, positive factors, severity, and
+rationale. RESEARCH USE ONLY — never modifies medications.
+
+### 3.281 HasBledSerialDelta Panel
+`HasBledSerialDeltaPanel` computes an advisory score (MDCalc / HAS-BLED serial delta-trend panel). Every call
+yields a `HasBledSerialDeltaRisk` with score, band, positive factors, severity, and
+rationale. RESEARCH USE ONLY — never modifies medications.
+
+### 3.282 GraceSerialDelta Panel
+`GraceSerialDeltaPanel` computes an advisory score (MDCalc / GRACE ACS serial delta-trend panel). Every call
+yields a `GraceSerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies medications.
 
 ### 3.283 CanadianCtHeadSerialDelta Panel
@@ -1582,20 +2084,17 @@ yields a `EcogSerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies therapy. Distinct from
 `EcogPerformanceScorer` / `KarnofskyPerformanceScorer`. Stack: GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro.
 
-
 ### 3.295 RassSerialDelta Panel
 `RassSerialDeltaPanel` computes an advisory score (MDCalc / RASS sedation serial delta-trend panel). Every call
 yields a `RassSerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies therapy. Distinct from
 `RassSedationScorer` / `CamIcuDeliriumScorer`. Stack: GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro.
 
-
 ### 3.296 KarnofskySerialDelta Panel
 `KarnofskySerialDeltaPanel` computes an advisory score (MDCalc / Karnofsky performance serial delta-trend panel). Every call
 yields a `KarnofskySerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies therapy. Distinct from
 `KarnofskyPerformanceScorer` / `EcogSerialDeltaPanel`. Stack: GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro.
-
 
 ### 3.297 CamIcuSerialDelta Panel
 `CamIcuSerialDeltaPanel` computes an advisory score (MDCalc / CAM-ICU delirium serial delta-trend panel). Every call
@@ -1639,131 +2138,37 @@ yields a `MocaSerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. RESEARCH USE ONLY — never modifies therapy. Distinct from
 `FourScoreSerialDeltaPanel` / `GcsSerialDeltaPanel`. Stack: GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro.
 
-### 3.306 KatzSerialDelta Panel
-`KatzSerialDeltaPanel` computes an advisory score (MDCalc / Katz ADL serial delta-trend panel). Every call
-yields a `KatzSerialDeltaRisk` with score, band, positive factors, severity, and
+### 3.304 Phq9SerialDelta Panel
+`Phq9SerialDeltaPanel` computes an advisory score (MDCalc / PHQ-9 depression serial delta-trend panel). Every call
+yields a `Phq9SerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. Research-use only; never modifies medications.
-
 
 ### 3.305 Gad7SerialDelta Panel
 `Gad7SerialDeltaPanel` computes an advisory score (MDCalc / GAD-7 anxiety serial delta-trend panel). Every call
 yields a `Gad7SerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. Research-use only; never modifies medications.
 
-
-### 3.304 Phq9SerialDelta Panel
-`Phq9SerialDeltaPanel` computes an advisory score (MDCalc / PHQ-9 depression serial delta-trend panel). Every call
-yields a `Phq9SerialDeltaRisk` with score, band, positive factors, severity, and
-rationale. Research-use only; never modifies medications.
-
-
-### 3.304 Phq9SerialDelta Panel
-`Phq9SerialDeltaPanel` computes an advisory score (MDCalc / PHQ-9 depression serial delta-trend panel). Every call
-yields a `Phq9SerialDeltaRisk` with score, band, positive factors, severity, and
-rationale. Research-use only; never modifies medications.
-
-
-### 3.305 Gad7SerialDelta Panel
-`Gad7SerialDeltaPanel` computes an advisory score (MDCalc / GAD-7 anxiety serial delta-trend panel). Every call
-yields a `Gad7SerialDeltaRisk` with score, band, positive factors, severity, and
-rationale. Research-use only; never modifies medications.
-
-
 ### 3.306 KatzSerialDelta Panel
 `KatzSerialDeltaPanel` computes an advisory score (MDCalc / Katz ADL serial delta-trend panel). Every call
 yields a `KatzSerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. Research-use only; never modifies medications.
-
-
 
 ### 3.307 NortonSerialDelta Panel
 `NortonSerialDeltaPanel` computes an advisory score (MDCalc / Norton pressure-ulcer serial delta-trend panel). Every call
 yields a `NortonSerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. Research-use only; never modifies medications.
 
-
 ### 3.308 SofaDeltaOfDelta Panel
 `SofaDeltaOfDeltaPanel` computes an advisory score (MDCalc / SOFA Δ-of-Δ residual organ-failure panel). Every call
 yields a `SofaDeltaOfDeltaRisk` with score, band, positive factors, severity, and
 rationale. Research-use only; never modifies medications.
-
 
 ### 3.309 FlaccSerialDelta Panel
 `FlaccSerialDeltaPanel` computes an advisory score (MDCalc / FLACC pediatric pain serial delta-trend panel). Every call
 yields a `FlaccSerialDeltaRisk` with score, band, positive factors, severity, and
 rationale. Research-use only; never modifies medications.
 
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
 ---
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
 
 ## 4. Escalation Policy
 
@@ -1834,1427 +2239,9 @@ If you discover a safety-relevant bug (e.g., the system produces a direct prescr
 
 ---
 
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
+*Last updated: 2026-12-29. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
 
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-
-### 3.280 PsiPortSerialDelta Panel
-`PsiPortSerialDeltaPanel` computes an advisory score (MDCalc / PSI/PORT serial delta-trend panel). Every call
-yields a `PsiPortSerialDeltaRisk` with score, band, positive factors, severity, and
-rationale. RESEARCH USE ONLY — never modifies medications.
-
-### 3.123 Rivaroxaban + Rifampin Induction Risk
-`safety/rivaroxaban_rifampin_checker.py` flags **rivaroxaban** (and aliases) co-prescribed with **rifampin** (and aliases). Rifampin strongly induces CYP3A4 and P-gp, reducing rivaroxaban exposure and increasing thrombotic risk. Distinct from related DDI checkers covering other pairs.
-
-Every unique primary × partner pair across separate medication entries yields a `RivaroxabanRifampinRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/RIVAROXABAN_RIFAMPIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.124 Flecainide + Strong CYP2D6 Inhibitor Risk
-`safety/flecainide_cyp2d6_checker.py` flags **flecainide** (and aliases) co-prescribed with **strong CYP2D6 inhibitors** (fluoxetine, paroxetine, bupropion, quinidine, and brands). Flecainide is a CYP2D6 substrate; strong CYP2D6 inhibitors raise flecainide levels and proarrhythmia risk. Distinct from related CYP/bleeding checkers covering other pairs.
-
-Every unique primary × partner pair across separate medication entries yields a `FlecainideCyp2d6Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FLECAINIDE_CYP2D6_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.125 Tacrolimus + Rifampin Induction Risk
-`safety/tacrolimus_rifampin_checker.py` flags **tacrolimus** (and aliases) co-prescribed with **rifampin** (and aliases). Rifampin strongly induces CYP3A4, markedly reducing tacrolimus exposure and raising transplant rejection risk. Distinct from tacrolimus CYP3A4 inhibitor exposure checking and other rifampin induction screens.
-
-Every unique primary × partner pair across separate medication entries yields a `TacrolimusRifampinRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TACROLIMUS_RIFAMPIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.126 Ethinylestradiol + Lamotrigine Level Reduction Risk
-`safety/ethinylestradiol_lamotrigine_checker.py` flags **lamotrigine** (and aliases) co-prescribed with **ethinylestradiol-containing combined oral contraceptives** (and aliases). Ethinylestradiol induces UGT glucuronidation of lamotrigine, reducing levels and increasing seizure risk. Distinct from lamotrigine + valproate SJS/TEN checking and rifampin + OC screens.
-
-Every unique primary × partner pair across separate medication entries yields a `EthinylestradiolLamotrigineRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ETHINYLESTRADIOL_LAMOTRIGINE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.127 Sirolimus + Strong CYP3A4 Inhibitor Risk
-`safety/sirolimus_strong_cyp3a4_checker.py` flags **sirolimus** (and aliases) co-prescribed with **strong CYP3A4 inhibitors** (ketoconazole, clarithromycin, itraconazole, ritonavir, and optional grapefruit). Sirolimus is a CYP3A4/P-gp substrate; strong CYP3A4 inhibitors raise sirolimus levels and toxicity risk. Distinct from tacrolimus CYP3A4 inhibitor exposure and other mTOR/CYP3A4 screens.
-
-Every unique primary × partner pair across separate medication entries yields a `SirolimusStrongCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SIROLIMUS_STRONG_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.128 Adult NEWS2-Style Vitals Triage
-`safety/vitals_triage_checker.py` maps adult **SpO2, respiratory rate, systolic BP, heart rate, and temperature** onto educational **NEWS2 single-parameter bands**, emitting advisory `VitalsTriageRisk` findings with NEWS2 scores and severities. This is deterministic triage education — distinct from MedPrompt-style free-text clinical triage prompting and from medication/DDI safety checkers.
-
-Unrecognized vital names are ignored. Temperature is interpreted in °C. Findings include RESEARCH USE ONLY rationales and are sorted by descending severity. Findings are **advisory** — they never modify vitals, order oxygen, or escalate care. Optional FHIR Observation parsing can populate `FHIRPatientContext.vital_signs`. See also `docs/guides/VITALS_TRIAGE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-### 3.129 Disease × Medication Contraindication Panel
-`safety/disease_contraindication_checker.py` flags curated **condition × drug** educational contraindications (heart failure + NSAIDs, asthma + nonselective beta-blockers, Parkinson disease + dopamine-blocking antiemetics, gout + thiazides, myasthenia gravis + aminoglycosides, CKD + NSAIDs). Whole-token matching is used for conditions and medications. This hazard is distinct from pairwise drug–drug interaction checkers and from MedPrompt-style free-text disease–drug prompting.
-
-Every matching panel × condition × medication × agent combination yields a `DiseaseContraindicationRisk` record with panel id, condition, agent, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications. See also `docs/guides/DISEASE_CONTRAINDICATION_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.130 Allergy Inter-Class Cross-Reactivity
-`safety/allergy_interclass_checker.py` flags curated **inter-class** allergy × medication educational risks (for example penicillin allergy ↔ cephalosporin medication, penicillin allergy ↔ carbapenem, cephalosporin allergy ↔ penicillin, sulfonamide allergy ↔ selected non-antibiotic sulfonamides). Whole-token matching is used for allergy and medication names. This hazard is distinct from the intra-class / direct `AllergyChecker` screen, which deliberately does not model inter-class cross-reactivity.
-
-Every matching panel × allergy × medication combination yields an `AllergyInterClassRisk` record with allergy/medication classes and agents, panel id, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications. See also `docs/guides/ALLERGY_INTERCLASS_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.131 Renal Dose Adjuster (Banded Regimen Suggestions)
-`safety/renal_dose_adjuster.py` emits **banded educational regimen suggestions** for a curated renally cleared panel (gabapentin, pregabalin, metformin, allopurinol, enoxaparin, digoxin, atenolol, colchicine) when eGFR is known. Each finding includes `band_label` and `suggested_regimen`. This control is distinct from `RenalDoseChecker`, which only emits avoid / reduce-dose flags without regimen bands.
-
-Every matching medication × eGFR band yields a `RenalDoseAdjustment` record with agent, eGFR, band label, suggested regimen, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications or prescribe therapy. See also `docs/guides/RENAL_DOSE_ADJUSTER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.132 Clinical Guideline Matcher
-`safety/clinical_guideline_matcher.py` matches patient conditions to a curated **educational clinical-guideline panel** (HFrEF GDMT cues, hypertension first-line classes, T2DM cardiorenal therapy cues, CKD ACEi/ARB + SGLT2 cues, atrial-fibrillation stroke-prevention awareness, ASCVD secondary-prevention cues). Whole-token matching is used for conditions. Optional medication lists annotate which cue agents are already present but do not block matches. This control is distinct from `DiseaseContraindicationChecker`, which flags condition × drug **contraindications** rather than positive guideline reminders.
-
-Every matching guideline × condition combination yields a `GuidelineMatch` record with guideline id/label, educational cue, present cue agents, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications or prescribe therapy. See also `docs/guides/CLINICAL_GUIDELINE_MATCHER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.133 Pediatric Weight Dose Adjuster (Banded Regimen Suggestions)
-`safety/pediatric_weight_dose_adjuster.py` emits **weight-banded educational regimen suggestions** for a curated paediatric panel (acetaminophen/paracetamol, ibuprofen, amoxicillin, cetirizine, ondansetron, diphenhydramine) when weight in kilograms is known. Each finding includes `band_label` and `suggested_regimen`. This control is distinct from `PediatricDoseChecker`, which only emits age-contraindication / mg/kg-excess flags without regimen bands.
-
-Every matching medication × weight band yields a `PediatricWeightDoseAdjustment` record with agent, weight, band label, suggested regimen, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications or prescribe therapy. See also `docs/guides/PEDIATRIC_WEIGHT_DOSE_ADJUSTER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-
-### 3.42 Chemotherapy Emetogenicity and Antiemetic Prophylaxis
-`safety/chemo_emesis_checker.py` flags **high/moderate emetogenic chemotherapy** when **antiemetic prophylaxis cues are missing** from the medication list, or when `days_since_chemo` suggests the **delayed CINV window (days 2–5)** without delayed-phase antiemetic coverage (aprepitant, fosaprepitant, dexamethasone, or olanzapine). This hazard is distinct from lactation chemotherapy flagging and QT-prolonging antiemetic surveillance.
-
-The conservative emetogenic panel includes cisplatin, carboplatin, doxorubicin, cyclophosphamide, dacarbazine, ifosfamide, and oxaliplatin (high or moderate emetogenicity). Antiemetic prophylaxis agents include ondansetron, granisetron, palonosetron, aprepitant, fosaprepitant, dexamethasone, and olanzapine. A `missing_antiemetic_prophylaxis` finding is emitted when no antiemetic is documented; a `delayed_phase_uncovered` finding is emitted when `days_since_chemo` falls in the delayed window without delayed-phase coverage. Medication names are matched with deterministic whole-token logic. Each finding yields a `ChemoEmesisRisk` record with finding kind, emetogenic level, days since chemo, antiemetic agents found, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications or prescribe antiemetics. See also `docs/guides/CHEMO_EMESIS_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.43 Digoxin Toxicity Risk
-`safety/digoxin_toxicity_checker.py` flags **digoxin** when **hypokalemia** (K &lt; 3.5 mmol/L), **hypomagnesemia** (Mg &lt; 1.7 mg/dL), or **loop diuretic co-prescription without K/Mg repletion cues** elevates toxicity risk. This hazard is distinct from electrolyte × QT checking and focuses on digoxin narrow therapeutic index concerns.
-
-The loop diuretic panel includes furosemide, bumetanide, and torsemide. Repletion cues include potassium, kcl, magnesium, spironolactone, eplerenone, amiloride, and triamterene. A `low_potassium`, `low_magnesium`, or `loop_diuretic_without_repletion` finding is emitted per applicable risk factor. Medication names are matched with deterministic whole-token logic. Each finding yields a `DigoxinToxicityRisk` record with finding kind, electrolyte values, loop diuretic and repletion agents found, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications or prescribe repletion. See also `docs/guides/DIGOXIN_TOXICITY_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.137 Anticoag Bleed Stack Panel (Multi-Agent Aggregate)
-`safety/anticoag_bleed_stack_panel.py` aggregates **anticoagulant + antiplatelet + NSAID** combinations into panel-level bleed-stack findings (triple stack, anticoag+antiplatelet, anticoag+NSAID, dual antiplatelet on anticoag, multi-anticoagulant). This control is distinct from pairwise `AnticoagBleedingChecker` and `DoacNsaidChecker` findings.
-
-Every applicable aggregate yields an `AnticoagBleedStackRisk` record with finding kind, agent lists, stack size, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications. See also `docs/guides/ANTICOAG_BLEED_STACK_PANEL_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.138 Lab Trend Alert Bridge (Serial Labs)
-`safety/lab_trend_alert_bridge.py` maps **serial laboratory draws** (`name` / `value` / `unit` / `drawn_at`) into advisory trend safety cues such as rising creatinine, falling platelets, rising INR, rising potassium, falling hemoglobin, and rising ALT. This control is distinct from single-draw `LabCriticalValueChecker` panic thresholds and **never modifies medications**.
-
-Every applicable trend yields a `LabTrendAlert` record with finding kind, values, optional delta/percent change, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory**. See also `docs/guides/LAB_TREND_ALERT_BRIDGE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.140 Opioid Sedation Stack Panel (Opioid + Benzo + Gabapentinoid)
-
-Aggregates opioid, benzodiazepine, and gabapentinoid agents into panel-level
-sedation-stack findings (`triple_sedation_stack`, `opioid_benzo_stack`,
-`opioid_gabapentinoid_stack`, `benzo_gabapentinoid_stack`, `multi_opioid_stack`).
-Every applicable aggregate yields an `OpioidSedationStackRisk` record with
-finding kind, agent lists, stack size, severity, and RESEARCH USE ONLY rationale.
-Distinct from pairwise `OpioidBenzoChecker` / `OpioidMedChecker`. Findings never
-auto-modify medications. See `docs/guides/OPIOID_SEDATION_STACK_PANEL_GUIDE.md`.
-Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**,
-**Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.141 Hypoglycemia Risk Bridge (Insulin/SU + Glucose Trend)
-
-Combines hypoglycemic agents (insulin / sulfonylurea / meglitinide) with serial
-glucose draws into advisory findings (`falling_glucose_on_insulin`,
-`falling_glucose_on_sulfonylurea`, `low_glucose_on_hypoglycemic_agent`,
-`multi_hypoglycemic_agent_stack`). Every applicable alert yields a
-`HypoglycemiaRiskAlert` with agent lists, glucose series, severity, and
-RESEARCH USE ONLY rationale. Distinct from `LabCriticalValueChecker` and
-non-glucose `LabTrendAlertBridge` analytes. Never auto-modifies medications.
-See `docs/guides/HYPOGLYCEMIA_RISK_BRIDGE_GUIDE.md`. Prefer frontier reasoning
-models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
-**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-### 3.44 Statin + Strong CYP3A4 Inhibitor
-`safety/statin_cyp3a4_checker.py` flags **simvastatin, lovastatin, and atorvastatin** co-prescribed with **strong CYP3A4 inhibitors** — combinations that markedly increase systemic statin exposure and the risk of myopathy and rhabdomyolysis. This hazard is distinct from generic drug-drug interaction screening and drug-food grapefruit flagging.
-
-The conservative statin panel includes simvastatin, lovastatin, and atorvastatin. Strong CYP3A4 inhibitor partners include clarithromycin, itraconazole, ketoconazole, ritonavir, and grapefruit. Every statin × inhibitor pair yields a `StatinCyp3a4Risk` record with both medication names, matched agents, severity (`CRITICAL` for simvastatin/lovastatin, `HIGH` for atorvastatin), and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/STATIN_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.45 Insulin Stacking
-`safety/insulin_stacking_checker.py` flags **overlapping rapid-acting insulin boluses** when `hours_since_last_bolus` is below three hours without documented meal or correction context, and **concurrent premix plus bolus insulin** regimens that create cumulative rapid-acting exposure.
-
-The rapid-acting panel includes lispro, aspart, and glulisine. Premix markers include protamine, mix, 70/30, 75/25, and 50/50. A `rapid_bolus_stacking` finding is emitted when bolus interval is too short without context; a `premix_plus_bolus` finding is emitted when premix and bolus insulins are co-prescribed. Medication names are matched with deterministic whole-token logic. Each finding yields an `InsulinStackingRisk` record with finding kind, bolus timing, context flags, partner medication when applicable, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify insulin regimens. See also `docs/guides/INSULIN_STACKING_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.46 Triple Whammy (NSAID + ACEI/ARB/ARNI + Diuretic)
-`safety/triple_whammy_checker.py` flags concurrent **NSAID**, **ACEI/ARB/ARNI**, and **loop or thiazide diuretic** therapy — the "triple whammy" combination that impairs renal autoregulation and markedly increases acute kidney injury risk. This hazard is distinct from generic drug-drug interaction screening and single-axis renal dose adjustment.
-
-The NSAID panel includes ibuprofen, naproxen, diclofenac, ketorolac, and meloxicam. The ACEI/ARB/ARNI panel includes lisinopril, enalapril, ramipril, losartan, valsartan, and sacubitril. The diuretic panel includes furosemide, bumetanide, torsemide, hctz, hydrochlorothiazide, and chlorthalidone. Every NSAID × ACEI/ARB/ARNI × diuretic triad yields a `TripleWhammyRisk` record with all three medication names, matched agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TRIPLE_WHAMMY_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.137 Anticoag Bleed Stack Panel (Multi-Agent Aggregate)
-`safety/anticoag_bleed_stack_panel.py` aggregates **anticoagulant + antiplatelet + NSAID** combinations into panel-level bleed-stack findings (triple stack, anticoag+antiplatelet, anticoag+NSAID, dual antiplatelet on anticoag, multi-anticoagulant). This control is distinct from pairwise `AnticoagBleedingChecker` and `DoacNsaidChecker` findings.
-
-Every applicable aggregate yields an `AnticoagBleedStackRisk` record with finding kind, agent lists, stack size, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications. See also `docs/guides/ANTICOAG_BLEED_STACK_PANEL_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.138 Lab Trend Alert Bridge (Serial Labs)
-`safety/lab_trend_alert_bridge.py` maps **serial laboratory draws** (`name` / `value` / `unit` / `drawn_at`) into advisory trend safety cues such as rising creatinine, falling platelets, rising INR, rising potassium, falling hemoglobin, and rising ALT. This control is distinct from single-draw `LabCriticalValueChecker` panic thresholds and **never modifies medications**.
-
-Every applicable trend yields a `LabTrendAlert` record with finding kind, values, optional delta/percent change, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory**. See also `docs/guides/LAB_TREND_ALERT_BRIDGE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.140 Opioid Sedation Stack Panel (Opioid + Benzo + Gabapentinoid)
-
-Aggregates opioid, benzodiazepine, and gabapentinoid agents into panel-level
-sedation-stack findings (`triple_sedation_stack`, `opioid_benzo_stack`,
-`opioid_gabapentinoid_stack`, `benzo_gabapentinoid_stack`, `multi_opioid_stack`).
-Every applicable aggregate yields an `OpioidSedationStackRisk` record with
-finding kind, agent lists, stack size, severity, and RESEARCH USE ONLY rationale.
-Distinct from pairwise `OpioidBenzoChecker` / `OpioidMedChecker`. Findings never
-auto-modify medications. See `docs/guides/OPIOID_SEDATION_STACK_PANEL_GUIDE.md`.
-Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**,
-**Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.141 Hypoglycemia Risk Bridge (Insulin/SU + Glucose Trend)
-
-Combines hypoglycemic agents (insulin / sulfonylurea / meglitinide) with serial
-glucose draws into advisory findings (`falling_glucose_on_insulin`,
-`falling_glucose_on_sulfonylurea`, `low_glucose_on_hypoglycemic_agent`,
-`multi_hypoglycemic_agent_stack`). Every applicable alert yields a
-`HypoglycemiaRiskAlert` with agent lists, glucose series, severity, and
-RESEARCH USE ONLY rationale. Distinct from `LabCriticalValueChecker` and
-non-glucose `LabTrendAlertBridge` analytes. Never auto-modifies medications.
-See `docs/guides/HYPOGLYCEMIA_RISK_BRIDGE_GUIDE.md`. Prefer frontier reasoning
-models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
-**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-### 3.47 Methotrexate Without Folate Co-therapy
-`safety/mtx_folate_checker.py` flags **methotrexate** prescribed **without folic acid, folate, or leucovorin** co-therapy — a preventable supportive-care gap that increases mucositis and hematologic toxicity risk. This hazard is distinct from generic drug-drug interaction screening.
-
-The methotrexate panel includes methotrexate. Folate co-therapy cues that suppress findings include folic, folate, and leucovorin. When methotrexate is present and no folate co-therapy cue is found, a `MtxFolateRisk` record is emitted with `HIGH` severity and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_FOLATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.48 Digoxin + Amiodarone Level Monitoring
-`safety/digoxin_amio_checker.py` flags **digoxin / lanoxin** co-prescribed with **amiodarone / cordarone** — a combination that inhibits digoxin clearance and can approximately double digoxin serum concentrations. Findings recommend digoxin dose review and serum digoxin level monitoring. This hazard is distinct from digoxin toxicity electrolyte screening and generic drug-drug interaction flagging.
-
-The digoxin panel includes digoxin and lanoxin. Amiodarone partners include amiodarone and cordarone. Every digoxin × amiodarone pair yields a `DigoxinAmioRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DIGOXIN_AMIO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.49 Warfarin + NSAID Bleeding Intensifier
-`safety/warfarin_nsaid_checker.py` flags **warfarin / coumadin / jantoven** co-prescribed with an **NSAID bleed intensifier** (ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, or aspirin). Concurrent warfarin-class anticoagulation with an NSAID increases major bleeding risk via GI mucosal injury and platelet dysfunction. This hazard is distinct from the broader anticoagulation bleeding-risk panel and generic drug-drug interaction flagging.
-
-The warfarin-class panel includes warfarin, coumadin, and jantoven. NSAID partners include ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, and aspirin. Every warfarin × NSAID pair yields a `WarfarinNsaidRisk` record with both medication names, matched agents, `HIGH` severity for typical NSAIDs or `CRITICAL` for aspirin/ketorolac, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/WARFARIN_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.50 ACEI + ARB + ARNI Dual-Blockade Duplication
-`safety/acei_arb_duplication_checker.py` flags concurrent therapy across **≥2 distinct RAAS classes** among ACE inhibitors (lisinopril, enalapril, ramipril), ARBs (losartan, valsartan, olmesartan), and ARNIs (sacubitril). Dual blockade increases hyperkalemia, hypotension, and renal risk without outcome benefit. This hazard is distinct from the triple-whammy (NSAID + ACEI/ARB + diuretic) check and generic drug-drug interaction flagging.
-
-Every cross-class agent pair yields an `AceiArbDuplicationRisk` record with both medication names, matched agents, class labels, `classes_present`, `CRITICAL` severity when ACEI + ARB are both present (or `HIGH` for ACEI/ARB + ARNI two-class combinations without ACEI+ARB), and RESEARCH USE ONLY rationale. Same-class duplicates do not flag. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_ARB_DUPLICATION_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.137 Anticoag Bleed Stack Panel (Multi-Agent Aggregate)
-`safety/anticoag_bleed_stack_panel.py` aggregates **anticoagulant + antiplatelet + NSAID** combinations into panel-level bleed-stack findings (triple stack, anticoag+antiplatelet, anticoag+NSAID, dual antiplatelet on anticoag, multi-anticoagulant). This control is distinct from pairwise `AnticoagBleedingChecker` and `DoacNsaidChecker` findings.
-
-Every applicable aggregate yields an `AnticoagBleedStackRisk` record with finding kind, agent lists, stack size, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory** — they never auto-modify medications. See also `docs/guides/ANTICOAG_BLEED_STACK_PANEL_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.138 Lab Trend Alert Bridge (Serial Labs)
-`safety/lab_trend_alert_bridge.py` maps **serial laboratory draws** (`name` / `value` / `unit` / `drawn_at`) into advisory trend safety cues such as rising creatinine, falling platelets, rising INR, rising potassium, falling hemoglobin, and rising ALT. This control is distinct from single-draw `LabCriticalValueChecker` panic thresholds and **never modifies medications**.
-
-Every applicable trend yields a `LabTrendAlert` record with finding kind, values, optional delta/percent change, severity, and RESEARCH USE ONLY rationale. Findings are sorted with the highest severity first and are **advisory**. See also `docs/guides/LAB_TREND_ALERT_BRIDGE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.140 Opioid Sedation Stack Panel (Opioid + Benzo + Gabapentinoid)
-
-Aggregates opioid, benzodiazepine, and gabapentinoid agents into panel-level
-sedation-stack findings (`triple_sedation_stack`, `opioid_benzo_stack`,
-`opioid_gabapentinoid_stack`, `benzo_gabapentinoid_stack`, `multi_opioid_stack`).
-Every applicable aggregate yields an `OpioidSedationStackRisk` record with
-finding kind, agent lists, stack size, severity, and RESEARCH USE ONLY rationale.
-Distinct from pairwise `OpioidBenzoChecker` / `OpioidMedChecker`. Findings never
-auto-modify medications. See `docs/guides/OPIOID_SEDATION_STACK_PANEL_GUIDE.md`.
-Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**,
-**Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.141 Hypoglycemia Risk Bridge (Insulin/SU + Glucose Trend)
-
-Combines hypoglycemic agents (insulin / sulfonylurea / meglitinide) with serial
-glucose draws into advisory findings (`falling_glucose_on_insulin`,
-`falling_glucose_on_sulfonylurea`, `low_glucose_on_hypoglycemic_agent`,
-`multi_hypoglycemic_agent_stack`). Every applicable alert yields a
-`HypoglycemiaRiskAlert` with agent lists, glucose series, severity, and
-RESEARCH USE ONLY rationale. Distinct from `LabCriticalValueChecker` and
-non-glucose `LabTrendAlertBridge` analytes. Never auto-modifies medications.
-See `docs/guides/HYPOGLYCEMIA_RISK_BRIDGE_GUIDE.md`. Prefer frontier reasoning
-models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**,
-**Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.259 ApacheSerialDelta Panel
-`ApacheSerialDeltaPanel` computes an advisory score (MDCalc / APACHE serial delta-trend panel). Every call
-yields a `ApacheSerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.260 ImproveVte Scorer
-`ImproveVteScorer` computes an advisory score (MDCalc / IMPROVE VTE risk screen). Every call
-yields a `ImproveVteRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.261 AbcIch Scorer
-`AbcIchScorer` computes an advisory score (MDCalc / ABC ICH volume/severity screen). Every call
-yields a `AbcIchRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.262 HeartSerialDelta Panel
-`HeartSerialDeltaPanel` computes an advisory score (MDCalc / HEART serial delta-trend panel). Every call
-yields a `HeartSerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.263 WellsPeSerialDelta Panel
-`WellsPeSerialDeltaPanel` computes an advisory score (MDCalc / Wells PE serial delta-trend panel). Every call
-yields a `WellsPeSerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.264 PsiSerialDelta Panel
-`PsiSerialDeltaPanel` computes an advisory score (MDCalc / PSI/PORT serial delta-trend panel). Every call
-yields a `PsiSerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-
-### 3.265 WellsDvtSerialDelta Panel
-`WellsDvtSerialDeltaPanel` computes an advisory score (MDCalc / Wells DVT serial delta-trend panel). Every call
-yields a `WellsDvtSerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.266 GenevaPeSerialDelta Panel
-`GenevaPeSerialDeltaPanel` computes an advisory score (MDCalc / Geneva PE serial delta-trend panel). Every call
-yields a `GenevaPeSerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.267 TimiSerialDelta Panel
-`TimiSerialDeltaPanel` computes an advisory score (MDCalc / TIMI serial delta-trend panel). Every call
-yields a `TimiSerialDeltaRisk` with score, band, positive factors, severity, and
-RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify
-medications. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-## 4. Escalation Policy
-
-When the agent enters `ESCALATE` state:
-
-1. The response is returned immediately with `escalated: true`
-2. `uncertainty_flags` lists the specific reasons for escalation
-3. `recommended_next_steps` instructs the user to consult a clinician
-4. The run is persisted to the audit log with `escalated=true` for traceability
-5. **No clinical recommendation is provided** — the output is diagnostic context only
-
-Operators building on top of this system MUST implement their own escalation routing (e.g., alert a clinical supervisor, block UI progression) when `escalated: true` is received.
-
----
-
-## 5. Audit Trail
-
-Every agent run produces a durable audit record containing:
-
-| Field | Description |
-|---|---|
-| `session_id` | UUID for the run |
-| `inputs_hash` | SHA-256 of patient_id_hash + query (deduplication key) |
-| `state_reached` | Final state machine state |
-| `escalated` | Whether human review was triggered |
-| `overall_confidence` | Calibrated confidence score |
-| `model_used` | LLM model that produced the reasoning |
-| `wall_time_seconds` | End-to-end latency |
-| `hypotheses_json` | Full ranked hypothesis list with evidence chains |
-| `interactions_json` | Drug interaction warnings |
-| `entities_json` | Extracted clinical entities |
-| `created_at` | UTC timestamp |
-
-Audit records are retained indefinitely by default. Operators must implement their own data retention and deletion policies compliant with applicable regulations (HIPAA, GDPR, etc.).
-
----
-
-## 6. Responsible Use Guidelines
-
-Operators integrating this system into any application MUST:
-
-1. **Display the disclaimer** on every output surface visible to end users
-2. **Not remove or override** the `disclaimer` field
-3. **Implement escalation routing** for `escalated: true` responses
-4. **Obtain informed consent** from any individuals whose data is processed
-5. **Not claim FDA clearance** or regulatory approval for this system
-6. **Not deploy in a clinical care setting** without extensive validation, regulatory review, and clinical governance approval
-7. **Conduct independent safety evaluation** before any production deployment touching patient data
-
----
-
-## 7. Regulatory Status
-
-- **Not FDA-cleared**: This system has not been submitted to or cleared by the U.S. Food and Drug Administration under 21 CFR Part 882 (neurological devices) or any other device classification
-- **Not CE-marked**: Not conformant with EU MDR 2017/745
-- **Not validated** on any prospective clinical cohort
-- **Not peer-reviewed** as a clinical tool
-
----
-
-## 8. Reporting Safety Concerns
-
-If you discover a safety-relevant bug (e.g., the system produces a direct prescription, bypasses the disclaimer, or escalation fails to trigger when confidence is low), please:
-
-1. Open a GitHub issue tagged `safety-critical`
-2. Do NOT publish exploit details before the maintainers have had 7 days to respond
-3. For critical vulnerabilities, email the maintainers directly via the contact in `pyproject.toml`
-
----
-
-*Last updated: 2026-07-25. This document is part of the `medagent-core` open-source repository and is subject to the Apache 2.0 License.*
-
-### 3.51 Tramadol + SSRI/SNRI Seizure/Serotonin Dual Risk
-`safety/tramadol_ssri_checker.py` flags **tramadol / ultram** co-prescribed with an **SSRI or SNRI** antidepressant (sertraline, fluoxetine, paroxetine, citalopram, escitalopram, venlafaxine, duloxetine). Concurrent tramadol with an SSRI/SNRI elevates seizure risk and serotonergic toxicity. This hazard is distinct from MAOI serotonin cross-checks and broad serotonin-syndrome screening.
-
-The tramadol panel includes tramadol and ultram. SSRI/SNRI partners include sertraline, fluoxetine, paroxetine, citalopram, escitalopram, venlafaxine, and duloxetine. Every tramadol × SSRI/SNRI pair yields a `TramadolSsriRisk` record with both medication names, matched agents, partner drug class, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TRAMADOL_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.23 FDA Black-Box (Boxed) Warning Checking
-`safety/black_box_warning_checker.py` flags active medications that match a curated panel of agents with well-known **FDA boxed (black-box) warnings** — the agency's strongest labelling caution. Unlike pregnancy (pregnancy-gated teratogens), Beers/STOPP (older-adult appropriateness), or interaction/dose checkers, this hazard is a *labelling-severity* judgement: fluoroquinolones (tendinopathy/neuropathy), clozapine (agranulocytosis), isotretinoin, methotrexate, warfarin, metformin (lactic acidosis), amiodarone, valproate/carbamazepine, selected opioids, NSAIDs, and thiazolidinediones.
-
-Each matched medication yields one `BlackBoxWarningRisk` recording the agent, warning theme/class, and severity (`MODERATE`–`CRITICAL`). Matching is deterministic and whole-token based. Findings are **advisory** — they never auto-modify a medication list. See also `docs/guides/BLACK_BOX_WARNING_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.53 SGLT2 + Loop Diuretic Volume Depletion
-`safety/sglt2_loop_checker.py` flags **SGLT2 inhibitors** (empagliflozin, dapagliflozin, canagliflozin, ertugliflozin) co-prescribed with **loop diuretics** (furosemide, bumetanide, torsemide, ethacrynic acid). Concurrent osmotic and loop diuresis increases volume depletion, hypotension, and acute kidney injury risk. This hazard is distinct from the triple-whammy renal panel and generic drug-drug interaction flagging.
-
-Every SGLT2 × loop diuretic pair yields an `Sglt2LoopRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SGLT2_LOOP_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.54 Macrolide + Digoxin P-glycoprotein Interaction
-`safety/macrolide_digoxin_checker.py` flags **digoxin / lanoxin** co-prescribed with **P-glycoprotein-inhibiting macrolides** (clarithromycin, erythromycin). Clarithromycin and erythromycin can raise digoxin serum concentrations and increase digoxin toxicity risk. Azithromycin is intentionally excluded as a weaker P-gp inhibitor. This hazard is distinct from digoxin + amiodarone level monitoring and digoxin toxicity electrolyte screening.
-
-Every digoxin × macrolide pair yields a `MacrolideDigoxinRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MACROLIDE_DIGOXIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.55 Lithium + NSAID Toxicity Interaction
-`safety/lithium_nsaid_checker.py` flags **lithium-class agents** (lithium, Lithobid, Eskalith) co-prescribed with **NSAIDs** (ibuprofen, naproxen, diclofenac, indomethacin, ketorolac, meloxicam, piroxicam, celecoxib). NSAIDs can reduce renal lithium clearance and raise serum lithium concentrations, increasing lithium toxicity risk. Acetaminophen and paracetamol are intentionally excluded because they are not NSAIDs. This hazard is distinct from lactation, pregnancy, renal-dose, and generic drug-drug interaction screening.
-
-Every lithium × NSAID pair yields a `LithiumNsaidRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LITHIUM_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.57 DOAC + Antiplatelet Bleed Intensifier
-`safety/doac_antiplatelet_checker.py` flags **DOAC agents** (apixaban, rivaroxaban, edoxaban, dabigatran) co-prescribed with **antiplatelet partners** (aspirin, clopidogrel, prasugrel, ticagrelor). Concurrent DOAC anticoagulation with antiplatelet therapy intensifies major bleeding risk. This hazard is distinct from the broader anticoagulation bleeding-risk panel, warfarin + NSAID intensifier screening, and generic drug-drug interaction flagging.
-
-Every DOAC × antiplatelet pair yields a `DoacAntiplateletRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DOAC_ANTIPLATELET_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-
----
-
-### 3.56 Methotrexate + TMP-SMX Toxicity Interaction
-`safety/mtx_tmpsmx_checker.py` flags **methotrexate** co-prescribed with **TMP-SMX / co-trimoxazole panel agents** (trimethoprim, sulfamethoxazole, bactrim, septra, cotrimoxazole). Trimethoprim–sulfamethoxazole can potentiate methotrexate antifolate toxicity and increase myelosuppression risk. This hazard is distinct from methotrexate-without-folate co-therapy screening and generic drug-drug interaction flagging.
-
-Every methotrexate × TMP-SMX pair yields a `MtxTmpsmxRisk` record with both medication names, matched agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_TMPSMX_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-
----
-
-### 3.58 Amiodarone + Warfarin INR Interaction
-`safety/amio_warfarin_checker.py` flags **amiodarone-class agents** (amiodarone, cordarone, pacerone) co-prescribed with **warfarin-class anticoagulants** (warfarin, coumadin, jantoven). Amiodarone potentiates warfarin anticoagulation and can raise INR, increasing bleeding risk. This hazard is distinct from digoxin + amiodarone level monitoring, warfarin + NSAID intensifier screening, and generic drug-drug interaction flagging.
-
-Every amiodarone × warfarin pair yields an `AmioWarfarinRisk` record with both medication names, matched agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/AMIO_WARFARIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.59 Fluoroquinolone + Warfarin INR/Bleeding Interaction
-`safety/fluoroquinolone_warfarin_checker.py` flags **fluoroquinolone antibiotics** (ciprofloxacin, levofloxacin, moxifloxacin, ofloxacin) co-prescribed with **warfarin-class anticoagulants** (warfarin, Coumadin, Jantoven). Fluoroquinolones can potentiate warfarin anticoagulation, increasing INR variability and bleeding risk. This hazard is distinct from amiodarone + warfarin INR potentiation, warfarin + NSAID bleeding intensification, and generic drug-drug interaction screening.
-
-Every unique fluoroquinolone × warfarin-class pair across separate medication entries yields a `FluoroquinoloneWarfarinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications or monitoring plans. See also `docs/guides/FLUOROQUINOLONE_WARFARIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.60 ACEI/ARB + Potassium-Sparing Hyperkalemia Risk
-`safety/acei_ksparing_checker.py` flags an **ACE inhibitor or angiotensin receptor blocker (ARB)** co-prescribed with a **potassium-sparing agent** (spironolactone, eplerenone, amiloride, triamterene). Combined aldosterone suppression or potassium retention increases hyperkalemia and renal-function risk. This hazard is distinct from ACEI + ARB/ARNI dual-blockade duplication and the triple-whammy acute kidney injury panel.
-
-Every unique ACEI/ARB × potassium-sparing pair across separate medication entries yields an `AceiKsparingRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. The ACEI/ARB panel includes lisinopril, enalapril, ramipril, benazepril, captopril, fosinopril, perindopril, quinapril, trandolapril, losartan, valsartan, candesartan, irbesartan, olmesartan, telmisartan, azilsartan, and eprosartan. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications or monitoring plans. See also `docs/guides/ACEI_KSPARING_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-
----
-
----
-
-### 3.61 NSAID + SSRI/SNRI Bleeding Intensifier
-`safety/nsaid_ssri_checker.py` flags an **NSAID** co-prescribed with an **SSRI or SNRI antidepressant**. NSAID-related gastrointestinal mucosal injury and platelet inhibition combined with SSRI/SNRI-related impairment of platelet aggregation increases gastrointestinal and other bleeding risk. This hazard is distinct from warfarin + NSAID bleeding intensification and tramadol + SSRI/SNRI seizure/serotonin risk.
-
-The NSAID panel includes ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, celecoxib, indomethacin, piroxicam, and aspirin. SSRI/SNRI partners include sertraline, fluoxetine, paroxetine, citalopram, escitalopram, fluvoxamine, venlafaxine, desvenlafaxine, duloxetine, levomilnacipran, and milnacipran. Every unique NSAID × SSRI/SNRI pair across separate medication entries yields a `NsaidSsriBleedRisk` record with both medication names, canonical agents, partner drug class, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/NSAID_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.62 Fluoroquinolone + NSAID CNS / Seizure Risk
-`safety/fluoroquinolone_nsaid_checker.py` flags a **fluoroquinolone antibiotic** co-prescribed with an **NSAID**. Fluoroquinolones can lower the seizure threshold and cause CNS stimulation; concurrent NSAID use intensifies that CNS / seizure risk. This hazard is distinct from fluoroquinolone + warfarin INR potentiation and warfarin + NSAID bleeding intensification.
-
-The fluoroquinolone panel includes ciprofloxacin, levofloxacin, moxifloxacin, and ofloxacin. NSAID partners include ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, celecoxib, indomethacin, piroxicam, and aspirin. Every unique fluoroquinolone × NSAID pair across separate medication entries yields a `FluoroquinoloneNsaidRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FLUOROQUINOLONE_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.63 ACEI/ARB + Trimethoprim / TMP-SMX Hyperkalemia Risk
-`safety/acei_trimethoprim_checker.py` flags an **ACE inhibitor or ARB** co-prescribed with **trimethoprim or TMP-SMX**. ACEI/ARB therapy reduces aldosterone activity while trimethoprim blocks epithelial sodium channels in a potassium-sparing manner, increasing hyperkalemia risk. This hazard is distinct from ACEI/ARB + potassium-sparing diuretic hyperkalemia screening and methotrexate + TMP-SMX myelosuppression.
-
-The ACEI/ARB panel includes lisinopril, enalapril, ramipril, benazepril, captopril, fosinopril, perindopril, quinapril, trandolapril, losartan, valsartan, candesartan, irbesartan, olmesartan, telmisartan, azilsartan, and eprosartan. Trimethoprim / TMP-SMX partners include trimethoprim (`HIGH`), bactrim, septra, and cotrimoxazole (`CRITICAL`). Every unique ACEI/ARB × trimethoprim pair across separate medication entries yields an `AceiTrimethoprimRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_TRIMETHOPRIM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.64 SSRI/SNRI + Triptan Serotonin Syndrome Pair
-`safety/ssri_triptan_checker.py` flags an **SSRI or SNRI antidepressant** co-prescribed with a **triptan antimigraine agent**. Combining serotonergic antidepressants with triptans increases serotonin-syndrome risk as a focused pair. This hazard is distinct from the broader multi-class serotonin syndrome panel and from NSAID + SSRI/SNRI bleeding intensification.
-
-The SSRI/SNRI panel includes sertraline, fluoxetine, paroxetine, citalopram, escitalopram, fluvoxamine, venlafaxine, desvenlafaxine, duloxetine, levomilnacipran, and milnacipran. Triptan partners include sumatriptan, rizatriptan, eletriptan, zolmitriptan, naratriptan, almotriptan, and frovatriptan. Every unique SSRI/SNRI × triptan pair across separate medication entries yields an `SsriTriptanRisk` record with both medication names, canonical agents, antidepressant class, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SSRI_TRIPTAN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-
-
-### 3.65 Fluoroquinolone + Corticosteroid Tendon Risk
-`safety/fluoroquinolone_corticosteroid_checker.py` flags a **fluoroquinolone antibiotic** co-prescribed with a **systemic corticosteroid**. Concurrent fluoroquinolone and corticosteroid therapy increases tendon rupture and tendinopathy risk. This hazard is distinct from fluoroquinolone + NSAID CNS/seizure risk and fluoroquinolone + warfarin INR potentiation.
-
-The fluoroquinolone panel includes ciprofloxacin, levofloxacin, moxifloxacin, and ofloxacin. Corticosteroid partners include prednisone, prednisolone, methylprednisolone, dexamethasone, hydrocortisone, and betamethasone. Every unique fluoroquinolone × corticosteroid pair across separate medication entries yields a `FluoroquinoloneCorticosteroidRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FLUOROQUINOLONE_CORTICOSTEROID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.66 Digoxin + Verapamil Toxicity Interaction
-`safety/digoxin_verapamil_checker.py` flags **digoxin** co-prescribed with **verapamil**. Verapamil inhibits P-glycoprotein and reduces digoxin clearance, raising digoxin serum concentrations and toxicity risk. This hazard is distinct from digoxin + amiodarone level monitoring and macrolide + digoxin P-gp interaction screening.
-
-The digoxin panel includes digoxin and lanoxin. Verapamil partners include verapamil, calan, isoptin, and verelan. Every unique digoxin × verapamil pair across separate medication entries yields a `DigoxinVerapamilRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DIGOXIN_VERAPAMIL_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.67 Statin + Macrolide CYP3A4 Interaction
-`safety/statin_macrolide_checker.py` flags a **CYP3A4-metabolized statin** co-prescribed with a **strong CYP3A4-inhibiting macrolide**. Clarithromycin and erythromycin markedly increase systemic exposure to simvastatin and lovastatin (and to a lesser extent atorvastatin), raising myopathy and rhabdomyolysis risk. This hazard is a focused macrolide pair distinct from the broader statin + strong CYP3A4 inhibitor panel (`StatinCyp3a4Risk`).
-
-The statin panel includes simvastatin and lovastatin (`CRITICAL`) and atorvastatin (`HIGH`). Macrolide partners include clarithromycin and erythromycin (azithromycin intentionally excluded). Every unique statin × macrolide pair across separate medication entries yields a `StatinMacrolideRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/STATIN_MACROLIDE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.68 Warfarin + Systemic Azole Antifungal Interaction
-`safety/warfarin_azole_checker.py` flags **warfarin/Coumadin** co-prescribed with **fluconazole, ketoconazole, itraconazole, or voriconazole**. Systemic azoles inhibit CYP2C9 and other warfarin-metabolizing CYP pathways, potentially elevating INR and bleeding risk. This focused hazard is distinct from amiodarone + warfarin, fluoroquinolone + warfarin, and warfarin + NSAID controls.
-
-Every unique warfarin × systemic azole pair across separate medication entries yields a `WarfarinAzoleRisk` record with both medication names, canonical agents, `CRITICAL` severity for fluconazole/voriconazole or `HIGH` severity for ketoconazole/itraconazole, and RESEARCH USE ONLY rationale. Topical clotrimazole is intentionally excluded. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/WARFARIN_AZOLE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-### 3.70 ACE Inhibitor + Sacubitril/Entresto Contraindication
-`safety/acei_sacubitril_checker.py` flags an **ACE inhibitor** co-prescribed with **sacubitril or Entresto**. Concurrent ACE and neprilysin inhibition is contraindicated because it substantially increases angioedema risk; a minimum **36-hour washout** is required when switching. This focused hazard is distinct from broad ACEI/ARB/ARNI duplication screening.
-
-The ACE inhibitor panel includes lisinopril, enalapril, ramipril, benazepril, quinapril, captopril, fosinopril, perindopril, trandolapril, and moexipril. Every unique ACE inhibitor × sacubitril/Entresto pair across separate medication entries yields a `AceiSacubitrilRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_SACUBITRIL_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.71 DOAC + NSAID Bleeding Intensifier
-`safety/doac_nsaid_checker.py` flags a **direct oral anticoagulant (DOAC)** co-prescribed with an **NSAID**. Concurrent DOAC anticoagulation with an NSAID intensifies major bleeding risk through anticoagulation plus GI mucosal injury and platelet dysfunction. This focused hazard is distinct from DOAC + antiplatelet screening, warfarin + NSAID intensifier controls, and NSAID + SSRI/SNRI bleeding checks.
-
-The DOAC panel includes apixaban, rivaroxaban, edoxaban, and dabigatran. NSAID partners include ibuprofen, naproxen, diclofenac, ketorolac, meloxicam, and celecoxib (aspirin intentionally excluded). Every unique DOAC × NSAID pair across separate medication entries yields a `DoacNsaidRisk` record with both medication names, canonical agents, `CRITICAL` severity for ketorolac or `HIGH` severity for other panel NSAIDs, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DOAC_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-### 3.72 SGLT2 Inhibitor + ACEI/ARB/ARNI Hyperkalemia / Volume-Depletion Risk
-`safety/sglt2_raasi_checker.py` flags an **SGLT2 inhibitor** co-prescribed with an **ACE inhibitor, ARB, or ARNI**. Concurrent SGLT2 inhibitor and RAAS blockade increases volume depletion, hypotension, acute kidney injury, and hyperkalemia risk. This focused hazard is distinct from SGLT2 + loop diuretic screening and ACEI/ARB duplication or potassium-sparing hyperkalemia controls.
-
-The SGLT2 panel includes empagliflozin, dapagliflozin, canagliflozin, and ertugliflozin. RAASI partners include lisinopril, enalapril, ramipril, benazepril, quinapril, captopril, fosinopril, perindopril, trandolapril, moexipril, losartan, valsartan, olmesartan, candesartan, irbesartan, telmisartan, sacubitril, and entresto. Every unique SGLT2 × RAASI pair across separate medication entries yields a `Sglt2RaasiRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SGLT2_RAASI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-### 3.73 Clopidogrel + CYP2C19-Inhibiting PPI Reduced-Activation Risk
-`safety/clopidogrel_ppi_checker.py` flags **clopidogrel or Plavix** co-prescribed with **omeprazole, esomeprazole, Prilosec, or Nexium**. Omeprazole and esomeprazole inhibit CYP2C19, reducing conversion of clopidogrel to its active metabolite and potentially diminishing antiplatelet effect. This focused hazard is distinct from DOAC + antiplatelet screening and generic PPI taper planning controls.
-
-Every unique clopidogrel × CYP2C19-inhibiting PPI pair across separate medication entries yields a `ClopidogrelPpiRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Pantoprazole is intentionally excluded from this focused panel. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CLOPIDOGREL_PPI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.75 Linezolid + SSRI/SNRI Serotonin-Syndrome Risk
-`safety/linezolid_ssri_checker.py` flags **linezolid** co-prescribed with **sertraline, fluoxetine, paroxetine, citalopram, escitalopram, venlafaxine, or duloxetine**. Linezolid has reversible MAOI-like activity, and combining it with an SSRI or SNRI can precipitate potentially life-threatening serotonin syndrome. This focused hazard is distinct from tramadol + SSRI/SNRI and SSRI/SNRI + triptan controls.
-
-Every unique linezolid × SSRI/SNRI pair across separate medication entries yields a `LinezolidSsriRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LINEZOLID_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.74 PPI + Methotrexate Toxicity Risk
-`safety/ppi_mtx_checker.py` flags **methotrexate** co-prescribed with **omeprazole, esomeprazole, pantoprazole, lansoprazole, or rabeprazole**. PPIs may reduce methotrexate clearance, increasing exposure and toxicity risk. This focused hazard is distinct from methotrexate + NSAID and clopidogrel + PPI controls.
-
-Every unique methotrexate × PPI pair across separate medication entries yields a `PpiMtxRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/PPI_MTX_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-### 3.76 Lithium + ACE Inhibitor/ARB Toxicity Risk
-`safety/lithium_acei_checker.py` flags **lithium, Lithobid, or Eskalith** co-prescribed with a supported **ACE inhibitor or ARB**, including lisinopril, enalapril, ramipril, losartan, and valsartan. ACE inhibitors and ARBs may reduce renal lithium clearance, increasing serum lithium concentrations and toxicity risk. This focused hazard is distinct from ACEI/ARB duplication, ACEI/ARB + trimethoprim, and lithium + NSAID controls.
-
-Every unique lithium × ACEI/ARB pair across separate medication entries yields a `LithiumAceiRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LITHIUM_ACEI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.77 Theophylline + CYP1A2-Inhibiting Quinolone Toxicity
-`safety/theophylline_cipro_checker.py` flags **theophylline-class agents** (theophylline, aminophylline, Uniphyl, TheoChron) co-prescribed with **focused CYP1A2-inhibiting quinolones** (ciprofloxacin/Cipro or enoxacin). CYP1A2 inhibition can reduce theophylline clearance, raise serum concentrations, and increase nausea, tremor, seizure, and serious-arrhythmia risk. Enoxacin is treated as the stronger interaction; levofloxacin, moxifloxacin, and ofloxacin are outside this focused panel.
-
-Every unique theophylline × supported quinolone pair across separate medication entries yields a `TheophyllineCiproRisk` record with both medication names, canonical agents, `HIGH` severity for ciprofloxacin/Cipro or `CRITICAL` severity for enoxacin, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/THEOPHYLLINE_CIPRO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.78 Amiodarone + Digoxin P-glycoprotein Interaction
-`safety/amiodarone_digoxin_checker.py` flags **amiodarone-class agents** (amiodarone, Cordarone, Pacerone) co-prescribed with **digoxin or Lanoxin**. Amiodarone inhibits P-glycoprotein and reduces digoxin clearance, which can substantially raise serum digoxin concentrations and toxicity risk. This named amiodarone-first record overlaps the older digoxin + amiodarone monitor but is distinct from digoxin + verapamil screening.
-
-Every unique amiodarone × digoxin pair across separate medication entries yields an `AmiodaroneDigoxinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/AMIODARONE_DIGOXIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.79 Carbamazepine + CYP3A4-Inhibiting Macrolide Toxicity
-`safety/carbamazepine_macrolide_checker.py` flags **carbamazepine-class agents** (carbamazepine, Tegretol, Carbatrol, Equetro) co-prescribed with **CYP3A4-inhibiting macrolides** (clarithromycin or erythromycin). CYP3A4 inhibition can reduce carbamazepine metabolism, raise serum concentrations, and increase neurologic and other dose-related toxicity. Azithromycin is intentionally excluded because it does not typically cause clinically important CYP3A4 inhibition.
-
-Every unique carbamazepine × supported macrolide pair across separate medication entries yields a `CarbamazepineMacrolideRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CARBAMAZEPINE_MACROLIDE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.80 Warfarin + Metronidazole/Tinidazole CYP2C9/INR Risk
-`safety/warfarin_metronidazole_checker.py` flags **warfarin-class agents** (warfarin, Coumadin, Jantoven) co-prescribed with **metronidazole or tinidazole**. Nitroimidazole-related CYP2C9 inhibition may reduce warfarin clearance, elevate INR, and increase bleeding risk. This focused hazard is distinct from warfarin + azole, fluoroquinolone, amiodarone, and NSAID controls.
-
-Every unique warfarin × supported nitroimidazole pair across separate medication entries yields a `WarfarinMetronidazoleRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications or monitoring plans. See also `docs/guides/WARFARIN_METRONIDAZOLE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.81 Colchicine + Strong CYP3A4 Inhibitor Critical Toxicity
-`safety/colchicine_cyp3a4_checker.py` flags **colchicine-class agents** (colchicine, Colcrys, Mitigare, Gloperba) co-prescribed with **strong CYP3A4 inhibitors** (clarithromycin, ketoconazole, itraconazole, ritonavir). Strong CYP3A4 inhibition can markedly increase colchicine exposure and cause severe or fatal gastrointestinal, neuromuscular, or bone-marrow toxicity.
-
-Every unique colchicine × supported inhibitor pair across separate medication entries yields a `ColchicineCyp3a4Risk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/COLCHICINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.82 Lithium + Thiazide Diuretic Toxicity Risk
-`safety/lithium_thiazide_checker.py` flags **lithium-class agents** (lithium, Lithobid, Eskalith) co-prescribed with **thiazide or thiazide-like diuretics** (hydrochlorothiazide/HCTZ, chlorthalidone, indapamide). Thiazide-related sodium loss can increase proximal lithium reabsorption, reduce renal lithium clearance, raise serum concentrations, and cause toxicity. This focused hazard is distinct from lithium + NSAID and lithium + ACEI/ARB controls.
-
-Every unique lithium × supported thiazide pair across separate medication entries yields a `LithiumThiazideRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LITHIUM_THIAZIDE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
-### 3.83 Tramadol + Bupropion Seizure Risk
-`safety/tramadol_bupropion_checker.py` flags **tramadol-class agents** (tramadol, Ultram) co-prescribed with **bupropion-class agents** (bupropion, Wellbutrin, Zyban). Both agents lower the seizure threshold, so concurrent use can compound seizure risk. This focused hazard is distinct from tramadol + SSRI/SNRI seizure and serotonin-risk screening.
-
-Every unique tramadol × bupropion pair across separate medication entries yields a `TramadolBupropionRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TRAMADOL_BUPROPION_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-
-### 3.84 Methotrexate + Penicillin Toxicity Risk
-`safety/mtx_penicillin_checker.py` flags **methotrexate-class agents** (methotrexate, MTX) co-prescribed with **penicillin-class antibiotics** (penicillin, penicillin-V, Pen-VK, amoxicillin, ampicillin). Penicillin-class antibiotics can reduce renal methotrexate clearance, increase exposure, and raise toxicity risk. This focused hazard is distinct from methotrexate + NSAID and methotrexate + TMP-SMX controls.
-
-Every unique methotrexate × penicillin-class antibiotic pair across separate medication entries yields a `MtxPenicillinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_PENICILLIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-### 3.85 Sildenafil + Nitrate Critical Hypotension Risk
-`safety/sildenafil_nitrate_checker.py` flags **sildenafil-class agents** (sildenafil, Viagra, Revatio) co-prescribed with **organic nitrates** (nitroglycerin, isosorbide, Imdur, Monoket). PDE-5 inhibition amplifies nitrate-mediated cyclic-GMP vasodilation and can cause profound, life-threatening hypotension, syncope, ischemia, or shock.
-
-Every unique sildenafil × nitrate pair across separate medication entries yields a `SildenafilNitrateRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SILDENAFIL_NITRATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-### 3.86 Allopurinol + Azathioprine / 6-MP Toxicity Risk
-`safety/allopurinol_azathioprine_checker.py` flags **allopurinol-class agents** (allopurinol, Zyloprim) co-prescribed with **azathioprine or mercaptopurine** (azathioprine, Imuran, mercaptopurine, 6-MP, Purinethol). Xanthine oxidase inhibition markedly increases thiopurine exposure and can cause severe myelosuppression and other life-threatening toxicity.
-
-Every unique allopurinol × thiopurine pair across separate medication entries yields an `AllopurinolAzathioprineRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ALLOPURINOL_AZATHIOPRINE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.87 Codeine + CYP2D6 Inhibitor Analgesia Risk
-`safety/codeine_cyp2d6_checker.py` flags **codeine-class agents** (codeine, Tylenol-with-codeine) co-prescribed with **strong CYP2D6 inhibitors** (fluoxetine, paroxetine, bupropion, quinidine, terbinafine). Codeine requires CYP2D6 bioactivation to morphine; inhibitors can reduce analgesia and alter exposure. This focused hazard is distinct from opioid + benzodiazepine, opioid MED, and tramadol interaction checkers.
-
-Every unique codeine × CYP2D6-inhibitor pair across separate medication entries yields a `CodeineCyp2d6Risk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CODEINE_CYP2D6_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.88 ACEI/ARB + Potassium Supplement Hyperkalemia Risk
-`safety/acei_potassium_checker.py` flags **ACE inhibitors or ARBs** (lisinopril, enalapril, ramipril, and related ACEIs; losartan, valsartan, and related ARBs) co-prescribed with **potassium supplements** (potassium, KCl, Klor-Con, potassium chloride). Concurrent exogenous potassium increases hyperkalemia risk. This focused hazard is distinct from ACEI/ARB + potassium-sparing diuretic screening (#3.60) and ACEI/ARB + trimethoprim / TMP-SMX screening (#3.63).
-
-Every unique ACEI/ARB × potassium-supplement pair across separate medication entries yields an `AceiPotassiumRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ACEI_POTASSIUM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.90 Isotretinoin + Tetracycline-Class Pseudotumor Cerebri Risk
-`safety/isotretinoin_tetracycline_checker.py` flags **isotretinoin-class agents** (isotretinoin, Accutane, Absorica, Claravis, Myorisan, Zenatane) co-prescribed with **tetracycline-class antibiotics** (tetracycline, doxycycline, minocycline). Both agents are independently associated with idiopathic intracranial hypertension, and co-prescription can precipitate pseudotumor cerebri with irreversible vision loss.
-
-Every unique isotretinoin × tetracycline-class pair across separate medication entries yields an `IsotretinoinTetracyclineRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ISOTRETINOIN_TETRACYCLINE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
----
-
----
-
-
-### 3.89 Metformin + Iodinated Contrast Media Lactic Acidosis Risk
-`safety/metformin_contrast_checker.py` flags **metformin-class agents** (metformin, Glucophage, Fortamet, Glumetza, Riomet) co-prescribed with **iodinated contrast media** (contrast, contrast-media, iohexol, iodixanol, iopamidol). Iodinated contrast can transiently impair renal clearance of metformin, and accumulation can precipitate life-threatening lactic acidosis. This focused peri-contrast hazard is distinct from general metformin renal-dose checking.
-
-Every unique metformin × contrast-media pair across separate medication entries yields a `MetforminContrastRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METFORMIN_CONTRAST_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.91 Methadone + QT-Prolonging Drug Intensification Risk
-`safety/methadone_qt_checker.py` flags **methadone** (methadone, Dolophine, Methadose) co-prescribed with **other QT-prolonging agents** (haloperidol, ziprasidone, citalopram — `CRITICAL`; ondansetron, azithromycin, escitalopram — `HIGH`). Methadone's baseline QT-prolonging effect can be intensified by a second QT-prolonging agent, increasing torsades de pointes risk. This methadone-focused intensifier is distinct from the general multi-drug QT-prolongation screen (`safety/qt_prolongation_checker.py`).
-
-Every unique methadone × QT-drug pair across separate medication entries yields a `MethadoneQtRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHADONE_QT_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.92 Valproate + Carbapenem Precipitous Level-Drop Risk
-`safety/valproate_carbapenem_checker.py` flags **valproate** (valproate, valproic acid, divalproex, Depakote, Depakene) co-prescribed with **carbapenem antibiotics** (meropenem, ertapenem, imipenem, doripenem, carbapenem — `CRITICAL`). Carbapenems can cause a precipitous drop in serum valproate levels, increasing breakthrough seizure risk. This focused valproate × carbapenem control is distinct from general AED interaction screens.
-
-Every unique valproate × carbapenem pair across separate medication entries yields a `ValproateCarbapenemRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/VALPROATE_CARBAPENEM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.93 Lamotrigine + Valproate SJS/TEN Risk
-`safety/lamotrigine_valproate_checker.py` flags **lamotrigine** (lamotrigine, Lamictal) co-prescribed with **valproate agents** (valproate, valproic acid, divalproex, Depakote — `CRITICAL`). Valproate inhibits lamotrigine metabolism, raising exposure and the risk of serious cutaneous reactions including SJS/TEN. This focused lamotrigine × valproate control is distinct from the valproate × carbapenem precipitous level-drop checker.
-
-Every unique lamotrigine × valproate pair across separate medication entries yields a `LamotrigineValproateRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/LAMOTRIGINE_VALPROATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.94 Fentanyl + CYP3A4 Inhibitor Exposure / Respiratory-Depression Risk
-`safety/fentanyl_cyp3a4_checker.py` flags **fentanyl** (fentanyl, Duragesic, Abstral, Fentora, Actiq) co-prescribed with **CYP3A4 inhibitors** (ketoconazole, itraconazole, ritonavir, clarithromycin, nefazodone — `CRITICAL`; erythromycin, fluconazole, diltiazem, verapamil — `HIGH`). CYP3A4 inhibition raises fentanyl exposure and respiratory-depression risk. This fentanyl-focused CYP3A4 control is distinct from opioid + benzodiazepine CNS-depression (`opioid_benzo_checker.py`) and general opioid MED checking (`opioid_med_checker.py`).
-
-Every unique fentanyl × CYP3A4-inhibitor pair across separate medication entries yields a `FentanylCyp3a4Risk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/FENTANYL_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.96 Clozapine + Strong CYP1A2 Inhibitor Exposure / Seizure-Myocarditis Risk
-`safety/clozapine_cyp1a2_checker.py` flags **clozapine** (clozapine, Clozaril, FazaClo, Versacloz) co-prescribed with **strong CYP1A2 inhibitors** (fluvoxamine/Luvox — `CRITICAL`; ciprofloxacin/Cipro — `HIGH`). Strong CYP1A2 inhibition can markedly elevate clozapine serum levels and increase seizure and myocarditis risk. This focused CYP1A2 control is distinct from the clozapine ANC monitoring checker (`clozapine_anc_checker.py`).
-
-Every unique clozapine × CYP1A2-inhibitor pair across separate medication entries yields a `ClozapineCyp1a2Risk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CLOZAPINE_CYP1A2_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
----
-
----
-
----
-
----
-
-
-### 3.97 DOAC + Strong Inducer Thrombosis Risk
-`safety/doac_inducer_checker.py` flags **DOACs** (apixaban/Eliquis, rivaroxaban/Xarelto, edoxaban/Savaysa, dabigatran/Pradaxa) co-prescribed with **strong CYP3A4/P-gp inducers** (rifampin/rifampicin — `CRITICAL`; carbamazepine/Tegretol, phenytoin/Dilantin, St John's wort / hypericum — `HIGH`). Strong induction can reduce DOAC anticoagulant exposure and increase thrombosis risk. This DOAC-focused inducer control is distinct from warfarin interaction checkers and from DOAC + NSAID / antiplatelet bleeding controls.
-
-Every unique DOAC × inducer pair across separate medication entries yields a `DoacInducerRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/DOAC_INDUCER_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
----
-
----
-
----
-
 ---
-
-### 3.95 Colchicine + Strong CYP3A4/P-gp Inhibitor Critical Toxicity
-`safety/colchicine_cyp3a4_checker.py` flags **colchicine-class agents** (colchicine, Colcrys, Mitigare, Gloperba) co-prescribed with **strong CYP3A4 and/or P-gp inhibitors** (clarithromycin, ketoconazole, itraconazole, ritonavir, cyclosporine/ciclosporin, cobicistat, posaconazole — `CRITICAL`). Strong dual-pathway inhibition can markedly increase colchicine exposure and cause severe or fatal gastrointestinal, neuromuscular, or bone-marrow toxicity (FDA boxed-warning territory). This colchicine-focused CYP3A4/P-gp control is distinct from the fentanyl CYP3A4 exposure checker (`fentanyl_cyp3a4_checker.py`).
-
-Every unique colchicine × supported inhibitor pair across separate medication entries yields a `ColchicineCyp3a4Risk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/COLCHICINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.98 Statin + Fibrate Myopathy / Rhabdomyolysis Risk
-`safety/statin_fibrate_checker.py` flags **statins** (simvastatin/Zocor, lovastatin/Mevacor/Altoprev, atorvastatin/Lipitor, rosuvastatin/Crestor, pravastatin/Pravachol, fluvastatin/Lescol, pitavastatin/Livalo) co-prescribed with **fibrates** (gemfibrozil/Lopid — `CRITICAL`; fenofibrate/Tricor/Lofibra or fenofibric acid/Trilipix — `HIGH`). Concurrent statin–fibrate therapy intensifies myopathy and rhabdomyolysis risk. This focused fibrate control is distinct from statin + CYP3A4 inhibitor (`statin_cyp3a4_checker.py`) and statin + macrolide (`statin_macrolide_checker.py`) checks.
-
-Every unique statin × fibrate pair across separate medication entries yields a `StatinFibrateRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/STATIN_FIBRATE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.69 Methotrexate + NSAID Toxicity
-
-See .
-
-### 3.12 QT-Prolongation Checking
-`safety/qt_prolongation_checker.py` flags a patient's active medications that match a known QT-prolonging agent (for example amiodarone, sotalol, methadone, citalopram, haloperidol, ondansetron, and the macrolide/fluoroquinolone antibiotics). Excessive QT prolongation can precipitate torsades de pointes, a potentially fatal ventricular arrhythmia — a hazard distinct from a two-drug interaction, an allergy, a duplicate therapy, or a pregnancy risk.
-
-Because torsadogenic risk is **additive**, a finding's severity is elevated to at least `HIGH` and its rationale notes the additive risk whenever two or more QT-prolonging medications are co-prescribed; the count of concurrent QT-prolonging medications is recorded on each `QTProlongationRisk`. Matching is deterministic and whole-token based (a substring never triggers a match), and when a medication matches more than one agent the highest-baseline-severity agent is reported. Findings are **advisory** — they never auto-modify a medication list.
-
-### 3.99 Warfarin + TMP-SMX INR Elevation / Bleed Risk
-`safety/warfarin_tmpsmx_checker.py` flags **warfarin** (warfarin, Coumadin, Jantoven) co-prescribed with **TMP-SMX / trimethoprim–sulfamethoxazole** (trimethoprim, sulfamethoxazole, Bactrim, Septra, cotrimoxazole, TMP-SMX — `CRITICAL`). TMP-SMX can potentiate warfarin anticoagulation, elevate INR, and increase major bleeding risk. This warfarin × TMP-SMX control is distinct from methotrexate + TMP-SMX (`mtx_tmpsmx_checker.py`) and fluoroquinolone + warfarin (`fluoroquinolone_warfarin_checker.py`) checks.
-
-Every unique warfarin × TMP-SMX pair across separate medication entries yields a `WarfarinTmpsmxRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/WARFARIN_TMPSMX_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.100 Quetiapine + Strong CYP3A4 Inhibitor QT / Sedation Exposure Risk
-`safety/quetiapine_cyp3a4_checker.py` flags **quetiapine** (quetiapine, Seroquel) co-prescribed with **strong CYP3A4 inhibitors** (ketoconazole, itraconazole, ritonavir, cobicistat — `CRITICAL`; clarithromycin — `HIGH`). Strong CYP3A4 inhibition can markedly increase quetiapine exposure and intensify QT-prolongation and sedation risk. This quetiapine-focused CYP3A4 control is distinct from colchicine CYP3A4/P-gp (`colchicine_cyp3a4_checker.py`) and fentanyl CYP3A4 (`fentanyl_cyp3a4_checker.py`) checks.
-
-Every unique quetiapine × CYP3A4-inhibitor pair across separate medication entries yields a `QuetiapineCyp3a4Risk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/QUETIAPINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.101 Methotrexate + NSAID Reduced-Clearance Toxicity Risk
-`safety/methotrexate_nsaid_checker.py` flags **methotrexate** (methotrexate, Trexall, Otrexup, Rasuvo, Xatmep) co-prescribed with **NSAIDs** (ibuprofen, naproxen, diclofenac, indomethacin, meloxicam, celecoxib, or generic NSAID — `HIGH`; ketorolac — `CRITICAL`). NSAIDs can reduce methotrexate clearance and increase toxicity risk. This brand-aware methotrexate × NSAID control is distinct from the legacy MTX + NSAID checker (`mtx_nsaid_checker.py`) and methotrexate + TMP-SMX antifolate checks.
-
-Every unique methotrexate × NSAID pair across separate medication entries yields a `MethotrexateNsaidRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHOTREXATE_NSAID_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.102 Methotrexate + Trimethoprim / TMP-SMX Antifolate Synergy Risk
-`safety/methotrexate_trimethoprim_checker.py` flags **methotrexate** (methotrexate, Trexall, Otrexup, Rasuvo, Xatmep) co-prescribed with **trimethoprim / TMP-SMX** (trimethoprim, TMP-SMX, Bactrim, Septra, co-trimoxazole, trimethoprim-sulfamethoxazole — `CRITICAL`). Trimethoprim intensifies antifolate synergy and can precipitate pancytopenia. This brand-aware methotrexate × trimethoprim control is distinct from the legacy MTX + TMP-SMX checker (`mtx_tmpsmx_checker.py`) and warfarin + TMP-SMX (`warfarin_tmpsmx_checker.py`) checks.
-
-Every unique methotrexate × trimethoprim/TMP-SMX pair across separate medication entries yields a `MethotrexateTrimethoprimRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHOTREXATE_TRIMETHOPRIM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-
-
-### 3.103 Tizanidine + Strong CYP1A2 Inhibitor Hypotension / Sedation Risk
-`safety/tizanidine_cipro_checker.py` flags **tizanidine** (tizanidine, Zanaflex) co-prescribed with **strong CYP1A2 inhibitors** (ciprofloxacin/Cipro or fluvoxamine/Luvox — `CRITICAL`). Strong CYP1A2 inhibition can markedly elevate tizanidine exposure and precipitate profound hypotension and sedation. This tizanidine-focused CYP1A2 control is distinct from theophylline + cipro (`theophylline_cipro_checker.py`) and clozapine CYP1A2 (`clozapine_cyp1a2_checker.py`) checks.
-
-Every unique tizanidine × CYP1A2-inhibitor pair across separate medication entries yields a `TizanidineCiproRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TIZANIDINE_CIPRO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.104 Tacrolimus + Strong CYP3A4 Inhibitor Exposure Risk
-
-Every unique supported primary × partner pair across separate medication entries yields a `TacrolimusCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TACROLIMUS_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.105 Dabigatran + Strong P-gp Inhibitor Bleed Risk
-
-Every unique supported primary × partner pair yields a  record. See . Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.106 Ivabradine + Strong CYP3A4 Inhibitor Bradycardia Risk
-
-Every unique supported primary × partner pair yields a `IvabradineCyp3a4Risk` record. See `docs/guides/IVABRADINE_CYP3A4_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.107 Simvastatin + Amiodarone Myopathy/Rhabdomyolysis Risk
-
-Every unique supported primary × partner pair yields a `SimvastatinAmiodaroneRisk` record. See `docs/guides/SIMVASTATIN_AMIODARONE_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.108 Midazolam + Strong CYP3A4 Inhibitor Sedation Risk
-
-Every unique supported primary × partner pair yields a `MidazolamCyp3a4Risk` record. See `docs/guides/MIDAZOLAM_CYP3A4_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.109 Cyclosporine + Statin Myopathy / Rhabdomyolysis Risk
-`safety/cyclosporine_statin_checker.py` flags **cyclosporine** (cyclosporine, ciclosporin, Neoral, Sandimmune, Gengraf) co-prescribed with **statins** (simvastatin/Zocor or lovastatin/Mevacor — `CRITICAL`; atorvastatin/Lipitor — `HIGH`). Cyclosporine can increase statin exposure and intensify myopathy and rhabdomyolysis risk. This cyclosporine × statin control is distinct from statin + fibrate (`statin_fibrate_checker.py`), simvastatin + amiodarone, and digoxin + amiodarone checks.
-
-Every unique cyclosporine × statin pair across separate medication entries yields a `CyclosporineStatinRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CYCLOSPORINE_STATIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.110 Sotalol QT-Prolongation Risk
-`safety/sotalol_qt_checker.py` flags **sotalol** (sotalol, Betapace, Betapace AF, Sorine, Sotylize) as a brand-aware QT-risk finding. Sotalol alone yields `HIGH` severity; co-prescription with other known QT-prolonging agents (ondansetron/Zofran, levofloxacin/Levaquin, haloperidol/Haldol, amiodarone/Cordarone — `CRITICAL`; azithromycin/Zithromax — `HIGH`) escalates torsades de pointes concern. This sotalol-specific control is distinct from the general multi-drug QT screen (`qt_prolongation_checker.py`) and electrolyte QT checks (`electrolyte_qt_checker.py`).
-
-Every unique sotalol solo finding or sotalol × QT-partner pair across separate medication entries yields a `SotalolQtRisk` record with medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SOTALOL_QT_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.111 Escitalopram / Citalopram QT-Prolongation Risk
-`safety/escitalopram_qt_checker.py` flags **escitalopram** (escitalopram, Lexapro) and **citalopram** (citalopram, Celexa) as brand-aware QT-risk findings. Alone yields `HIGH` severity; co-prescription with other known QT-prolonging agents (ondansetron/Zofran, haloperidol/Haldol, amiodarone/Cordarone, levofloxacin/Levaquin — `CRITICAL`; azithromycin/Zithromax — `HIGH`) escalates torsades de pointes concern. This SSRI-specific QT control is distinct from quetiapine CYP3A4 exposure checks (`quetiapine_cyp3a4_checker.py`) and the general multi-drug QT screen (`qt_prolongation_checker.py`).
-
-Every unique solo finding or primary × QT-partner pair across separate medication entries yields an `EscitalopramQtRisk` record with medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ESCITALOPRAM_QT_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.112 Spironolactone / Eplerenone + Potassium Hyperkalemia Risk
-`safety/spironolactone_potassium_checker.py` flags **mineralocorticoid receptor antagonists** (spironolactone/Aldactone, eplerenone/Inspra) co-prescribed with **potassium sources** (potassium chloride/KCl/Klor-Con/potassium — `CRITICAL`; salt substitutes/NoSalt — `HIGH`). MRA therapy plus exogenous potassium intensifies hyperkalemia risk. This MRA-focused control is distinct from ACEI/ARB + potassium (`acei_potassium_checker.py`) and ACEI/ARB + potassium-sparing diuretic (`acei_ksparing_checker.py`) checks.
-
-Every unique MRA × potassium-source pair across separate medication entries yields a `SpironolactonePotassiumRisk` record with both medication names, canonical agents, `HIGH` or `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/SPIRONOLACTONE_POTASSIUM_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.113 Tamoxifen + Strong CYP2D6 Inhibitor Risk
-`safety/tamoxifen_cyp2d6_checker.py` flags **Tamoxifen + Strong CYP2D6 Inhibitor** pairs. Tamoxifen is a prodrug activated by CYP2D6 to endoxifen. Strong CYP2D6 inhibitors (fluoxetine, paroxetine, bupropion, quinidine) can reduce activation and undermine breast-cancer endocrine therapy. Distinct from generic SSRI panels and codeine CYP2D6 checks.
-
-Every unique primary × partner pair across separate medication entries yields a `TamoxifenCyp2d6Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TAMOXIFEN_CYP2D6_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.114 Amlodipine + Clarithromycin Risk
-`safety/amlodipine_clarithromycin_checker.py` flags **Amlodipine + Clarithromycin** pairs. Amlodipine is a CYP3A4 substrate; clarithromycin is a strong CYP3A4 inhibitor. Co-prescription is linked to hospitalization for hypotension/shock in older adults. Distinct from simvastatin–macrolide and generic CCB panels.
-
-Every unique primary x partner pair across separate medication entries yields a `AmlodipineClarithromycinRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/AMLODIPINE_CLARITHROMYCIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-### 3.115 Methylene Blue + SSRI/SNRI Risk
-`safety/methylene_blue_ssri_checker.py` flags **Methylene Blue + SSRI/SNRI** pairs. Intravenous methylene blue inhibits monoamine oxidase A. Co-use with serotonergic antidepressants can cause serotonin syndrome (FDA warning). Distinct from linezolid+SSRI and tramadol+SSRI checkers.
-
-Every unique primary x partner pair across separate medication entries yields a `MethyleneBlueSsriRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/METHYLENE_BLUE_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.116 Apixaban + Strong CYP3A4/P-gp Inhibitor Risk
-`safety/apixaban_cyp3a4_checker.py` flags **Apixaban + Strong CYP3A4/P-gp** pairs. Apixaban is a CYP3A4/P-gp substrate; strong inhibitors (ketoconazole, itraconazole, ritonavir) raise exposure and bleeding risk. Distinct from dabigatran P-gp and DOAC inducer checkers.
-
-Every unique primary x partner pair across separate medication entries yields a `ApixabanCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/APIXABAN_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.117 Pimozide + Strong CYP3A4 Inhibitor Risk
-`safety/pimozide_cyp3a4_checker.py` flags **Pimozide + Strong CYP3A4** pairs. Pimozide is a CYP3A4 substrate with QT risk; strong CYP3A4 inhibitors are contraindicated (boxed-warning territory). Distinct from generic QT and quetiapine CYP3A4 checkers.
-
-Every unique primary x partner pair across separate medication entries yields a `PimozideCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/PIMOZIDE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.118 Ergotamine / DHE + Strong CYP3A4 Inhibitor Risk
-`safety/ergotamine_cyp3a4_checker.py` flags **Ergotamine + Strong CYP3A4** pairs. Ergot alkaloids are CYP3A4 substrates; strong inhibitors can cause ergot toxicity/vasospasm (contraindicated). Distinct from other CYP3A4 exposure checkers.
-
-Every unique primary x partner pair across separate medication entries yields a `ErgotamineCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/ERGOTAMINE_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.119 Rifampin + Oral Contraceptive Efficacy Risk
-`safety/rifampin_oc_checker.py` flags **rifampin-class agents** (rifampin, rifampicin, Rifadin, Rimactane) co-prescribed with **oral contraceptives** (ethinylestradiol, levonorgestrel, norethindrone, desogestrel). Rifampin is a potent CYP3A4 inducer that dramatically reduces oral contraceptive efficacy, creating contraceptive failure risk. Alternative or additional contraception should be recommended when co-prescribed.
-
-Every unique rifampin × oral contraceptive pair across separate medication entries yields a `RifampinOcRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/RIFAMPIN_OC_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.120 Phenytoin + Fluconazole CYP2C9 Inhibition Risk
-`safety/phenytoin_fluconazole_checker.py` flags **phenytoin-class agents** (phenytoin, Dilantin, Phenytek, fosphenytoin, Cerebyx) co-prescribed with **fluconazole** (fluconazole, Diflucan). Fluconazole inhibits CYP2C9 and can increase phenytoin serum concentrations, raising toxicity risk (nystagmus, ataxia, seizures). Distinct from warfarin-azole and other CYP2C9 interaction checkers.
-
-Every unique phenytoin × fluconazole pair across separate medication entries yields a `PhenytoinFluconazoleRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/PHENYTOIN_FLUCONAZOLE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.121 Aminoglycoside + Vancomycin Additive Nephrotoxicity / Ototoxicity Risk
-`safety/gentamicin_vancomycin_checker.py` flags **aminoglycoside agents** (gentamicin, tobramycin, amikacin, Garamycin, TOBI) co-prescribed with **vancomycin** (vancomycin, Vancocin). Combining an aminoglycoside with vancomycin produces additive nephrotoxicity and ototoxicity; enhanced renal monitoring is required. Distinct from generic renal-dose and antibiotic-duration checkers.
-
-Every unique aminoglycoside × vancomycin pair across separate medication entries yields a `GentamicinVancomycinRisk` record with both medication names, canonical agents, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/GENTAMICIN_VANCOMYCIN_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
-
-
-### 3.281 HasBledSerialDelta Panel
-`HasBledSerialDeltaPanel` computes an advisory score (MDCalc / HAS-BLED serial delta-trend panel). Every call
-yields a `HasBledSerialDeltaRisk` with score, band, positive factors, severity, and
-rationale. RESEARCH USE ONLY — never modifies medications.
-
-### 3.282 GraceSerialDelta Panel
-`GraceSerialDeltaPanel` computes an advisory score (MDCalc / GRACE ACS serial delta-trend panel). Every call
-yields a `GraceSerialDeltaRisk` with score, band, positive factors, severity, and
-rationale. RESEARCH USE ONLY — never modifies medications.
-
 
 ## 9. MCP Server (Model Context Protocol) Safety Model
 
@@ -3324,6 +2311,8 @@ clinician. See `docs/guides/MCP_SERVER_GUIDE.md`.
 A fifth tool, `screen_trial_eligibility`, pre-screens clinical-trial eligibility with the same FHIR
 normalisation, disclaimer, output screening and audit log; its additional constraints are in §11.
 
+---
+
 ## 10. CDS Hooks Service Safety Model
 
 `/cds-services` (`src/medagent/cds_hooks/`, `src/medagent/api/cds_hooks.py`) lets an EHR order
@@ -3390,6 +2379,8 @@ applies. The following constraints are enforced in code:
 
 Pregnancy, lactation and hepatic dosing are never evaluated by this service (those statuses are not
 derived from FHIR), and medication matching is name-based. See `docs/guides/CDS_HOOKS_GUIDE.md`.
+
+---
 
 ## 11. Clinical-Trial Eligibility Pre-Screening Safety Model
 
@@ -3520,6 +2511,8 @@ constraints are enforced in code:
 
 See `docs/guides/CLINICAL_CALCULATORS_GUIDE.md`.
 
+---
+
 ## 14. Calculators from FHIR Data Safety Model
 
 `src/medagent/calculators/fhir_inputs.py` fills the §13 calculators from one patient's FHIR R4
@@ -3580,6 +2573,8 @@ code:
   unknown calculator a 404, invalid arguments, overrides or FHIR data a 422, never a 500.
 
 See `docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md`.
+
+---
 
 ## 15. Medication Reconciliation Safety Model
 
