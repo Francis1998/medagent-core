@@ -309,6 +309,19 @@ def test_a_result_just_before_the_period_is_still_compared_with() -> None:
     assert "only compared with" in result["results"][0]["detail"]
 
 
+def test_criteria_met_just_before_the_period_block_not_met() -> None:
+    data = bundle(
+        cr(1.0, "2026-12-16T08:00:00Z"),
+        cr(2.0, "2026-12-17T08:00:00Z"),
+        cr(1.2, "2026-12-18T08:00:00Z"),
+        cr(1.2, "2026-12-19T08:00:00Z"),
+    )
+    assert verdict(review(data, 1.0)) == ("criteria_met", 2)
+    result = review(data, 1.0, lookback_days=2)
+    assert verdict(result) == OPEN
+    assert any("lookback_days" in reason for reason in result["kdigo_aki"]["reasons"])
+
+
 @pytest.mark.parametrize("second", ["2026-12-02", "2026-12-04", "2026-12-06"])
 def test_dates_without_a_time_do_not_prove_a_window(second: str) -> None:
     """1 December at UTC+14 to the end of 6 December at UTC-12 is 170 hours."""

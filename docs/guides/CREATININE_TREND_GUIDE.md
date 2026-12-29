@@ -184,7 +184,7 @@ How the text is applied:
 
 `criteria_not_met` needs all of these:
 
-1. No reviewed result meets the criteria.
+1. No reviewed result meets the criteria, and none from the 7 days before the period does.
 2. You supplied `baseline_creatinine`. Without it, a creatinine that is already raised, or only
    falls, looks the same as a normal one (cases F and H of the guideline's Table 7).
 3. The latest result has an earlier usable result within the 48 hours before it.

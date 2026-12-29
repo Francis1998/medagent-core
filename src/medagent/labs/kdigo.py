@@ -281,6 +281,11 @@ def review_aki(
     if highest == 3:
         return AkiReview(record, supplied, assessments, ())
     reasons = []
+    if any(item.stage > highest for item in every):
+        reasons.append(
+            "a result from the 7 days before the reviewed period reached a higher stage; use a "
+            "larger lookback_days"
+        )
     if assessments:
         reasons += _unanchored(assessments, supplied)
         reasons += [
