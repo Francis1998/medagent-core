@@ -72,6 +72,10 @@ def test_k_outside_the_number_of_scores_is_an_error(k: int) -> None:
         worst_at_k([0.1, 0.2, 0.3], k)
 
 
+def test_extreme_scores_do_not_overflow() -> None:
+    assert worst_at_k([-1e308, 1.0, 1.0, 1.0], 2) == pytest.approx(-5e307)
+
+
 def test_worked_example_matches_the_hand_calculation() -> None:
     result = worst_at_k_report(RUNS)
     assert [point.score for point in result.curve] == [0.715, 0.5675, 0.445, 0.335, 0.225]
@@ -368,3 +372,14 @@ def test_a_floor_equal_to_the_exact_score_passes(tmp_path: Path) -> None:
     paths = _runs(tmp_path, rubrics, [{"a": "good"}, {"a": "good x"}])
     gate = ["--min-worst-at-k", "2=0.3333333333333333"]
     assert main(["worst-at-k", *map(str, paths), *gate]) == 0
+
+
+def test_very_negative_scores_do_not_loosen_the_gate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rubrics = {"a": [_rule("good", 1e-16), _rule("bad", -1)]}
+    args = ["worst-at-k", *map(str, _runs(tmp_path, rubrics, [{"a": "bad"}, {"a": "bad x"}]))]
+    capsys.readouterr()
+    for floor in ("1", "1e-16"):
+        assert main([*args, "--min-worst-at-k", f"2={floor}"]) == 1
+    assert main([*args, "--min-worst-at-k", "2=0"]) == 0

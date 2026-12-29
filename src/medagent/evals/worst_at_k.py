@@ -67,11 +67,14 @@ def worst_at_k(scores: Sequence[float], k: int) -> float:
     """
     if not 1 <= k <= len(scores):
         raise ValueError("k must be between 1 and the number of scores")
-    ordered = sorted(scores)
-    counted = zip(ordered, _counts(len(scores), k), strict=True)
-    value = math.fsum(score * count for score, count in counted) / math.comb(len(scores), k)
-    # An average of minima lies within the scores. Rounding must not move equal scores apart.
-    return min(max(value, ordered[0]), ordered[-1])
+    # Integer arithmetic: exact until the final division, and no intermediate overflow.
+    ratios = [score.as_integer_ratio() for score in sorted(scores)]
+    scale = math.lcm(*(denominator for _, denominator in ratios))
+    total = sum(
+        numerator * (scale // denominator) * count
+        for (numerator, denominator), count in zip(ratios, _counts(len(scores), k), strict=True)
+    )
+    return total / (scale * math.comb(len(scores), k))
 
 
 class _Grade(_Fields):
@@ -314,9 +317,13 @@ class WorstAtKReport:
         return self.curve[k - 1]
 
     def reaches(self, k: int, floor: float) -> bool:
-        """Whether the worst-at-``k`` score is at least ``floor``, up to float rounding error."""
-        largest = max(1.0, *(abs(example.worst) for example in self.examples))
-        return self.at(k).score >= floor - 8 * _EPSILON * largest
+        """Whether the worst-at-``k`` score is at least ``floor``, up to float rounding error.
+
+        No score exceeds 1, so when the mean is close to a floor in [0, 1] the negative scores
+        cannot outweigh the positive ones and the rounding error is a few epsilon at most.
+        """
+        point = self.at(k)
+        return point.score >= floor or point.mean_unclipped >= floor - 8 * _EPSILON
 
     def _notes(self) -> list[str]:
         coverage = self.graded_positive_points_coverage
