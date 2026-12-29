@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import fmean
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -97,18 +97,22 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def _read(path: Path) -> _Report:
+_ReportT = TypeVar("_ReportT", bound=_Report)
+
+
+def read_report(path: Path, model: type[_ReportT]) -> _ReportT:
+    """Load a saved report as ``model``, refusing ambiguous, invalid or incompatible files."""
     try:
         data = json.loads(path.read_text("utf-8"), object_pairs_hook=_unique_fields)
-        report = _Report.model_validate(data)
+        report = model.model_validate(data)
     except OSError:
         raise EvalConfigError(f"cannot read report: {path}") from None
     except (ValueError, RecursionError):
         raise EvalConfigError(f"invalid rubric report: {path}") from None
     if report.report_version != REPORT_VERSION:
-        raise EvalConfigError("unsupported rubric report version")
+        raise EvalConfigError(f"unsupported rubric report version: {path}")
     if report.scoring.grader != RULE_GRADER or report.scoring.formula != FORMULA:
-        raise EvalConfigError("incompatible grader or scoring formula")
+        raise EvalConfigError(f"incompatible grader or scoring formula: {path}")
     return report
 
 
@@ -172,8 +176,8 @@ class Comparison:
 
 def compare_reports(baseline: ResponseSource, candidate: ResponseSource) -> Comparison:
     """Compare saved configurations by prompt ID. Never impute a missing or null score."""
-    old = _read(baseline.path)
-    new = old if candidate.path == baseline.path else _read(candidate.path)
+    old = read_report(baseline.path, _Report)
+    new = old if candidate.path == baseline.path else read_report(candidate.path, _Report)
     if old.dataset != new.dataset:
         raise EvalConfigError("dataset SHA-256 or counts differ")
     base, trial = old.select(baseline.label), new.select(candidate.label)
