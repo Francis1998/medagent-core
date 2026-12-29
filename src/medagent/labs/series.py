@@ -331,7 +331,12 @@ def _unread(bundle: Mapping[str, Any], record: PatientRecord) -> tuple[str, ...]
     entries = bundle.get("entry", [])
     found = []
     total = bundle.get("total")
-    if record.paginated or (isinstance(total, int) and total > len(entries)):
+    matches = sum(
+        not isinstance(search := entry.get("search"), dict)
+        or search.get("mode") not in ("include", "outcome")
+        for entry in entries
+    )
+    if record.paginated or (isinstance(total, int) and total > matches):
         found.append("the bundle is one page of a larger result, so results may be missing")
     empty = sum(not entry.get("resource") for entry in entries)
     if empty:

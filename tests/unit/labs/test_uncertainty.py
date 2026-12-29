@@ -145,6 +145,7 @@ def test_histories_and_deletions_are_refused(change: dict[str, Any]) -> None:
     [
         {"link": [{"relation": "next", "url": "https://fhir.example/next"}]},
         {"total": 40},
+        {"total": 4, "entry": [{"resource": STEADY[0], "search": {"mode": "include"}}] * 2},
         {"entry": [{"fullUrl": "https://fhir.example/Observation/9"}]},
         {"entry": [{"resource": {"resourceType": "OperationOutcome"}}]},
         {"entry": [{"resource": {"resourceType": "DiagnosticReport", "contained": [STEADY[0]]}}]},
@@ -276,6 +277,15 @@ def test_without_a_supplied_baseline_nothing_is_not_met(values: tuple[float, ...
     result = review(bundle(*results))
     assert verdict(result) == OPEN
     assert any("no baseline" in reason for reason in result["kdigo_aki"]["reasons"])
+
+
+def test_a_result_below_the_supplied_baseline_blocks_not_met() -> None:
+    """1.0 to 1.7 in 5 days is 1.7 times the lowest result, but 0.85 times a baseline of 2.0."""
+    first, later = cr(1.0, "2026-12-04T08:00:00Z"), cr(1.7, D8)
+    result = review(bundle(first, later, cr(1.7, D9)), 2.0)
+    assert verdict(result) == OPEN
+    assert any("below the supplied baseline" in text for text in result["kdigo_aki"]["reasons"])
+    assert verdict(review(bundle(first, later, cr(1.7, D9)), 1.1)) == ("criteria_met", 1)
 
 
 def test_a_raised_first_result_blocks_not_met() -> None:

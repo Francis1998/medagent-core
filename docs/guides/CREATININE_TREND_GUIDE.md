@@ -185,8 +185,10 @@ How the text is applied:
 3. The latest result has an earlier usable result within the 48 hours before it.
 4. Every other result has one too, or is less than 0.3 mg/dL above the baseline. Otherwise it may
    have risen within 48 hours without a sample to show it.
-5. Nothing was skipped except exact repeats.
-6. The Bundle is complete: no `next` or `previous` link, no `total` above the number of entries, no
+5. No result contradicts the baseline: none reaches 1.5 times a result of the 7 days before it that is
+   below the supplied baseline.
+6. Nothing was skipped except exact repeats.
+7. The Bundle is complete: no `next` or `previous` link, no `total` above the number of matches, no
    entry without a resource, no `OperationOutcome`, and no Observation inside another resource.
 
 If any of these fails, the answer is `insufficient_data` and `reasons` says which. **Even
@@ -216,7 +218,8 @@ If any of these fails, the answer is `insufficient_data` and `reasons` says whic
 
 This is shortened; the full schema is in `/docs` and in
 [`src/medagent/labs/schema.py`](../../src/medagent/labs/schema.py). `highest` is the first result
-that reached the highest stage. `value` and `unit` are what was recorded; `converted_value` and
+that reached the highest stage. `assessments` holds the answer for each result on its own; the first
+one is often `insufficient_data` there because nothing precedes it. `value` and `unit` are what was recorded; `converted_value` and
 `value_mg_dl` are for display only.
 
 ## MCP
@@ -247,6 +250,7 @@ plus a text summary. See the [MCP Server Guide](MCP_SERVER_GUIDE.md) for connect
   Recorded values are compared as they are; the rounding a laboratory applied is not modelled.
 - A creatinine under a LOINC code outside the two read and the seven recognised as blood creatinine
   (`21232-4`, `35203-9`, `38483-4`, `59826-8`, `77140-2`, `96590-5`, `101475-2`) is not noticed.
+- Results that a DiagnosticReport refers to but that are not in the Bundle are not noticed.
 - Python callers who pass plain floats get the shortest decimal that prints the float. Use
   `RecordedFloat` as above to keep the digits of the JSON text.
 - `LabTrendAlertBridge` in `medagent.safety` is older and separate: it takes hand-entered values,

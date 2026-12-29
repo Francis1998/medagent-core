@@ -68,6 +68,10 @@ _SCOPE = (
     "Creatinine criteria only; urine output and dialysis were not assessed, so this does not "
     "rule acute kidney injury in or out."
 )
+_LOWER_THAN_BASELINE = (
+    "a result from the 7 days before is below the supplied baseline, and against it the stage "
+    "would be higher"
+)
 _NO_BASELINE = "no baseline was supplied, and the usual creatinine may be lower than any result"
 
 
@@ -87,6 +91,8 @@ class Assessment:
     """One creatinine result against the results before it.
 
     ``possible_stage`` is the highest stage that the open questions in ``reasons`` allow.
+    ``stage_from_lowest`` uses the lowest result of the 7 days before as the baseline: when it
+    is higher than ``stage``, the results contradict the supplied baseline.
     """
 
     point: Point
@@ -95,6 +101,7 @@ class Assessment:
     baseline: Baseline | None
     rise_from: Point | None
     compared_within_48_hours: bool
+    stage_from_lowest: int
     reasons: tuple[str, ...]
 
     @property
@@ -131,11 +138,12 @@ def _assess(index: int, series: Series, supplied: Baseline | None) -> Assessment
     recent = [p for p in before if point.at - p.at <= RISE_WINDOW]
     risen = [p for p in recent if rose(point.value, point.in_umol, p)]
     rise_from = min(risen, key=lambda p: p.value, default=None)
+    low = min(before, key=lambda p: p.value, default=None)
     baseline = supplied
-    if supplied is None and before:
-        low = min(before, key=lambda p: p.value)
+    if supplied is None and low is not None:
         baseline = Baseline(low.value, low.recorded, low.source.unit_label, low.in_umol, low)
     stage = _stage(point.value, bool(risen), baseline.value if baseline else None)
+    from_lowest = _stage(point.value, bool(risen), low.value if low else None)
 
     reasons = []
     if supplied is None:
@@ -156,6 +164,9 @@ def _assess(index: int, series: Series, supplied: Baseline | None) -> Assessment
         possible = 3
     else:
         possible = _stage(point.value, True, supplied.value) if reasons else stage
+        if from_lowest > stage:
+            possible = max(possible, from_lowest)
+            reasons.append(_LOWER_THAN_BASELINE)
     return Assessment(
         point,
         stage,
@@ -163,6 +174,7 @@ def _assess(index: int, series: Series, supplied: Baseline | None) -> Assessment
         baseline,
         rise_from,
         bool(recent),
+        from_lowest,
         tuple(reasons) if possible > stage else (),
     )
 
@@ -269,6 +281,8 @@ def review_aki(
     reasons = []
     if assessments:
         reasons += _unanchored(assessments, supplied)
+        if any(item.stage_from_lowest > highest for item in assessments):
+            reasons.append(_LOWER_THAN_BASELINE)
     else:
         reasons.append("no usable serum or plasma creatinine result is in the reviewed period")
     hidden = sum(item.may_hide_result for item in series.skipped)

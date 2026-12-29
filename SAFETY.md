@@ -3653,7 +3653,8 @@ through `POST /labs/creatinine-trend` (`src/medagent/api/labs.py`) and the read-
   no treatment advice and never says that a patient is well; every response, MCP summary and tool
   error carries the mandatory disclaimer (§3.1).
 - **Doubt is never a negative.** `criteria_not_met` needs a supplied baseline, an earlier result
-  within 48 hours of the latest one, a complete Bundle and no skipped reading except exact repeats.
+  within 48 hours of the latest one, no result that contradicts the baseline, a complete Bundle and
+  no skipped reading except exact repeats.
   Anything else is `insufficient_data` with reasons, and every answer states that urine output and
   dialysis were not assessed.
 - **Withdrawn and contradicting results are not used.** All versions of an Observation are compared
