@@ -54,7 +54,7 @@ medagent.
 | `parse_fhir_bundle` | FHIR R4 Bundle for **one** patient → de-identified context (HMAC-hashed patient id, age, sex, current medications, allergies, labs, vitals) and a `screening_input` object to pass straight to `screen_medications` (validated against its limits). | `bundle`; optional `include_proposed` |
 | `list_safety_controls` | Catalogue of the hard constraints (SAFETY.md §3.1–3.8) and every check the tools run, with SAFETY.md sections and required inputs. | optional `category`, `query` |
 | `reconcile_medications` | Research-only medication reconciliation: a pre-admission history vs admission / transfer / discharge orders (plain lists, or a FHIR R4 Bundle: MedicationStatement = history, MedicationRequest = orders). Every discrepancy (omission, new medication, dose / frequency / route / formulation change, therapeutic duplication or substitution, unverifiable) gets a stable id, an explanation and a severity hint and stays `unresolved` until a clinician decision is sent back; the proposed list is screened with `screen_medications`. See the [medication reconciliation guide](MEDICATION_RECONCILIATION_GUIDE.md). | `history` + `orders`, or `bundle`; optional `decisions`, `patient`, `transition`, `patient_ref`, `safety_screen`, `include_interactions` |
-| `review_lab_trends` | Research-only review of repeated labs: one series per analyte from a FHIR R4 Bundle, KDIGO 2012 creatinine criteria, and the last change against a cited reference change value. | `bundle` |
+| `review_creatinine_trend` | Research-only KDIGO 2012 creatinine criteria on the repeated results in a FHIR R4 Bundle, with a reason for every reading that was not used. | `bundle` |
 | `list_calculators` | Catalogue of the 13 audited clinical calculators (CURB-65, CHA2DS2-VASc, HAS-BLED, HEART, Wells PE, PERC, qSOFA, NEWS2, MELD-Na, Child-Pugh, GCS, Centor/McIsaac, CKD-EPI 2021) with each input's type, unit, accepted units, range and choices, the bands and the citation. See the [clinical calculators guide](CLINICAL_CALCULATORS_GUIDE.md). | optional `category`, `calculator_id` |
 | `run_calculator` | Computes one calculator from raw values with units; returns the score, every criterion's points and the rule that fired, the published band, citations, limitations and the disclaimer. Missing or out-of-range inputs are errors, never assumed absent. | `calculator_id`, `inputs` |
 | `calculate_from_fhir` | Fills one calculator's inputs from a patient's FHIR R4 Bundle (age at `as_of`, sex, LOINC-coded labs and vital signs in lookback windows with unit conversion, SNOMED CT / ICD-10-CM Conditions, current medications) and computes it when complete; every input reports its provenance or why it is `missing` / `needs_clinician_input`; clinician inputs are never inferred and come in `overrides`. See the [FHIR calculator inputs guide](FHIR_CALCULATOR_INPUTS_GUIDE.md). | `calculator_id`, `bundle`; optional `as_of`, `overrides`, `lookback_hours`, `problem_list_complete`, `patient_ref` |
@@ -501,15 +501,14 @@ Every field, rule and real output is in the
 
 returns one `dose_change` discrepancy (`10 mg` → `20 mg`, 2x) with status `incomplete`.
 
-### `review_lab_trends`
+### `review_creatinine_trend`
 
-Reviews one patient's repeated lab results. Arguments: `bundle` (required), `as_of`,
-`lookback_days` (default 90), `analytes`, `baseline_creatinine`, `analytical_cv_percent`,
-`patient_ref`. The result has one series per analyte with provenance and skipped readings, the KDIGO
-2012 creatinine review and the last change of each analyte. Urine output and dialysis are not
-assessed, and a question the data cannot answer is `insufficient_data`; do not present
-`criteria_not_met` as "no kidney injury". Full reference:
-[LAB_TRENDS_GUIDE.md](LAB_TRENDS_GUIDE.md).
+Applies the KDIGO 2012 creatinine criteria for acute kidney injury to one patient's repeated serum
+creatinine results. Arguments: `bundle` (required, with the Patient resource), `as_of`,
+`lookback_days` (default 90), `baseline_creatinine` and `patient_ref`. Urine output and dialysis are
+not assessed. `insufficient_data` means the data leaves the question open and `reasons` says why;
+`criteria_not_met` needs a supplied baseline. Do not present either as "no kidney injury". Full
+reference: [CREATININE_TREND_GUIDE.md](CREATININE_TREND_GUIDE.md).
 
 ### `screen_trial_eligibility`
 

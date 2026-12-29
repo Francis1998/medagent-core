@@ -3643,31 +3643,35 @@ reconciliation SOP and the AHRQ MATCH toolkit. The following constraints are enf
 
 See `docs/guides/MEDICATION_RECONCILIATION_GUIDE.md`.
 
-## 16. Lab Trends Safety Model
+## 16. Creatinine Trend Safety Model
 
-`src/medagent/labs/` reviews one patient's repeated lab results through `POST /labs/trends`
-(`src/medagent/api/labs.py`) and the read-only MCP tool `review_lab_trends` (§9). The following
-constraints are enforced in code:
+`src/medagent/labs/` applies the KDIGO 2012 creatinine criteria to one patient's repeated results
+through `POST /labs/creatinine-trend` (`src/medagent/api/labs.py`) and the read-only MCP tool
+`review_creatinine_trend` (§9). The following constraints are enforced in code:
 
 - **Describes, never diagnoses.** The result says which published criteria the numbers meet. It holds
   no treatment advice and never says that a patient is well; every response, MCP summary and tool
   error carries the mandatory disclaimer (§3.1).
-- **Never "no AKI".** The creatinine review answers `criteria_met`, `criteria_not_met` or
-  `insufficient_data`, and every answer states that urine output and dialysis were not assessed.
-  `criteria_not_met` needs an earlier result within 48 hours, a baseline, no skipped reading that
-  could hide a value, a complete bundle and no fall that suggests an earlier injury.
-- **Dates stay uncertain.** A date without a time never proves the 48-hour window or the order of two
-  results on one day. `issued` (the release time) is never used as the collection time.
-- **Exact thresholds.** Comparisons use decimals without rounding, whatever the caller's decimal
-  context, and printed numbers are never rounded across a cut-off shown beside them.
-- **Only cited figures.** Reference change values exist for creatinine and, with the caller's
-  analytical variation, HbA1c. Other analytes get plain change only.
+- **Doubt is never a negative.** `criteria_not_met` needs a supplied baseline, an earlier result
+  within 48 hours of the latest one, a complete Bundle and no skipped reading except exact repeats.
+  Anything else is `insufficient_data` with reasons, and every answer states that urine output and
+  dialysis were not assessed.
+- **Withdrawn and contradicting results are not used.** All versions of an Observation are compared
+  first: if one is `entered-in-error` or they differ, none is staged. Different values at one instant
+  are all set aside.
+- **One person.** A Bundle without an identified Patient, or with a result that refers to someone
+  else, is refused. So are history Bundles and deletions.
+- **Dates stay uncertain.** A date without a time is never compared. `issued` (the release time) is
+  never used as the collection time.
+- **Exact thresholds.** Comparisons use decimals without rounding, on the digits written in the JSON.
+  A number that a 64-bit float cannot hold is not used. Printed numbers are never rounded across a
+  cut-off shown beside them.
 - **PII (§3.5).** Bundles go through the same path as §14: one patient, scope enforcement, a hashed
   patient id and de-identified text. Collection dates on a possible birth date are withheld. Repeats
-  are recognised by the raw `fullUrl` or id, which is never returned or logged.
-- **Audit (§5).** One `lab_trends_audit` row per HTTP call with hashes and counts: no result, unit,
-  collection time, status or stage. Logs hold counts only.
-- **Bounded input.** 8 MiB bodies, 5,000 entries and 500 results per analyte in the period; malformed
-  JSON is a 400 and invalid arguments or FHIR data a 422, never a 500.
+  are recognised by the raw `fullUrl` or id, which is never logged.
+- **Audit (§5).** One `creatinine_trend_audit` row per HTTP call with hashes and counts: no result,
+  unit, collection time, status or stage. Logs hold counts only.
+- **Bounded input.** 8 MiB bodies, 5,000 entries and 500 creatinine readings, counted before any
+  comparison; malformed JSON is a 400 and invalid arguments or FHIR data a 422, never a 500.
 
-See `docs/guides/LAB_TRENDS_GUIDE.md`.
+See `docs/guides/CREATININE_TREND_GUIDE.md`.

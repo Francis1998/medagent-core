@@ -227,7 +227,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | Rubric evaluation (HealthBench-style) | Grade free-text answers against physician-style rubrics (positive and negative points, `axis:` / `theme:` tags; HealthBench JSONL loads unchanged): deterministic offline checks for emergency escalation, dose directives, disclaimers, referrals and clarifying questions; ungraded criteria disclosed, never guessed; per-axis and per-theme scores with a seeded bootstrap CI; JSON + Markdown reports and a `--fail-under` CI gate | `src/medagent/evals/` | [Rubric evaluation guide](docs/guides/RUBRIC_EVAL_GUIDE.md) |
 | Clinical calculators (research only) | 13 audited calculators — CURB-65, CHA2DS2-VASc, HAS-BLED, HEART, Wells PE, PERC, qSOFA, NEWS2, MELD-Na, Child-Pugh, GCS, Centor/McIsaac, race-free CKD-EPI 2021 eGFR — from raw values with units (mg/dL or µmol/L, mmol/L urea or BUN mg/dL, °C or °F) and physiological ranges; each criterion's points and the rule that fired, the published band, DOI/PMID and limitations; missing inputs are errors, never "absent"; `GET/POST /calculators` and MCP `list_calculators` / `run_calculator` | `src/medagent/calculators/`, `src/medagent/api/calculators.py` | [Clinical calculators guide](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) |
 | Calculators from FHIR R4 data (research only) | Fill the 13 calculators from one patient's FHIR R4 bundle: age from `Patient.birthDate` at `as_of`, sex from `Patient.gender`, labs and vital signs from LOINC-coded Observations (final/amended/corrected only, lookback windows, unit conversion, comparators and `dataAbsentReason` excluded), history from SNOMED CT / ICD-10-CM Conditions, current medications; provenance for every input and excluded values with reasons; clinician-judgement inputs never inferred, labelled overrides, no score while incomplete; `POST /calculators/{id}/from-fhir`, `POST /calculators/from-fhir` and MCP `calculate_from_fhir` / `check_calculator_readiness` | `src/medagent/calculators/fhir_inputs.py`, `src/medagent/calculators/fhir_mapping.py` | [FHIR calculator inputs guide](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) |
-| Lab trends (research only) | One time series per analyte from a FHIR R4 bundle (creatinine, potassium, sodium, hemoglobin, platelets, ALT, HbA1c) with a reason for every skipped reading; KDIGO 2012 creatinine criteria for acute kidney injury with `insufficient_data` when the data cannot answer; last change against a cited reference change value for creatinine and HbA1c | `src/medagent/labs/` | [Lab trends guide](docs/guides/LAB_TRENDS_GUIDE.md) |
+| Creatinine trend (research only) | KDIGO 2012 serum-creatinine criteria for acute kidney injury applied to the repeated results in a FHIR R4 bundle, with a reason for every reading that was not used; `insufficient_data` instead of "not met" whenever a skipped, withdrawn, contradicting or undated reading, a missing baseline or an incomplete bundle leaves the answer open | `src/medagent/labs/` | [Creatinine trend guide](docs/guides/CREATININE_TREND_GUIDE.md) |
 | Medication reconciliation (research only) | Pre-admission history vs admission / transfer / discharge orders (plain JSON or FHIR R4: MedicationStatement vs MedicationRequest with status, intent and `doNotPerform`); unit (`1 g` = `1000 mg`), frequency (`BID` = `q12h`), route, PRN and formulation normalisation; omission, new medication, dose / frequency / route / formulation change, therapeutic duplication and substitution, unverifiable; a clinician decision per discrepancy (intentional + reason, unintentional + resume/adjust/stop, needs clarification), nothing auto-resolved; the proposed list screened with `screen_medications`; `POST /medication-reconciliation` and MCP `reconcile_medications`, audited | `src/medagent/medrec/`, `src/medagent/api/medrec.py` | [Medication reconciliation guide](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md) |
 | Durable audit log | Every completed `/analyze` run persisted; MCP tool calls audited with `--audit-log`; CDS Hooks calls, cards and feedback, HTTP trial pre-screens and medication reconciliations, recorded with hashes, ids and codes only; failures logged without clinical parameters | `src/medagent/agent/audit.py`, `src/medagent/trials/audit.py`, `src/medagent/medrec/audit.py` | [SAFETY.md](SAFETY.md) |
 | Privacy and scope | De-identification at INTAKE, before retrieval or any LLM call (sanitised narrative fields, HMAC-hashed patient IDs); the same sanitiser in the FHIR parser, MCP tools and CDS Hooks service; scope enforcement on queries | `src/medagent/safety/pii_hasher.py`, `src/medagent/safety/scope_enforcer.py` | [SAFETY.md](SAFETY.md) |
@@ -246,7 +246,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | [docs/guides/RUBRIC_EVAL_GUIDE.md](docs/guides/RUBRIC_EVAL_GUIDE.md) | HealthBench-style rubric evaluation of free-text answers: dataset and check-spec format, scoring formula with a worked example, CLI and report reference, comparing model configurations, limits |
 | [docs/guides/CLINICAL_CALCULATORS_GUIDE.md](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) | Research-only clinical calculators: catalogue, units and validation, HTTP and MCP reference, how an LLM agent should call them, audit results and limits |
 | [docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) | Running the calculators from FHIR R4 data: every LOINC, SNOMED CT and ICD-10-CM code used, status, window, unit and absence rules, overrides, HTTP and MCP reference, provenance format, safety and limits |
-| [docs/guides/LAB_TRENDS_GUIDE.md](docs/guides/LAB_TRENDS_GUIDE.md) | Research-only review of repeated lab results: which results are used, KDIGO creatinine staging, reference change values and their sources, HTTP and MCP reference, limits |
+| [docs/guides/CREATININE_TREND_GUIDE.md](docs/guides/CREATININE_TREND_GUIDE.md) | Research-only review of repeated creatinine results: which results are used, the KDIGO criteria with their source, when the answer is "not met", HTTP and MCP reference, limits |
 | [docs/guides/MEDICATION_RECONCILIATION_GUIDE.md](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md) | Research-only medication reconciliation: discrepancy types, clinician decisions, FHIR conventions, HTTP and MCP reference, audit, safety and limits |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | State machine, retrieval, routing, MCP, CDS Hooks, trial pre-screening, FHIR calculator inputs and medication reconciliation design |
 | [SAFETY.md](SAFETY.md) | Every hard control, regulatory status and escalation policy |
@@ -596,17 +596,18 @@ out-of-range inputs `422` naming the input but never echoing its value. The MCP 
 recommendation. See the [clinical calculators guide](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) and
 the [FHIR calculator inputs guide](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md).
 
-### `POST /labs/trends` — Repeated lab results over time (research only)
+### `POST /labs/creatinine-trend` — Repeated creatinine results (research only)
 
-![medagent lab trends: a real curl and MCP session building one series per analyte and staging creatinine by the KDIGO criteria](assets/lab_trends_demo.gif)
+![medagent creatinine trend: a real curl and MCP session applying the KDIGO creatinine criteria and refusing to decide from dates without a time](assets/creatinine_trend_demo.gif)
 
-Send a FHIR R4 `bundle`, plus optional `as_of`, `lookback_days`, `analytes`,
-`baseline_creatinine`, `analytical_cv_percent` and `patient_ref`. The response holds one series per
-analyte with provenance and skipped readings, the KDIGO creatinine review (`criteria_met`,
-`criteria_not_met` or `insufficient_data`; urine output and dialysis are not assessed) and the last
-change. Errors are `400`, `413` and `422` as for the other FHIR endpoints. The MCP tool
-`review_lab_trends` returns the same object. Never a diagnosis or a treatment recommendation. See
-the [lab trends guide](docs/guides/LAB_TRENDS_GUIDE.md).
+Send a FHIR R4 `bundle` with one Patient, plus optional `as_of`, `lookback_days`,
+`baseline_creatinine` and `patient_ref`. The response applies the KDIGO 2012 serum-creatinine
+criteria for acute kidney injury: `criteria_met` with a stage, `criteria_not_met` (only with a
+supplied baseline and no open question) or `insufficient_data` with reasons. It lists every result
+with its source and every reading that was not used. Urine output and dialysis are not assessed.
+Errors are `400`, `413` and `422` as for the other FHIR endpoints. The MCP tool
+`review_creatinine_trend` returns the same object. Never a diagnosis or a treatment recommendation.
+See the [creatinine trend guide](docs/guides/CREATININE_TREND_GUIDE.md).
 
 ### `POST /medication-reconciliation` — Medication reconciliation (research only)
 
