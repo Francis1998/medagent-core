@@ -40,12 +40,16 @@ _LABEL_PRODUCTS = {
     "PPSV23": re.compile(r"\bpp?s?v[\s-]*23\b|\b23[\s-]*val(?:ent)?\b|pneumovax"),
 }
 _LABEL_BRANDS = {"vaxneuvance": "PCV15", "capvaxive": "PCV21"}
-# Words that leave open whether the dose was given: "PCV20 declined", "PCV20 due".
-_DOUBT = re.compile(
-    r"\b(?:no|not|never|none|without|den(?:y|ied|ies)|declin\w*|refus\w*|defer\w*|allerg\w*"
-    r"|contraindicat\w*|(?:over)?due|needs?|recommend\w*|eligib\w*|ordered|scheduled|planned"
-    r"|offered)\b"
+# Wordings that leave open whether the dose was given: anywhere in the label, in the part that names
+# the vaccine, or before the name in that part. "No adverse reaction" is not one of them.
+_NOT_GIVEN = re.compile(
+    r"\b(?:declin|refus|defer|contraindicat)|[:?=-] ?(?:no|none|never)(?=$|[;,.])"
+    r"|(?:\bnot|\bnever|n't) (?:\w+ ){0,2}(?:given|done|administered|receiv|taken|indicated|needed)"
 )
+_PENDING = re.compile(
+    r"\b(?:(?:over)?due(?! to)|needs?|recommend\w*|eligib\w*|ordered|scheduled|planned|offered)\b"
+)
+_DENIED_BEFORE = re.compile(r"\b(?:no|not|never|without|den(?:y|ied|ies)|allerg\w*)\b")
 
 _ANY_PCV = "Give 1 dose of PCV15, PCV20 or PCV21"
 _PCV20_OR_21 = "Give 1 dose of PCV20 or PCV21"
@@ -66,12 +70,18 @@ class Dose(NamedTuple):
 
 
 class PneumococcalAssessment(NamedTuple):
-    """Outcome for one patient."""
+    """Outcome for one patient; the next dose is due on a day from ``due_from`` to ``due_by``."""
 
     status: PneumococcalStatus
     rationale: str
     action: str | None
-    next_due: date | None
+    due_from: date | None = None
+    due_by: date | None = None
+
+    @property
+    def next_due(self) -> date | None:
+        """The first day on which the next dose is due, if it is certain."""
+        return self.due_from if self.due_from == self.due_by else None
 
 
 def read_doses(immunizations: Sequence[tuple[str, dict[str, Any]]], *, as_of: date) -> list[Dose]:
@@ -104,28 +114,37 @@ def assess(doses: Sequence[Dose], *, birth_date: Any, as_of: date) -> Pneumococc
     a completed series and never brings the next dose forward.
     """
     given = [dose for dose in doses if dose.certain]
-    without = _assess(given, birth_date, as_of)
-    if len(given) == len(doses) or without.status == "up_to_date":
-        return without
-    including = _assess(doses, birth_date, as_of)
-    same = (without.status, without.action) == (including.status, including.action)
-    if same and without.status != "missing_data":
-        if without.next_due == including.next_due:
-            return without
-        return without._replace(
-            rationale=f"{without.rationale} It is not certain that every recorded dose was given "
-            f"by {as_of.isoformat()}, so the exact due date is unknown.",
-            next_due=None,
+    result = _assess(given, birth_date, as_of)
+    if len(given) < len(doses) and result.status != "up_to_date":
+        including = _assess(doses, birth_date, as_of)
+        same = (result.status, result.action) == (including.status, including.action)
+        if not same or result.status == "missing_data":
+            return _uncertain(doses, (result, including), as_of)
+        result = result._replace(due_by=including.due_by)
+    if result.due_from is None or result.due_by is None:
+        return result
+    timing = ""
+    if result.next_due is None:
+        timing = (
+            " A dose date is missing, incomplete or doubtful, so the exact due date is unknown: it "
+            f"is between {result.due_from.isoformat()} and {result.due_by.isoformat()}."
         )
+    elif result.status == "not_yet_due":
+        timing = f" Not before {result.next_due.isoformat()}."
+    return result._replace(rationale=result.rationale + timing)
+
+
+def _uncertain(
+    doses: Sequence[Dose], outcomes: Sequence[PneumococcalAssessment], as_of: date
+) -> PneumococcalAssessment:
     uncertain = ", ".join(dose.reference for dose in doses if not dose.certain)
     actions = [f"Check whether and when the dose was given: {uncertain}."]
-    actions += [r.action for r in (without, including) if r.status == "missing_data" and r.action]
+    actions += [o.action for o in outcomes if o.status == "missing_data" and o.action]
     return PneumococcalAssessment(
         "missing_data",
         f"The record does not show whether every dose was given by {as_of.isoformat()}: a date is "
         "incomplete, or a label suggests that the dose was not given. The result depends on it.",
         " ".join(dict.fromkeys(actions)),
-        None,
     )
 
 
@@ -142,11 +161,10 @@ def _assess(doses: Sequence[Dose], birth_date: Any, as_of: date) -> Pneumococcal
                 "up_to_date",
                 f"{name} recorded. No further pneumococcal dose is needed.",
                 None,
-                None,
             )
     if pcv15 and ppsv23 and _pcv15_series_complete(pcv15, ppsv23, as_of):
         return PneumococcalAssessment(
-            "up_to_date", "PCV15 and PPSV23 recorded; the series is complete.", None, None
+            "up_to_date", "PCV15 and PPSV23 recorded; the series is complete.", None
         )
     at_65 = [_given_at_65(dose, birth_date, as_of) for dose in ppsv23]
     if pcv13 and True in at_65:
@@ -158,7 +176,6 @@ def _assess(doses: Sequence[Dose], birth_date: Any, as_of: date) -> Pneumococcal
             "up_to_date",
             "PCV13 and PPSV23 at age 65 or older recorded." + ("" if pcv15 else optional),
             None,
-            None,
         )
 
     if None in by_product:
@@ -167,7 +184,6 @@ def _assess(doses: Sequence[Dose], birth_date: Any, as_of: date) -> Pneumococcal
             "A pneumococcal vaccine is recorded, but its product is unspecified or not covered by "
             "the CDC adult schedule, so the next step is unknown.",
             "Identify the product that was given.",
-            None,
         )
     if pcv15 and ppsv23:
         return _pcv15_with_ppsv23(pcv15, ppsv23)
@@ -195,7 +211,7 @@ def _assess(doses: Sequence[Dose], birth_date: Any, as_of: date) -> Pneumococcal
         else "No adult pneumococcal vaccine (PCV20/PCV21/PCV15) recorded for age >= 50."
     )
     return PneumococcalAssessment(
-        "due", recorded, f"{_ANY_PCV}. After PCV15, give PPSV23 at least 1 year later.", None
+        "due", recorded, f"{_ANY_PCV}. After PCV15, give PPSV23 at least 1 year later."
     )
 
 
@@ -221,7 +237,7 @@ def _pcv15_with_ppsv23(pcv15: Sequence[Dose], ppsv23: Sequence[Dose]) -> Pneumoc
             "between them cannot be checked."
         )
     return PneumococcalAssessment(
-        "missing_data", rationale, "Check whether the PPSV23 dose completes the series.", None
+        "missing_data", rationale, "Check whether the PPSV23 dose completes the series."
     )
 
 
@@ -237,7 +253,6 @@ def _age_at_ppsv23_unknown(ppsv23: Sequence[Dose], birth_date: Any) -> Pneumococ
         "PCV13 and PPSV23 recorded, but the dates do not show whether PPSV23 was given at age "
         "65 or older, which decides whether PCV20 or PCV21 is recommended or optional.",
         f"Find {' and '.join(needed)}.",
-        None,
     )
 
 
@@ -249,29 +264,17 @@ def _after_interval(
     needed = f"{received} recorded. {action} {interval}"
     due_from = _add_years(max(dose.earliest or date.min for dose in doses), years)
     due_by = _add_years(max(dose.latest or as_of for dose in doses), years)
-    exact = due_from == due_by
-    if as_of < due_from or as_of >= due_by:
-        due = as_of >= due_by
-        rationale = f"{needed}."
-        if not exact:
-            rationale += (
-                " A dose date is missing or incomplete, so the exact due date is unknown: it is "
-                f"between {due_from.isoformat()} and {due_by.isoformat()}."
-            )
-        elif not due:
-            rationale += f" Not before {due_by.isoformat()}."
+    if as_of >= due_by:
+        return PneumococcalAssessment("due", f"{needed}.", f"{action}.", due_from, due_by)
+    if as_of < due_from:
         return PneumococcalAssessment(
-            "due" if due else "not_yet_due",
-            rationale,
-            f"{action}." if due else f"{action} {interval}.",
-            due_by if exact else None,
+            "not_yet_due", f"{needed}.", f"{action} {interval}.", due_from, due_by
         )
     return PneumococcalAssessment(
         "missing_data",
         f"{needed}. The date of the last dose is missing or incomplete, so the interval cannot be "
         "checked.",
         "Find the full date of the last dose.",
-        None,
     )
 
 
@@ -305,7 +308,7 @@ def _vaccine(concept: Any) -> tuple[str | None, bool] | None:
     )
     labels = (concept.get("text"), *(c.get("display") for c in codings))
     text = "; ".join(" ".join(x.lower().split()) for x in labels if isinstance(x, str))
-    certain = not _DOUBT.search(text)
+    certain = not _doubtful(text)
 
     codes = {str(c.get("code")).strip() for c in codings if _is_cvx(c.get("system"))}
     coded = {_CVX_PRODUCTS[code] for code in codes & _CVX_PRODUCTS.keys()}
@@ -320,6 +323,17 @@ def _vaccine(concept: Any) -> tuple[str | None, bool] | None:
     if not named and "polysaccharide" in text and "conjugate" not in text:
         named = {"PPSV23"}
     return named.pop() if len(named) == 1 else None, certain
+
+
+def _doubtful(text: str) -> bool:
+    """Return whether a label leaves open that the pneumococcal vaccine was given."""
+    if _NOT_GIVEN.search(text):
+        return True
+    for clause in re.split(r"[;,.]", text):
+        starts = [match.start() for match in _PNEUMOCOCCAL.finditer(clause)]
+        if starts and (_PENDING.search(clause) or _DENIED_BEFORE.search(clause[: starts[-1]])):
+            return True
+    return False
 
 
 def _is_cvx(system: Any) -> bool:

@@ -401,6 +401,13 @@ def test_pneumococcal_dose_that_may_be_later_than_as_of_is_not_assumed_given(
         assert finding.next_due_date is None
 
 
+def test_pneumococcal_due_date_range_includes_a_dose_that_may_have_been_given() -> None:
+    finding, _ = _pneumococcal((_PPSV23, "2026-03"), (_PPSV23, "2026"), as_of=date(2026, 6, 1))
+
+    assert (finding.status, finding.next_due_date) == ("not_yet_due", None)
+    assert "between 2027-03-01 and 2027-06-01" in finding.rationale
+
+
 def test_pneumococcal_partial_date_ending_on_as_of_counts() -> None:
     finding, _ = _pneumococcal((_PCV20, "2026"), as_of=date(2026, 12, 31))
 
@@ -420,6 +427,13 @@ def test_pneumococcal_partial_date_ending_on_as_of_counts() -> None:
         ("Declined PCV20", "due"),
         ("No prior PCV20", "due"),
         ("PCV20 declined", "missing_data"),
+        ("PCV20. Patient refused.", "missing_data"),
+        ("PCV20 due", "missing_data"),
+        ("PCV20 was not given", "missing_data"),
+        ("PCV20: no", "missing_data"),
+        ("No 20-valent pneumococcal conjugate vaccine", "missing_data"),
+        ("PCV20 administered; no adverse reaction", "up_to_date"),
+        ("PCV20 given without complications, influenza vaccine due", "up_to_date"),
         ("Declined 20-valent pneumococcal conjugate vaccine", "missing_data"),
     ],
 )
