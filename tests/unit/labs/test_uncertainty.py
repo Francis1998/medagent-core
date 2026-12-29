@@ -499,6 +499,16 @@ def test_a_raised_result_before_the_read_period_blocks_a_presumed_rise(older: An
     assert verdict(review(data, 1.0, lookback_days=2)) == ("criteria_met", 1)
 
 
+def test_a_skipped_older_result_blocks_a_presumed_rise_at_any_lookback() -> None:
+    """The skipped 1.6 from 1 December may show that the rise from 1.0 is not acute."""
+    data = bundle(cr(1.6, "2026-12-01"), cr(1.6, "2026-12-19T08:00:00Z"))
+    for days in (2, 90):
+        assert verdict(review(data, 1.0, lookback_days=days)) == OPEN
+    # A rise that the results show needs no presumption.
+    data["entry"].append({"resource": cr(1.0, "2026-12-18T20:00:00Z", rid="low")})
+    assert verdict(review(data, 1.0)) == ("criteria_met", 1)
+
+
 def test_a_supplied_baseline_with_lost_digits_is_rejected() -> None:
     with pytest.raises(FhirCalculatorInputError, match="more digits"):
         review(bundle(*STEADY), RecordedFloat("1.00000000000000001"))

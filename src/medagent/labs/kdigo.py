@@ -84,7 +84,7 @@ _NOT_WITHIN_7_DAYS = (
     "from the baseline is not known to have occurred within 7 days"
 )
 _OLDER_UNKNOWN = (
-    "the last result before the 7 days could not be used, so the creatinine may already have "
+    "a result from 7 or more days before could not be used, so the creatinine may already have "
     "been raised then"
 )
 _BETWEEN_LIMITS = (
@@ -174,16 +174,23 @@ def _reference(
     """The lowest level the creatinine can be said to have had in the 7 days before ``point``.
 
     That is the supplied baseline (the guideline lets the rise be presumed) unless the last
-    result from 7 or more days before, and every one since, was already above it.
+    result from 7 or more days before, and every one since, was already above it, or such a
+    result exists but was skipped.
     """
     long_ago = [p for p in series.points if point.at - p.at >= BASELINE_WINDOW]
     start = long_ago[-1] if long_ago else series.older
+    unseen = (series.older_unknown and not long_ago) or any(
+        item.may_hide_result
+        and point.at - item.span.first >= BASELINE_WINDOW
+        and (start is None or item.span.last > start.at)
+        for item in series.skipped
+    )
     levels = [p.value for p in before]
     if start is not None:
         lowest = min([start.value, *levels])
         if lowest > supplied.value:
             return lowest, _NOT_WITHIN_7_DAYS
-    elif series.older_unknown:
+    if unseen:
         return max(supplied.value, min(levels)) if levels else None, _OLDER_UNKNOWN
     return supplied.value, None
 

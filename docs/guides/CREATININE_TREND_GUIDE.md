@@ -170,7 +170,8 @@ How the text is applied:
   *presumed* to have happened within 7 days, as the guideline allows. The presumption ends when the
   results contradict it: if the last result from 7 or more days before, and every one since, was
   already above the baseline, the lowest of those is used and the difference is reported as a doubt.
-  So 1.4 rising by 0.05 a day to 2.1 over 14 days is `insufficient_data`, not stage 1. Without a
+  So 1.4 rising by 0.05 a day to 2.1 over 14 days is `insufficient_data`, not stage 1. A skipped
+  result from that time ends the presumption too. Without a
   baseline, each result is compared with the lowest usable result of the 7 days before it. The usual
   creatinine may be lower than that, so a stage below 3 is then always a minimum
   (`stage_is_minimum`).
