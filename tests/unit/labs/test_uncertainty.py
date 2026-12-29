@@ -68,6 +68,20 @@ def test_a_value_withdrawn_under_another_id_is_not_staged() -> None:
     assert verdict(result) == OPEN
 
 
+def test_a_result_withdrawn_by_its_business_identifier_is_not_staged() -> None:
+    label = [{"system": "urn:lab", "value": "4711"}]
+    withdrawn = cr(3.1, D9, status="entered-in-error", identifier=label)
+    result = review(bundle(cr(1.0, D8), cr(3.0, D9, identifier=label), withdrawn))
+    assert verdict(result) == OPEN
+    assert result["skipped_by_reason"] == {"entered_in_error": 2}
+    # Other tests of the same sample often carry the same number.
+    potassium = obs("2823-3", 4.0, "mmol/L", D9, identifier=label)
+    assert verdict(review(bundle(cr(1.0, D8), cr(3.0, D9, identifier=label), potassium))) == (
+        "criteria_met",
+        3,
+    )
+
+
 @pytest.mark.parametrize("rid", [None, "same-id"])
 @pytest.mark.parametrize("moles", [(111, 119), (115, 118)])
 def test_conflicting_readings_at_one_instant_are_all_set_aside(
@@ -133,6 +147,19 @@ def test_two_patients_get_two_hashes_and_a_display_only_subject_is_rejected() ->
 
 
 @pytest.mark.parametrize(
+    ("own", "used"), [({"value": "42"}, 0), ({"system": "urn:a", "value": "42"}, 1)]
+)
+def test_equal_numbers_of_two_systems_are_not_one_person(own: dict[str, str], used: int) -> None:
+    patient = {"resourceType": "Patient", "id": "p", "identifier": [own]}
+    first = cr(1.0, D8, subject={"identifier": {"system": "urn:a", "value": "42"}})
+    unnamed = cr(3.0, D9, subject={"identifier": {"value": "42"}})
+    result = review(bundle(first, unnamed, patient=patient))
+    assert verdict(result) == OPEN
+    assert result["counts"]["results"] == used
+    assert result["skipped_by_reason"] == {"no_subject": 2 - used}
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"type": "history"},
@@ -157,6 +184,18 @@ def test_histories_and_deletions_are_refused(change: dict[str, Any]) -> None:
         {"total": 3},
         {"entry": [{"fullUrl": "https://fhir.example/Observation/9"}]},
         {"entry": [{"resource": {"resourceType": "OperationOutcome"}}]},
+        {"entry": [{"resource": bundle(cr(3.0, D9))}]},
+        {"entry": [{"resource": {"resourceType": "Bundle", "type": "searchset"}}]},
+        {
+            "entry": [
+                {
+                    "resource": {
+                        "resourceType": "Parameters",
+                        "parameter": [{"resource": cr(3.0, D9)}],
+                    }
+                }
+            ]
+        },
         {"entry": [{"resource": {"resourceType": "DiagnosticReport", "contained": [STEADY[0]]}}]},
     ],
 )
@@ -432,9 +471,20 @@ def test_the_mcp_server_never_rounds_a_json_number(literal: str, exact: bool) ->
 
 @pytest.mark.parametrize("order", [1, -1])
 def test_the_order_of_equal_readings_in_two_units_changes_nothing(order: int) -> None:
-    """1.2998 mg/dL is 26.50 µmol/L above 88.4 µmol/L, but less than 0.3 above 1.0 mg/dL."""
-    pair = [cr(1.0, D8), cr(88.4, D8, "umol/L")][::order]
-    assert verdict(review(bundle(*pair, cr(1.2998, D9)), 1.0)) == ("criteria_met", 1)
+    """331.5 µmol/L is 3.75 mg/dL. 4.0498 is 26.502 µmol/L but only 0.2998 mg/dL above it."""
+    pair = [cr(3.75, D8), cr(331.5, D8, "umol/L")][::order]
+    result = review(bundle(*pair, cr(4.0498, D9)), 3.75)
+    assert verdict(result) == OPEN
+    assert any("26.52" in reason for reason in result["kdigo_aki"]["reasons"])
+
+
+@pytest.mark.parametrize("older", [cr(1.6, "2026-12-01"), cr(1.6, "2026-12-01T08:00:00Z")])
+def test_a_raised_result_before_the_read_period_blocks_a_presumed_rise(older: Any) -> None:
+    """1.6 more than 7 days before the period: the rise from a baseline of 1.0 is older."""
+    data = bundle(older, cr(1.6, "2026-12-19T08:00:00Z"), cr(1.6, "2026-12-19T20:00:00Z"))
+    assert verdict(review(data, 1.0, lookback_days=2)) == OPEN
+    del data["entry"][1]
+    assert verdict(review(data, 1.0, lookback_days=2)) == ("criteria_met", 1)
 
 
 def test_a_supplied_baseline_with_lost_digits_is_rejected() -> None:

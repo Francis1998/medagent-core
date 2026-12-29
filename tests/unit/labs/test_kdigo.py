@@ -71,12 +71,17 @@ def test_a_rise_of_exactly_the_threshold_counts(
     assert verdict(result) == ("criteria_met" if expected else "criteria_not_met", expected)
 
 
-def test_a_rise_between_units_uses_the_printed_umol_threshold() -> None:
-    """1.0 mg/dL is 88.4 µmol/L, so 114.9 µmol/L is a rise of exactly 26.5."""
-    first = cr(1.0, "2026-12-08T08:00:00Z")
-    assert aki(first, cr(114.9, "2026-12-09T08:00:00Z", "umol/L"), baseline=1.0)["stage"] == 1
-    below = aki(first, cr(114.89, "2026-12-09T08:00:00Z", "umol/L"), baseline=1.0)
-    assert verdict(below) == ("criteria_not_met", None)
+def test_a_rise_between_the_two_printed_limits_is_undecided_for_mixed_units() -> None:
+    """0.3 mg/dL is 26.52 µmol/L, but the guideline prints 26.5. 1.0 mg/dL is 88.4 µmol/L."""
+
+    def second(value: float) -> dict[str, Any]:
+        first = cr(1.0, "2026-12-08T08:00:00Z")
+        return aki(first, cr(value, "2026-12-09T08:00:00Z", "umol/L"), baseline=1.0)
+
+    assert verdict(second(114.92)) == ("criteria_met", 1)
+    assert verdict(second(114.91)) == ("insufficient_data", None)
+    assert any("26.52" in reason for reason in second(114.9)["reasons"])
+    assert verdict(second(114.89)) == ("criteria_not_met", None)
 
 
 @pytest.mark.parametrize(
@@ -138,15 +143,32 @@ def test_4_mg_dl_is_stage_3_only_once_the_definition_is_met() -> None:
     assert pair(327.0, 353.5, "umol/L") == ("criteria_met", 1)
 
 
-def test_4_mg_dl_after_an_earlier_rise_leaves_stage_3_open() -> None:
-    """3.8 meets the definition. The guideline does not say how long that lasts for 4.0."""
-    days = [cr(v, f"2026-12-0{d}T08:00:00Z") for v, d in ((3.5, 5), (3.8, 6), (3.9, 7), (4.0, 8))]
-    result = aki(*days, baseline=3.5)
-    assert verdict(result) == ("criteria_met", 1)
-    assert result["stage_is_minimum"] is True
-    assert result["latest"]["status"] == "insufficient_data"
-    assert any("4.0 mg/dL" in reason for reason in result["reasons"])
-    assert aki(*days[:3], baseline=3.5)["stage_is_minimum"] is False
+def test_4_mg_dl_is_stage_3_while_an_earlier_rise_lasts() -> None:
+    """3.8 meets the definition, so 4.0 is stage 3 without a new rise of 0.3."""
+
+    def series(*values: tuple[float, int], **options: Any) -> dict[str, Any]:
+        return aki(*(cr(v, f"2026-12-{d:02d}T08:00:00Z") for v, d in values), **options)
+
+    for options in ({"baseline": 3.5}, {}):
+        result = series((3.5, 5), (3.8, 6), (4.0, 8), **options)
+        assert verdict(result) == ("criteria_met", 3)
+        assert "met by the result of 2026-12-06" in result["highest"]["rationale"][-1]
+    # After a fall or more than 7 days, 4.0 may belong to another episode.
+    for gap in (((3.5, 5), (3.8, 6), (3.75, 7), (4.0, 10)), ((3.5, 5), (3.8, 6), (4.0, 14))):
+        result = series(*gap, baseline=3.5)
+        assert verdict(result) == ("criteria_met", 1)
+        assert result["stage_is_minimum"] is True
+        assert any("one episode" in reason for reason in result["reasons"])
+
+
+def test_a_slow_rise_from_a_supplied_baseline_is_not_presumed_to_be_acute() -> None:
+    """1.4 to 2.1 is 1.5 times the baseline, but it took 14 days of 0.05 each."""
+    slow = [cr(round(1.4 + 0.05 * d, 2), f"2026-12-{d + 1:02d}T08:00:00Z") for d in range(15)]
+    result = aki(*slow, baseline=1.4)
+    assert verdict(result) == ("insufficient_data", None)
+    assert any("within 7 days" in reason for reason in result["reasons"])
+    # Without earlier results, the guideline lets the rise be presumed.
+    assert verdict(aki(*slow[-2:], baseline=1.4)) == ("criteria_met", 1)
 
 
 def test_the_callers_decimal_context_changes_nothing() -> None:

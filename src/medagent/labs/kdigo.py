@@ -24,6 +24,8 @@ from medagent.calculators.base import Citation, fmt_beside, fmt_exact
 from medagent.calculators.fhir_inputs import PatientRecord, _plain
 from medagent.labs.series import (
     BASELINE_WINDOW,
+    MASS,
+    MOLES,
     UMOL_PER_MG_DL,
     Point,
     Series,
@@ -40,8 +42,8 @@ KDIGO_AKI = Citation(
 )
 
 RISE_WINDOW = timedelta(hours=48)
-# The guideline prints both units, and 0.3 mg/dL is 26.52 µmol/L. Its 0.3 mg/dL is used when
-# both numbers were recorded in mass units and its 26.5 µmol/L when either was in moles.
+# The guideline prints both units, and 0.3 mg/dL is 26.52 µmol/L. Numbers recorded in one unit
+# are held to the limit printed in it; for mixed units a rise between the two is undecided.
 RISE_UMOL = Decimal("26.5")
 RISE_MG_DL = Decimal("0.3")
 STAGE_3_UMOL = Decimal("353.6")  # 4.0 mg/dL, exactly
@@ -73,8 +75,21 @@ _LOWER_THAN_BASELINE = (
     "would be higher"
 )
 _EARLIER_DEFINITION = (
-    "a result of 4.0 mg/dL or more follows an earlier one that met the definition: it is stage 3 "
-    "if both belong to one episode, which the guideline leaves to judgement"
+    "a result of 4.0 mg/dL or more follows an earlier one that met the definition, but the "
+    "creatinine fell in between or more than 7 days passed: it is stage 3 if both belong to one "
+    "episode"
+)
+_NOT_WITHIN_7_DAYS = (
+    "a result from 7 or more days before was already above the supplied baseline, so the rise "
+    "from the baseline is not known to have occurred within 7 days"
+)
+_OLDER_UNKNOWN = (
+    "the last result before the 7 days could not be used, so the creatinine may already have "
+    "been raised then"
+)
+_BETWEEN_LIMITS = (
+    "a rise is at least 26.5 µmol/L but less than 0.3 mg/dL (26.52 µmol/L), and the results were "
+    "recorded in different units"
 )
 _NO_BASELINE = "no baseline was supplied, and the usual creatinine may be lower than any result"
 
@@ -86,7 +101,7 @@ class Baseline:
     value: Decimal
     recorded: Decimal
     unit: str | None
-    in_umol: bool
+    units: frozenset[str]
     point: Point | None = None
 
 
@@ -102,6 +117,7 @@ class Assessment:
     possible_stage: int
     baseline: Baseline | None
     rise_from: Point | None
+    established_by: Point | None
     compared_within_48_hours: bool
     reasons: tuple[str, ...]
 
@@ -116,10 +132,14 @@ class Assessment:
         return 0 < self.stage < self.possible_stage
 
 
-def rose(value: Decimal, in_umol: bool, earlier: Point | Baseline) -> bool:
-    """An increase of >= 0.3 mg/dL (>= 26.5 µmol/L)."""
-    either = in_umol or earlier.in_umol
-    return value - earlier.value >= (RISE_UMOL if either else RISE_MG_DL * UMOL_PER_MG_DL)
+def rose(later: Point, earlier: Point | Baseline) -> bool | None:
+    """An increase of >= 0.3 mg/dL (>= 26.5 µmol/L); None between the two for mixed units."""
+    rise, units = later.value - earlier.value, later.units | earlier.units
+    if units == MOLES:
+        return rise >= RISE_UMOL
+    if rise >= RISE_MG_DL * UMOL_PER_MG_DL:
+        return True
+    return None if units != MASS and rise >= RISE_UMOL else False
 
 
 def _stage(value: Decimal, risen: bool, baseline: Decimal | None) -> int:
@@ -133,26 +153,94 @@ def _stage(value: Decimal, risen: bool, baseline: Decimal | None) -> int:
     return 1 if risen or times("1.5") else 0
 
 
+def _established(every: list[Assessment], point: Point) -> Point | None:
+    """The earlier result that met the definition in the same episode as ``point``.
+
+    It is certain only when that was at most 7 days before and no result since was lower.
+    """
+    lowest = point.value
+    for item in reversed(every):
+        if point.at - item.point.at > BASELINE_WINDOW:
+            break
+        lowest = min(lowest, item.point.value)
+        if item.stage and lowest >= item.point.value:
+            return item.point
+    return None
+
+
+def _reference(
+    point: Point, before: list[Point], series: Series, supplied: Baseline
+) -> tuple[Decimal | None, str | None]:
+    """The lowest level the creatinine can be said to have had in the 7 days before ``point``.
+
+    That is the supplied baseline (the guideline lets the rise be presumed) unless the last
+    result from 7 or more days before, and every one since, was already above it.
+    """
+    long_ago = [p for p in series.points if point.at - p.at >= BASELINE_WINDOW]
+    start = long_ago[-1] if long_ago else series.older
+    levels = [p.value for p in before]
+    if start is not None:
+        lowest = min([start.value, *levels])
+        if lowest > supplied.value:
+            return lowest, _NOT_WITHIN_7_DAYS
+    elif series.older_unknown:
+        return max(supplied.value, min(levels)) if levels else None, _OLDER_UNKNOWN
+    return supplied.value, None
+
+
+def _may_be_defined(every: list[Assessment], series: Series, supplied: Baseline | None) -> bool:
+    """May any earlier result have met the definition, also one with nothing to show it?"""
+    if series.older_unknown or any(item.stage or _raised(item, supplied) for item in every):
+        return True
+    older = series.older
+    return older is not None and supplied is not None and rose(older, supplied) is not False
+
+
+def _raised(item: Assessment, supplied: Baseline | None) -> bool:
+    """At least 0.3 mg/dL above the supplied baseline, with no result in the 48 hours before."""
+    return (
+        not item.compared_within_48_hours
+        and supplied is not None
+        and rose(item.point, supplied) is not False
+    )
+
+
 def _assess(
-    index: int, series: Series, supplied: Baseline | None, *, defined_before: bool
+    index: int, series: Series, supplied: Baseline | None, every: list[Assessment]
 ) -> Assessment:
     point = series.points[index]
-    before = [p for p in series.points[:index] if point.at - p.at <= BASELINE_WINDOW]
+    earlier = [*([series.older] if series.older else []), *series.points[:index]]
+    before = [p for p in earlier if point.at - p.at <= BASELINE_WINDOW]
     recent = [p for p in before if point.at - p.at <= RISE_WINDOW]
-    risen = [p for p in recent if rose(point.value, point.in_umol, p)]
-    rise_from = min(risen, key=lambda p: p.value, default=None)
+    risen = [p for p in recent if rose(point, p)]
+    between = not risen and any(rose(point, p) is None for p in recent)
     low = min(before, key=lambda p: p.value, default=None)
-    baseline = supplied
-    if supplied is None and low is not None:
-        baseline = Baseline(low.value, low.recorded, low.source.unit_label, low.in_umol, low)
-    stage = _stage(point.value, bool(risen), baseline.value if baseline else None)
-    from_lowest = _stage(point.value, bool(risen), low.value if low else None)
+    established = _established(every, point)
+
+    def stage_against(level: Decimal | None, *, up: bool = bool(risen)) -> int:
+        if established is not None and point.value >= STAGE_3_UMOL:
+            return 3
+        return _stage(point.value, up, level)
 
     reasons = []
+    baseline = supplied
     if supplied is None:
+        if low is not None:
+            unit = low.source.unit_label
+            baseline = Baseline(low.value, low.recorded, unit, low.units, low)
+        stage = stage_against(low.value if low else None)
         reasons.append(_NO_BASELINE)
+        possible = 3
+    else:
+        level, doubt = _reference(point, before, series, supplied)
+        stage = stage_against(level)
+        possible = stage_against(supplied.value, up=bool(risen) or between or not recent)
+        if doubt is not None and stage_against(supplied.value) > stage:
+            reasons.append(doubt)
     if not recent:
         reasons.append("no earlier usable result is within the 48 hours before it")
+    if between:
+        reasons.append(_BETWEEN_LIMITS)
     hidden = sum(
         item.may_hide_result and item.span.may_overlap(point.at, BASELINE_WINDOW)
         for item in series.skipped
@@ -160,14 +248,13 @@ def _assess(
     if hidden:
         reasons.append(f"{hidden} skipped result(s) could be from the 7 days before it")
     reasons += series.unread
-    if supplied is None or hidden or series.unread:
+    if hidden or series.unread:
         possible = 3
-    else:
-        possible = stage if recent else _stage(point.value, True, supplied.value)
+    from_lowest = stage_against(low.value if low else None)
     if from_lowest > stage:
         possible = max(possible, from_lowest)
         reasons.append(_LOWER_THAN_BASELINE)
-    if defined_before and stage < 3 and point.value >= STAGE_3_UMOL:
+    if stage < 3 and point.value >= STAGE_3_UMOL and _may_be_defined(every, series, supplied):
         possible = 3
         reasons.append(_EARLIER_DEFINITION)
     return Assessment(
@@ -175,7 +262,8 @@ def _assess(
         stage,
         possible,
         baseline,
-        rise_from,
+        min(risen, key=lambda p: p.value, default=None),
+        established if stage == 3 else None,
         bool(recent),
         tuple(reasons) if possible > stage else (),
     )
@@ -242,24 +330,17 @@ class AkiReview:
         }
 
 
-def _unanchored(assessments: tuple[Assessment, ...], supplied: Baseline | None) -> list[str]:
+def _unanchored(every: list[Assessment], highest: int, supplied: Baseline | None) -> list[str]:
     """Results that may have risen within 48 hours, with nothing in those hours to show it.
 
     The first result of any series has no earlier one. That is only accepted when a later
     result has, and when it is less than 0.3 mg/dL above the supplied baseline.
     """
-    highest = max(item.stage for item in assessments)
-    latest = assessments[-1]
+    latest = every[-1]
     reasons = []
     if not latest.compared_within_48_hours and latest.possible_stage > highest:
         reasons.append("no earlier usable result is within the 48 hours before the latest one")
-    raised = sum(
-        not item.compared_within_48_hours
-        and item.possible_stage > highest
-        and supplied is not None
-        and rose(item.point.value, item.point.in_umol, supplied)
-        for item in assessments[:-1]
-    )
+    raised = sum(item.possible_stage > highest and _raised(item, supplied) for item in every[:-1])
     if raised:
         reasons.append(
             f"{raised} earlier result(s) at least 0.3 mg/dL above the baseline have no usable "
@@ -274,8 +355,7 @@ def review_aki(
     """Stage every result of the reviewed period and say what could change the answer."""
     every: list[Assessment] = []
     for index in range(len(series.points)):
-        defined = any(item.stage for item in every)
-        every.append(_assess(index, series, supplied, defined_before=defined))
+        every.append(_assess(index, series, supplied, every))
     assessments = tuple(item for item in every if record.as_of - item.point.at <= lookback)
     highest = max((item.stage for item in assessments), default=0)
     if highest == 3:
@@ -287,11 +367,17 @@ def review_aki(
             "larger lookback_days"
         )
     if assessments:
-        reasons += _unanchored(assessments, supplied)
+        reasons += _unanchored(every, highest, supplied)
         reasons += [
             reason
-            for reason in (_LOWER_THAN_BASELINE, _EARLIER_DEFINITION)
-            if any(reason in item.reasons and item.possible_stage > highest for item in assessments)
+            for reason in (
+                _NOT_WITHIN_7_DAYS,
+                _OLDER_UNKNOWN,
+                _BETWEEN_LIMITS,
+                _LOWER_THAN_BASELINE,
+                _EARLIER_DEFINITION,
+            )
+            if any(reason in item.reasons and item.possible_stage > highest for item in every)
         ]
     else:
         reasons.append("no usable serum or plasma creatinine result is in the reviewed period")
@@ -324,7 +410,7 @@ def _rationale(item: Assessment, record: PatientRecord) -> list[str]:
     if item.rise_from is not None:
         earlier = item.rise_from
         rise = point.value - earlier.value
-        if point.in_umol or earlier.in_umol:
+        if "moles" in point.units | earlier.units:
             shown = f"{fmt_beside(rise, (RISE_UMOL,), trim=True)} µmol/L (>= 26.5 µmol/L)"
         else:
             in_mass = rise / UMOL_PER_MG_DL
@@ -342,7 +428,10 @@ def _rationale(item: Assessment, record: PatientRecord) -> list[str]:
             f"{_shown(item.baseline.recorded, item.baseline.unit)} (cut-offs 1.5, 2.0 and 3.0)"
         )
     if item.stage and point.value >= STAGE_3_UMOL:
-        lines.append(">= 4.0 mg/dL (353.6 µmol/L) with the definition met: stage 3")
+        when = (
+            f" by the result of {_time(record, item.established_by)}" if item.established_by else ""
+        )
+        lines.append(f">= 4.0 mg/dL (353.6 µmol/L) with the definition met{when}: stage 3")
     return lines
 
 

@@ -21,14 +21,12 @@ from typing import Any
 
 from medagent.calculators.fhir_inputs import (
     _FINAL_STATUSES,
-    _NO_SUBJECT,
     _OBSERVATION_STATUSES,
     Evidence,
     FhirCalculatorInputError,
     Moment,
     ObservationRecord,
     PatientRecord,
-    _attributed,
     _concept_text,
     _excluded,
     _moment,
@@ -99,15 +97,23 @@ _ANY_TIME = Span(
 )
 
 
+MASS = frozenset({"mass"})
+MOLES = frozenset({"moles"})
+
+
 @dataclass(frozen=True)
 class Point:
-    """A usable result. ``value`` is exact, in µmol/L."""
+    """A usable result. ``value`` is exact, in µmol/L.
+
+    ``units`` is ``MASS`` or ``MOLES``, or both when equal results at one time were recorded
+    in each.
+    """
 
     source: ObservationRecord
     moment: Moment
     value: Decimal
     recorded: Decimal
-    in_umol: bool
+    units: frozenset[str]
 
     @property
     def at(self) -> datetime:
@@ -128,12 +134,18 @@ class Skipped:
 
 @dataclass(frozen=True)
 class Series:
-    """Usable results in time order, skipped readings, and what could not be read at all."""
+    """Usable results in time order, skipped readings, and what could not be read at all.
+
+    ``older`` is the last result before ``points``. ``older_unknown`` is True when there is
+    one but it cannot be used.
+    """
 
     points: tuple[Point, ...]
     skipped: tuple[Skipped, ...]
     outside_period: int
     unread: tuple[str, ...]
+    older: Point | None = None
+    older_unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,15 +158,15 @@ class _Reading:
     problem: tuple[str, str] | None = None
 
 
-def comparable(value: Decimal, unit: str | None) -> tuple[Decimal, bool] | None:
-    """``value`` in µmol/L and whether it was recorded in moles; None for a foreign unit."""
+def comparable(value: Decimal, unit: str | None) -> tuple[Decimal, frozenset[str]] | None:
+    """``value`` in µmol/L and ``MASS`` or ``MOLES``; None for a foreign unit."""
     if unit is None or not unit.strip():
         return None
     mass = convert(value, unit, "mg/dL")
     if mass is not None:
-        return mass * UMOL_PER_MG_DL, False
+        return mass * UMOL_PER_MG_DL, MASS
     moles = convert(value, unit, "umol/L")
-    return None if moles is None else (moles, True)
+    return None if moles is None else (moles, MOLES)
 
 
 def plausible(value: Decimal) -> bool:
@@ -216,8 +228,38 @@ def _may_be_creatinine(element: Mapping[str, Any], codes: list[tuple[str, str | 
     return unit is None or comparable(Decimal(1), unit) is not None
 
 
+def _identifiers(resource: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """The (system, value) pairs of a resource; an identifier without a value names nothing."""
+    listed = resource.get("identifier")
+    found = set()
+    for item in listed if isinstance(listed, list) else [listed]:
+        if isinstance(item, dict) and isinstance(value := item.get("value"), str) and value:
+            system = item.get("system")
+            found.add((system if isinstance(system, str) else "", value))
+    return found
+
+
+def _is_patients(resource: Mapping[str, Any], patient: Mapping[str, Any]) -> bool:
+    """Does the subject name the Patient by reference, or by an identifier with its system?
+
+    The shared check has already matched references. It lets an identifier without a system
+    match any system, which can join two people who have the same number.
+    """
+    subject = resource.get("subject")
+    if not isinstance(subject, dict):
+        return False
+    if isinstance(subject.get("reference"), str) and subject["reference"]:
+        return True
+    named = {pair for pair in _identifiers(subject) if pair[0]}
+    return bool(named & _identifiers(patient))
+
+
 def _readings(
-    index: int, resource: Mapping[str, Any], reader: _Reader, tz: timezone
+    index: int,
+    resource: Mapping[str, Any],
+    reader: _Reader,
+    tz: timezone,
+    patient: Mapping[str, Any],
 ) -> Iterator[_Reading]:
     """One reading per Observation or component, however many codings it carries."""
     raw_status = resource.get("status")
@@ -262,7 +304,7 @@ def _readings(
             problem = "no_subject", "Observation.focus: it may describe someone else"
         yield _Reading(
             entry=index,
-            source=replace(source, attributed=_attributed(resource)),
+            source=replace(source, attributed=_is_patients(resource, patient)),
             span=span,
             raw_value=quantity.get("value"),
             comparator=quantity.get("comparator"),
@@ -270,8 +312,13 @@ def _readings(
         )
 
 
-def _same_observation(entries: Mapping[int, Mapping[str, Any]]) -> list[list[int]]:
-    """Groups of entries that hold the same Observation, by ``id`` or ``fullUrl``."""
+def _same_observation(
+    entries: Mapping[int, Mapping[str, Any]], creatinine: set[int]
+) -> list[list[int]]:
+    """Groups of entries that hold the same Observation, by ``id``, ``fullUrl`` or identifier.
+
+    Different tests of one sample often share an identifier, so it only groups creatinines.
+    """
     parent = {index: index for index in entries}
 
     def find(index: int) -> int:
@@ -291,6 +338,8 @@ def _same_observation(entries: Mapping[int, Mapping[str, Any]]) -> list[list[int
             keys.append(("url", url))
             if tail := _OBSERVATION_URL.search(url):
                 keys.append(("id", tail[1]))
+        if index in creatinine:
+            keys += [("identifier", "|".join(p)) for p in _identifiers(entry["resource"])]
         for key in keys:
             parent[find(index)] = find(seen.setdefault(key, index))
     groups: dict[int, list[int]] = {}
@@ -300,7 +349,9 @@ def _same_observation(entries: Mapping[int, Mapping[str, Any]]) -> list[list[int
 
 
 def _content(entry: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in entry["resource"].items() if k not in ("id", "meta", "text")}
+    return {
+        k: v for k, v in entry["resource"].items() if k not in ("id", "identifier", "meta", "text")
+    }
 
 
 def _withdrawn(resource: Mapping[str, Any]) -> bool:
@@ -308,10 +359,12 @@ def _withdrawn(resource: Mapping[str, Any]) -> bool:
     return isinstance(status, str) and status.strip().lower() == "entered-in-error"
 
 
-def _version_problems(entries: Mapping[int, Mapping[str, Any]]) -> dict[int, tuple[str, str]]:
+def _version_problems(
+    entries: Mapping[int, Mapping[str, Any]], creatinine: set[int]
+) -> dict[int, tuple[str, str]]:
     """Why an entry is unusable because of another copy of the same Observation."""
     problems: dict[int, tuple[str, str]] = {}
-    for group in _same_observation(entries):
+    for group in _same_observation(entries, creatinine):
         first = _content(entries[group[0]])
         if all(_content(entries[index]) == first for index in group[1:]):
             detail = "the same Observation is present more than once"
@@ -343,16 +396,25 @@ def _unread(bundle: Mapping[str, Any], record: PatientRecord) -> tuple[str, ...]
         entry.get("resource", {}).get("resourceType") == "OperationOutcome" for entry in entries
     ):
         found.append("the server reported a problem with the search (OperationOutcome)")
-    contained = 0
-    for entry in entries:
-        inner = entry.get("resource", {}).get("contained")
-        contained += sum(
-            isinstance(item, dict) and item.get("resourceType") == "Observation"
-            for item in (inner if isinstance(inner, list) else [])
-        )
-    if contained:
-        found.append(f"{contained} Observation(s) inside other resources were not read")
+    if nested := _nested(entries):
+        found.append(f"{nested} Observation(s) or Bundle(s) inside other resources were not read")
     return tuple(found)
+
+
+def _nested(entries: list[Any]) -> int:
+    """Observations and Bundles below the resource of an entry, at any depth."""
+    count = 0
+    pending = [value for entry in entries for value in entry.get("resource", {}).values()]
+    pending += [value for entry in entries for key, value in entry.items() if key != "resource"]
+    top = sum(entry.get("resource", {}).get("resourceType") == "Bundle" for entry in entries)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            count += item.get("resourceType") in ("Observation", "Bundle")
+            pending += item.values()
+        elif isinstance(item, list):
+            pending += item
+    return top + count
 
 
 # ---------------------------------------------------------------------------
@@ -383,12 +445,12 @@ def _measured(reading: _Reading) -> Point | tuple[str, str]:
     converted = comparable(source.value, source.unit)
     if converted is None:
         return "unsupported_unit", "unit missing or not convertible"
-    value, in_umol = converted
+    value, units = converted
     if not plausible(value):
         return "out_of_range", (
             f"not a plausible result: outside {MINIMUM_MG_DL} to {MAXIMUM_MG_DL} mg/dL"
         )
-    return Point(source, moment, value, source.value, in_umol)
+    return Point(source, moment, value, source.value, units)
 
 
 def _usable(reading: _Reading) -> Point | tuple[str, str]:
@@ -403,7 +465,7 @@ def _usable(reading: _Reading) -> Point | tuple[str, str]:
     if reading.problem is not None:
         return reading.problem
     if not reading.source.attributed:
-        return "no_subject", _NO_SUBJECT
+        return "no_subject", "the subject does not name the patient by reference or identifier"
     return _measured(reading)
 
 
@@ -415,9 +477,7 @@ def _settle(
     for item in points:
         draws.setdefault(item[1].at, []).append(item)
     for at, draw in draws.items():
-        # Of two equal results, keep the one in moles whatever their order in the Bundle: the
-        # guideline's limit for a rise depends on the recorded unit.
-        draw.sort(key=lambda item: not item[1].in_umol)
+        units = frozenset().union(*(point.units for _, point in draw))
         values = {point.value for _, point in draw}
         problem = None
         if len(values) > 1:
@@ -428,7 +488,7 @@ def _settle(
             if problem is None and position:
                 yield reading, ("duplicate", "the same value is already present for this time")
             else:
-                yield reading, problem or point
+                yield reading, problem or replace(point, units=units)
 
 
 def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: timedelta) -> Series:
@@ -448,10 +508,14 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
         for index, entry in enumerate(bundle.get("entry", []))
         if entry.get("resource", {}).get("resourceType") == "Observation"
     }
+    patient = record.patient or {}
     readings: list[_Reading] = []
+    older: list[_Reading] = []
+    creatinine: set[int] = set()
     outside = 0
     for index, entry in entries.items():
-        for reading in _readings(index, entry["resource"], reader, tz):
+        for reading in _readings(index, entry["resource"], reader, tz, patient):
+            creatinine.add(index)
             number = reading.source.value
             if number is not None and not is_exact(reading.raw_value, number):
                 raise FhirCalculatorInputError(
@@ -461,6 +525,8 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
                 )
             if not reading.span.may_overlap(record.as_of, lookback + BASELINE_WINDOW):
                 outside += 1
+                if reading.span.last < record.as_of:
+                    older.append(reading)
                 continue
             readings.append(reading)
             if len(readings) > MAX_RESULTS:
@@ -470,7 +536,7 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
                     "the 7 days before it; use a smaller lookback_days.",
                 )
 
-    versions = _version_problems(entries)
+    versions = _version_problems(entries, creatinine)
     outcomes: list[tuple[_Reading, Point | tuple[str, str]]] = []
     candidates: list[tuple[_Reading, Point]] = []
     withdrawn: set[tuple[datetime, Decimal]] = set()
@@ -494,7 +560,26 @@ def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: tim
             skipped.append(Skipped(reading.span, evidence))
     points.sort(key=lambda point: point.at)
     skipped.sort(key=lambda item: item.span.last)
-    return Series(tuple(points), tuple(skipped), outside, _unread(bundle, record))
+    before = _last(older, versions)
+    return Series(
+        tuple(points),
+        tuple(skipped),
+        outside,
+        _unread(bundle, record),
+        before,
+        bool(older) and before is None,
+    )
+
+
+def _last(older: list[_Reading], versions: Mapping[int, tuple[str, str]]) -> Point | None:
+    """The last result before the results that are read, or None when it is in doubt."""
+    if not older:
+        return None
+    end = max(reading.span.last for reading in older)
+    found = [versions.get(r.entry) or _usable(r) for r in older if r.span.last == end]
+    points = [item for item in found if isinstance(item, Point)]
+    same = len(points) == len(found) and len({point.value for point in points}) == 1
+    return points[0] if same else None
 
 
 def count_reasons(skipped: tuple[Skipped, ...]) -> dict[str, int]:

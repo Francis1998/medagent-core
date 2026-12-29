@@ -122,7 +122,7 @@ the reviewed time is listed under `skipped`:
 | `release_time_only` | Only `issued`, which is when the result was released, not collected |
 | `effective_period` | A period instead of one collection time |
 | `data_absent`, `no_numeric_value`, `comparator` | No value, text, or a bound such as `>10` |
-| `no_subject` | No subject, or an Observation about someone else (`focus`) |
+| `no_subject` | No subject, a subject identifier that does not match the Patient's in both `system` and `value`, or an Observation about someone else (`focus`) |
 | `unsupported_unit`, `out_of_range` | Missing or foreign unit, or a value outside 0.1–25 mg/dL |
 | `unrecognised_code` | May be a creatinine: a blood creatinine code that is not read, or no LOINC code and either a name like "creatinine" or a unit that fits or is missing |
 | `modifier_extension` | A `modifierExtension` may change what the result means |
@@ -133,8 +133,8 @@ the reviewed time is listed under `skipped`:
 and makes a stage below 3 a minimum. `counts.outside_period` counts the readings that are certainly
 later than `as_of` or more than `lookback_days` + 7 days before it.
 
-**Versions.** Entries with the same `id` or `fullUrl` are the same Observation. All versions are
-compared before any is used. If they differ, none is used: `entered_in_error` when one is withdrawn,
+**Versions.** Entries with the same `id` or `fullUrl`, and creatinines with the same
+`Observation.identifier`, are the same Observation. All versions are compared before any is used. If they differ, none is used: `entered_in_error` when one is withdrawn,
 `conflict` otherwise.
 
 **Same time.** Results at the same instant count once when they are exactly equal after conversion.
@@ -167,18 +167,21 @@ How the text is applied:
 - **Every result in the reviewed period is compared with the results before it.** Results from the 7
   days before the period are compared with, but not staged themselves.
 - **Baseline.** A supplied `baseline_creatinine` is used for every result, and the rise is *presumed*
-  to have happened within 7 days. Without one, each result is compared with the lowest usable result
+  to have happened within 7 days, as the guideline allows. The presumption ends when the results
+  contradict it: if the last result from 7 or more days before, and every one since, was already above
+  the baseline, the lowest of those is used and the difference is reported as a doubt. So 1.4 rising
+  by 0.05 a day to 2.1 over 14 days is `insufficient_data`, not stage 1. Without a baseline, each result is compared with the lowest usable result
   of the 7 days before it. The usual creatinine may be lower than that, so a stage below 3 is then
   always a minimum (`stage_is_minimum`).
-- **4.0 mg/dL after an earlier rise.** With a baseline of 3.5, the series 3.5, 3.8, 3.9, 4.0 on four
-  days meets the definition at 3.8, but 4.0 is no longer 0.3 above the 48 hours before it. It is
-  stage 3 if both belong to one episode. The guideline does not say how long an episode lasts, so the
-  stage is reported as a minimum with that reason.
+- **4.0 mg/dL after an earlier rise.** 3.5, 3.8 and 4.0 at 0, 24 and 72 hours meet the definition at
+  3.8, so 4.0 is stage 3 although it is not 0.3 above the 48 hours before it. This needs the earlier
+  result to be at most 7 days old and no lower result since. Otherwise both may belong to different
+  episodes, which the guideline does not define, and the stage is reported as a minimum.
 - **Thresholds are exact.** 48 h 00 min counts, 48 h 01 min does not. A rise of exactly 0.3 mg/dL and
   a ratio of exactly 1.5 count. The arithmetic is decimal, on the digits written in the JSON.
-- **Two printed limits.** 0.3 mg/dL is 26.52 µmol/L, but the guideline prints 26.5. The 0.3 mg/dL
-  limit is used when both numbers were recorded in mass units, and 26.5 µmol/L when either was
-  recorded in moles.
+- **Two printed limits.** 0.3 mg/dL is 26.52 µmol/L, but the guideline prints 26.5. Results
+  recorded in one unit are held to the limit printed in it. For mixed units, a rise from 26.5 to
+  26.52 µmol/L is undecided and named in `reasons`.
 
 ## When the answer is "not met"
 
@@ -189,13 +192,15 @@ How the text is applied:
    falls, looks the same as a normal one (cases F and H of the guideline's Table 7).
 3. The latest result has an earlier usable result within the 48 hours before it.
 4. Every other result has one too, or is less than 0.3 mg/dL above the baseline. Otherwise it may
-   have risen within 48 hours without a sample to show it.
+   have risen within 48 hours without a sample to show it. This includes the 7 days before the
+   period.
 5. No result contradicts the baseline: none reaches 1.5 times a result of the 7 days before it that is
    below the supplied baseline.
 6. Nothing was skipped except exact repeats.
 7. The Bundle is complete: no `next` or `previous` link, no `total` above the number of
    entries marked `search.mode: match`, no
-   entry without a resource, no `OperationOutcome`, and no Observation inside another resource.
+   entry without a resource, no `OperationOutcome`, and no Observation or Bundle inside another
+   resource, as in a batch response.
 
 If any of these fails, the answer is `insufficient_data` and `reasons` says which. **Even
 `criteria_not_met` is not "no AKI"**: urine output and dialysis were not looked at.
@@ -249,8 +254,9 @@ plus a text summary. See the [MCP Server Guide](MCP_SERVER_GUIDE.md) for connect
   under 18 are not assessed, and newborns need other definitions.
 - Only recorded results are compared. A rise and fall between two samples is not seen, and one
   earlier sample is enough to answer the 48-hour question.
-- With a supplied baseline, a result far from any other is still presumed to have risen within 7
-  days, as the guideline allows. The guideline discusses estimating an unknown baseline; this tool
+- With a supplied baseline, a raised result with none before it is presumed to have risen within 7
+  days, as the guideline allows. Of the results more than 7 days before the period, only the last is
+  looked at. The guideline discusses estimating an unknown baseline; this tool
   does not.
 - Creatinine also moves with fluids, muscle mass, some drugs and a change of laboratory or method.
   Recorded values are compared as they are; the rounding a laboratory applied is not modelled.
