@@ -230,7 +230,9 @@ _UNSPECIFIED = "109"
 
 
 def _pneumococcal(
-    *doses: tuple[str | dict[str, Any], str | None], birth_date: str = "1958-05-10"
+    *doses: tuple[str | dict[str, Any], str | None],
+    birth_date: str = "1958-05-10",
+    as_of: date = date(2026, 12, 13),
 ) -> tuple[CareGapFinding, list[dict[str, Any]]]:
     """Evaluate a patient, 68 years old by default, with these (CVX code, date) doses."""
     entries: list[dict[str, Any]] = [
@@ -248,7 +250,7 @@ def _pneumococcal(
             }
         )
     bundle = {"resourceType": "Bundle", "entry": [{"resource": entry} for entry in entries]}
-    report = evaluate_care_gaps(bundle, as_of=date(2026, 12, 13))
+    report = evaluate_care_gaps(bundle, as_of=as_of)
     finding = next(f for f in report.findings if f.measure_id == "acip_pneumococcal")
     return finding, [c for c in to_cds_cards(report) if "pneumococcal" in c["summary"]]
 
@@ -265,6 +267,7 @@ def _pneumococcal(
         ([(_PCV13, "2016-03-01")], "due", "2017-03-01", "1 year after"),
         ([(_PCV15, "2025-01-15")], "due", "2026-01-15", "1 year after"),
         ([(_PCV15, "2026-06-01")], "not_yet_due", "2027-06-01", "1 year after"),
+        ([(_PCV15, "2024-01-01"), (_PCV13, "2026-12-01")], "not_yet_due", "2027-12-01", "PPSV23"),
         ([(_PCV15, "2024-01-15"), (_PPSV23, "2025-01-15")], "up_to_date", None, "complete"),
         ([(_PPSV23, "2019-01-15"), (_PCV15, "2024-01-15")], "up_to_date", None, "complete"),
         ([(_PCV15, "2025-01-15"), (_PPSV23, "2025-06-15")], "missing_data", None, "8 weeks"),
@@ -274,6 +277,12 @@ def _pneumococcal(
         ([(_PCV13, "2023-01-01"), (_PPSV23, "2022-01-01")], "not_yet_due", "2028-01-01", "5 y"),
         ([(_PCV13, "2016-01-01"), (_PPSV23, "2023-05-09")], "not_yet_due", "2028-05-09", "5 y"),
         ([(_PCV13, "2016-01-01"), (_PPSV23, "2023-05-10")], "up_to_date", None, "shared clinical"),
+        (
+            [(_PCV13, "2016-03-01"), (_PPSV23, "2024-01-15"), (_UNSPECIFIED, "2020-01-01")],
+            "up_to_date",
+            None,
+            "shared clinical",
+        ),
     ],
 )
 def test_pneumococcal_status_follows_the_vaccines_received(
@@ -314,10 +323,88 @@ def test_pneumococcal_unknown_product_or_date_is_missing_data(
     assert cards == []
 
 
-def test_pneumococcal_partial_date_is_enough_when_every_possible_day_agrees() -> None:
-    finding, _ = _pneumococcal((_PPSV23, "2020"))
+@pytest.mark.parametrize("known", [_PCV13, _PCV15, _PPSV23])
+def test_pneumococcal_unknown_product_suggests_no_vaccine(known: str) -> None:
+    """The right vaccine and interval depend on what the unspecified dose was."""
+    finding, _ = _pneumococcal((known, "2026-06-01"), (_UNSPECIFIED, "2020-01-01"))
 
-    assert (finding.status, finding.last_completed_date) == ("due", "2020")
+    assert finding.status == "missing_data"
+    assert finding.recommended_action == "Identify the product that was given."
+
+
+@pytest.mark.parametrize(
+    ("birth_date", "ppsv23_date", "asked", "not_asked"),
+    [
+        ("1958", "2023-05-10", "birth date", "PPSV23"),
+        ("1958-05-10", "2023", "PPSV23", "birth date"),
+    ],
+)
+def test_pneumococcal_asks_for_the_date_that_is_incomplete(
+    birth_date: str, ppsv23_date: str, asked: str, not_asked: str
+) -> None:
+    finding, _ = _pneumococcal(
+        (_PCV13, "2016-01-01"), (_PPSV23, ppsv23_date), birth_date=birth_date
+    )
+
+    assert finding.status == "missing_data"
+    assert finding.recommended_action
+    assert asked in finding.recommended_action
+    assert not_asked not in finding.recommended_action
+
+
+@pytest.mark.parametrize(
+    ("doses", "status", "between"),
+    [
+        ([(_PPSV23, "2020")], "due", ("2021-01-01", "2021-12-31")),
+        ([(_PPSV23, "2026-01")], "not_yet_due", ("2027-01-01", "2027-01-31")),
+        # An undated dose was given at some point up to the evaluation date.
+        ([(_PPSV23, "2026-06-01"), (_PPSV23, None)], "not_yet_due", ("2027-06-01", "2027-12-13")),
+        ([(_PCV13, None), (_PPSV23, "2023-01-01")], "not_yet_due", ("2028-01-01", "2031-12-13")),
+    ],
+)
+def test_pneumococcal_incomplete_date_gives_a_range_not_an_exact_due_date(
+    doses: list[tuple[str, str | None]], status: str, between: tuple[str, str]
+) -> None:
+    finding, _ = _pneumococcal(*doses)
+
+    assert (finding.status, finding.next_due_date) == (status, None), finding.rationale
+    assert "between {} and {}".format(*between) in finding.rationale
+    assert "20" not in (finding.recommended_action or "").replace("PCV20", "")
+
+
+@pytest.mark.parametrize(
+    ("doses", "status", "last_completed"),
+    [
+        ([(_PCV20, "2026")], "missing_data", None),
+        ([(_PCV20, "2026-06")], "missing_data", None),
+        ([(_PCV20, "2026-13-01")], "missing_data", None),
+        ([(_PPSV23, "2019-01-01"), (_PCV20, "2026")], "missing_data", "2019-01-01"),
+        ([(_PCV15, "2024-01-01"), (_PPSV23, "2026")], "missing_data", "2024-01-01"),
+        ([(_PPSV23, "2019-01-01"), (_PPSV23, "2026")], "missing_data", "2019-01-01"),
+        # The status is the same whether or not the 2026 dose was given.
+        ([(_PCV20, "2023-01-01"), (_PCV20, "2026")], "up_to_date", "2023-01-01"),
+        ([(_PPSV23, "2026-03-01"), (_PPSV23, "2026")], "not_yet_due", "2026-03-01"),
+        ([(_PPSV23, "2019-01-01"), (_PCV20, "2027")], "due", "2019-01-01"),
+    ],
+)
+def test_pneumococcal_dose_that_may_be_later_than_as_of_is_not_assumed_given(
+    doses: list[tuple[str, str]], status: str, last_completed: str | None
+) -> None:
+    finding, cards = _pneumococcal(*doses, as_of=date(2026, 6, 1))
+
+    assert (finding.status, finding.last_completed_date) == (status, last_completed)
+    assert len(cards) == (1 if status == "due" else 0)
+    if status == "missing_data":
+        assert finding.recommended_action
+        assert f"Immunization/i{len(doses) - 1}" in finding.recommended_action
+    if status == "not_yet_due":
+        assert finding.next_due_date is None
+
+
+def test_pneumococcal_partial_date_ending_on_as_of_counts() -> None:
+    finding, _ = _pneumococcal((_PCV20, "2026"), as_of=date(2026, 12, 31))
+
+    assert finding.status == "up_to_date"
 
 
 @pytest.mark.parametrize(
@@ -330,6 +417,10 @@ def test_pneumococcal_partial_date_is_enough_when_every_possible_day_agrees() ->
         ("Prevnar 20", "up_to_date"),
         ("CAPVAXIVE", "up_to_date"),
         ("Prevnar", "missing_data"),
+        ("Declined PCV20", "due"),
+        ("No prior PCV20", "due"),
+        ("PCV20 declined", "missing_data"),
+        ("Declined 20-valent pneumococcal conjugate vaccine", "missing_data"),
     ],
 )
 def test_pneumococcal_product_is_read_from_the_label(label: str, status: str) -> None:
