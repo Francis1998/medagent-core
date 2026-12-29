@@ -8,6 +8,7 @@ Subcommands:
 * ``run`` — grade recorded and/or generated answers, print a summary and write
   JSON + Markdown reports.
 * ``compare`` — pair saved configurations by prompt ID and report regressions.
+* ``worst-at-k`` — how low scores can fall across repeated runs of the same dataset.
 
 Exit codes: 0 success; 1 a requested score or regression gate failed;
 2 invalid arguments or input files. Errors name the file, line and field but
@@ -58,6 +59,13 @@ def _unit_interval(value: str) -> float:
     return number
 
 
+def _floor(value: str) -> tuple[int, float]:
+    k, sep, score = value.partition("=")
+    if not sep or not k.isdecimal():
+        raise argparse.ArgumentTypeError(f"{value!r} is not K=SCORE, for example 5=0.6")
+    return int(k), _unit_interval(score)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m medagent.evals",
@@ -77,6 +85,26 @@ def _build_parser() -> argparse.ArgumentParser:
     def dataset_arg(sub: argparse.ArgumentParser) -> None:
         sub.add_argument(
             "--dataset", required=True, type=Path, help="rubric dataset (HealthBench JSONL)"
+        )
+
+    def bootstrap_args(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument(
+            "--bootstrap-samples",
+            type=int,
+            default=DEFAULT_BOOTSTRAP_SAMPLES,
+            help=f"bootstrap resamples, 0 disables the CI (default: {DEFAULT_BOOTSTRAP_SAMPLES})",
+        )
+        sub.add_argument(
+            "--seed",
+            type=int,
+            default=DEFAULT_SEED,
+            help=f"bootstrap seed (default: {DEFAULT_SEED})",
+        )
+        sub.add_argument(
+            "--confidence",
+            type=float,
+            default=DEFAULT_CONFIDENCE,
+            help=f"confidence level of the interval (default: {DEFAULT_CONFIDENCE})",
         )
 
     validate = commands.add_parser("validate", help="validate a dataset and responses files")
@@ -118,21 +146,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_OUTPUT,
         help=f"report path without extension (default: {DEFAULT_OUTPUT})",
     )
-    run.add_argument(
-        "--bootstrap-samples",
-        type=int,
-        default=DEFAULT_BOOTSTRAP_SAMPLES,
-        help=f"bootstrap resamples, 0 disables the CI (default: {DEFAULT_BOOTSTRAP_SAMPLES})",
-    )
-    run.add_argument(
-        "--seed", type=int, default=DEFAULT_SEED, help=f"bootstrap seed (default: {DEFAULT_SEED})"
-    )
-    run.add_argument(
-        "--confidence",
-        type=float,
-        default=DEFAULT_CONFIDENCE,
-        help=f"confidence level of the interval (default: {DEFAULT_CONFIDENCE})",
-    )
+    bootstrap_args(run)
     run.add_argument(
         "--no-evidence",
         action="store_true",
@@ -160,6 +174,31 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="exit 1 for any lower paired score or missing response on either side",
     )
+    worst = commands.add_parser(
+        "worst-at-k", help="expected lowest score among k answers, from repeated saved reports"
+    )
+    worst.add_argument(
+        "reports",
+        nargs="+",
+        type=Path,
+        metavar="REPORT",
+        help="JSON reports from separate runs of one configuration on one dataset",
+    )
+    worst.add_argument(
+        "--label", help="configuration to read (needed when a report holds more than one)"
+    )
+    worst.add_argument(
+        "--format", choices=["text", "json", "markdown"], default="text", help="default: text"
+    )
+    bootstrap_args(worst)
+    worst.add_argument(
+        "--min-worst-at-k",
+        action="append",
+        default=[],
+        type=_floor,
+        metavar="K=SCORE",
+        help="exit 1 when the worst-at-K score is below SCORE (repeatable, for CI gates)",
+    )
     return parser
 
 
@@ -173,6 +212,30 @@ def _compare(args: argparse.Namespace) -> int:
     ):
         return EXIT_BELOW_THRESHOLD
     return EXIT_OK
+
+
+def _worst_at_k(args: argparse.Namespace) -> int:
+    from medagent.evals.worst_at_k import worst_at_k_report
+
+    result = worst_at_k_report(
+        args.reports,
+        label=args.label,
+        bootstrap_samples=args.bootstrap_samples,
+        seed=args.seed,
+        confidence=args.confidence,
+    )
+    below = [
+        f"worst-at-{k} score {result.at(k).score} is below {floor}"
+        for k, floor in args.min_worst_at_k
+        if not result.reaches(k, floor)
+    ]
+    if args.format == "json":
+        print(json.dumps(asdict(result), allow_nan=False))
+    else:
+        print(result.render(markdown=args.format == "markdown"))
+    for line in below:
+        print(line, file=sys.stderr)
+    return EXIT_BELOW_THRESHOLD if below else EXIT_OK
 
 
 def _validate(dataset: RubricDataset, sources: Sequence[ResponseSource]) -> int:
@@ -245,6 +308,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "compare":
             return _compare(args)
+        if args.command == "worst-at-k":
+            return _worst_at_k(args)
         dataset = load_dataset(args.dataset)
         if args.command == "validate":
             return _validate(dataset, args.responses)

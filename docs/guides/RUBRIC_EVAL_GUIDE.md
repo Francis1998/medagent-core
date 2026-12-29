@@ -250,6 +250,7 @@ never prompt or answer text.
 | `generate --dataset PATH --output PATH` | Answer every example with medagent's offline pipeline and write a responses JSONL file |
 | `run --dataset PATH [options]` | Grade recorded and/or generated answers, print a summary, write the reports |
 | `compare --baseline LABEL=PATH --candidate LABEL=PATH [--json] [--fail-on-regression]` | [Pair saved JSON reports by prompt ID](RUBRIC_COMPARE_GUIDE.md), without regrading |
+| `worst-at-k REPORT REPORT ... [--label NAME] [--format text\|json\|markdown] [--min-worst-at-k K=SCORE]` | [Measure consistency across repeated runs](WORST_AT_K_GUIDE.md) from their saved JSON reports |
 
 `run` options:
 
@@ -359,7 +360,9 @@ python -m medagent.evals run --dataset my_rubrics.jsonl \
 Compare overall scores together with their CIs: with a dozen cases, intervals overlap easily.
 Compare per-axis rows and *Points lost* to see *where* configurations differ, and check that
 coverage is comparable. To catch individual score drops hidden by the aggregate, use
-[paired comparison](RUBRIC_COMPARE_GUIDE.md) on one or two saved reports.
+[paired comparison](RUBRIC_COMPARE_GUIDE.md) on one or two saved reports. One answer per question
+does not show whether a model answers the same way twice; record several rounds and use
+[worst-at-k](WORST_AT_K_GUIDE.md) for that.
 
 ## How it fits with the rest of medagent
 

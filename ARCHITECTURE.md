@@ -460,6 +460,8 @@ flowchart LR
     runner --> grader["grader.py<br/>deterministic rules<br/>met · not_met · ungraded"]
     grader --> scoring["scoring.py<br/>HealthBench score · axes · themes<br/>seeded bootstrap CI"]
     scoring --> report["report.py<br/>results/*.json + *.md"]
+    report --> compare["compare.py<br/>two runs, paired by prompt ID"]
+    report --> worst["worst_at_k.py<br/>repeated runs, expected lowest score"]
 ```
 
 Generation reuses the real state machine (INTAKE de-identification and scope checks, SAFETY_CHECK

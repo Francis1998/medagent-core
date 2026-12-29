@@ -96,6 +96,16 @@ def _check_labels(labels: Sequence[str]) -> None:
         raise EvalConfigError(f"duplicate configuration label(s): {', '.join(duplicates)}")
 
 
+def check_bootstrap(samples: int, seed: int, confidence: float) -> None:
+    """Raise :class:`EvalConfigError` for bootstrap settings out of range."""
+    if not 0 <= samples <= MAX_BOOTSTRAP_SAMPLES:
+        raise EvalConfigError(f"bootstrap samples must be within 0-{MAX_BOOTSTRAP_SAMPLES}")
+    if seed < 0:
+        raise EvalConfigError("seed must be a non-negative integer")
+    if not 0.0 < confidence < 1.0:
+        raise EvalConfigError("confidence must be within (0, 1)")
+
+
 async def run_evaluation(
     dataset: RubricDataset,
     sources: Sequence[ResponseSource] = (),
@@ -135,12 +145,7 @@ async def run_evaluation(
     if generate_offline and not LABEL_PATTERN.match(label):
         raise EvalConfigError(f"configuration label {label!r} is invalid")
     _check_labels([source.label for source in sources] + ([label] if generate_offline else []))
-    if not 0 <= bootstrap_samples <= MAX_BOOTSTRAP_SAMPLES:
-        raise EvalConfigError(f"bootstrap samples must be within 0-{MAX_BOOTSTRAP_SAMPLES}")
-    if seed < 0:
-        raise EvalConfigError("seed must be a non-negative integer")
-    if not 0.0 < confidence < 1.0:
-        raise EvalConfigError("confidence must be within (0, 1)")
+    check_bootstrap(bootstrap_samples, seed, confidence)
 
     def score(name: str, responses: Mapping[str, str], source: str) -> ConfigResult:
         return score_configuration(
