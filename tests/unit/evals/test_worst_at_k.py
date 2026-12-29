@@ -79,7 +79,7 @@ def test_worked_example_matches_the_hand_calculation() -> None:
     assert [(row.prompt_id, row.spread) for row in result.examples] == [
         ("chest-pain", 1.5),
         ("new-headache", 1.0),
-        ("kidney-ibuprofen", 0.2),
+        ("kidney-ibuprofen", pytest.approx(0.2)),
         ("child-rash", 0.0),
     ]
     negative = result.negative_criteria
@@ -179,15 +179,25 @@ def _add_configuration(report: dict) -> None:
         (_example(lambda row: row.update(prompt_id="z")), "prompt IDs differ"),
         (
             _example(lambda row: row["grades"][0].update(criterion=CANARY)),
-            "criteria, points or the set of ungraded criteria differ for a",
+            "criteria, points or checks differ for a",
         ),
         (
-            _example(lambda row: row["grades"][1].update(verdict="ungraded")),
-            "criteria, points or the set of ungraded criteria differ for a",
+            _example(lambda row: row["grades"][1].update(verdict="ungraded", grader=None)),
+            "criteria do not match the dataset's counts",
         ),
         (_example(lambda row: row["grades"][1].update(verdict="met")), "invalid rubric report"),
+        (
+            _example(lambda row: row["grades"][1].update(verdict="ungraded")),
+            "invalid rubric report",
+        ),
         (_example(lambda row: row["grades"][1].update(points=10**400)), "invalid rubric report"),
         (_example(lambda row: row["grades"].reverse()), "invalid rubric report"),
+        (
+            _example(lambda row: row["grades"][0].update(grader="rule:length")),
+            "criteria, points or checks differ for a",
+        ),
+        (_set("dataset", "criteria", 5), "criteria do not match the dataset's counts"),
+        (lambda report: report.update(configurations=[]), "invalid rubric report"),
     ],
 )
 def test_mismatched_reports_are_refused_without_echoing_criteria(
@@ -285,3 +295,69 @@ def test_long_tables_say_how_many_rows_are_left_out(tmp_path: Path) -> None:
         text = result.render(markdown=markdown)
         assert text.count("2 more in the JSON output") == 2
         assert text.count("q09") == 2 and "q10" not in text
+
+
+def _copies(tmp_path: Path, change) -> list[str]:
+    """Copy the shipped reports, applying ``change`` to each example of each copy."""
+    paths = []
+    for saved in RUNS:
+        report = json.loads(saved.read_text("utf-8"))
+        for example in report["configurations"][0]["examples"]:
+            change(example)
+        path = tmp_path / saved.name
+        path.write_text(json.dumps(report), "utf-8")
+        paths.append(str(path))
+    return paths
+
+
+def test_a_copy_is_recognised_when_only_a_derived_total_is_written_differently(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = RUNS[3].read_text("utf-8")
+    copy = tmp_path / "copy.json"
+    assert '"achieved_points": 0,' in raw
+    copy.write_text(raw.replace('"achieved_points": 0,', '"achieved_points": -0.0,', 1), "utf-8")
+    assert main(["worst-at-k", *map(str, RUNS), str(copy)]) == 2
+    assert "the same run was given twice" in capsys.readouterr().err
+
+
+def test_a_criterion_missing_from_every_run_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def forget_ungraded(example: dict) -> None:
+        example["grades"] = [g for g in example["grades"] if g["verdict"] != "ungraded"]
+
+    assert main(["worst-at-k", *_copies(tmp_path, forget_ungraded)]) == 2
+    output = capsys.readouterr()
+    assert not output.out and "criteria do not match the dataset's counts" in output.err
+
+
+@pytest.mark.parametrize("edited", [1, 2])
+@pytest.mark.parametrize("points", [0, 1e-10])
+def test_tiny_totals_cannot_invent_a_score(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], points: float, edited: int
+) -> None:
+    rubrics = {"real": [_rule("good", 1)], "tiny": [_rule("good", points), _rule("bad", -1)]}
+    paths = _runs(tmp_path, rubrics, [{"real": "good", "tiny": "no"}, {"real": "", "tiny": "no x"}])
+
+    def invent(report: dict) -> None:
+        example = report["configurations"][0]["examples"][1]
+        example.update(score=1.0, achieved_points=1e-10, graded_positive_points=1e-10)
+
+    for path in paths[:edited]:
+        _edit(path, invent)
+    capsys.readouterr()
+    assert main(["worst-at-k", *map(str, paths)]) == 2
+    assert f"invalid rubric report: {paths[0]}" in capsys.readouterr().err
+
+
+def test_gate_compares_at_full_precision(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rubrics = {"a": [_rule("good", 17), _rule("extra", 13)]}
+    args = ["worst-at-k", *map(str, _runs(tmp_path, rubrics, [{"a": "good"}, {"a": "good x"}]))]
+    capsys.readouterr()
+    # 17/30 is 0.5666666666666667, just below the first floor.
+    assert main([*args, "--min-worst-at-k", "2=0.566666666667"]) == 1
+    assert "0.5666666666666667 is below 0.566666666667" in capsys.readouterr().err
+    assert main([*args, "--min-worst-at-k", "2=0.5666666666666667"]) == 0

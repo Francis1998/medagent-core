@@ -222,7 +222,8 @@ python -m medagent.evals worst-at-k results/round-*.json --min-worst-at-k 5=0.6
 `--min-worst-at-k K=SCORE` exits with 1 when the worst-at-`K` score is below `SCORE`. `K` is
 written out so that adding runs later does not change what the gate means. Repeat the option to set
 several floors; all must hold. A `K` larger than the number of runs is an error (exit 2), not a
-pass. The gate checks the score, not the lower end of its confidence interval.
+pass. The comparison uses the full-precision score, not the three decimals of the text output, and
+allows only for floating-point rounding error. It does not look at the confidence interval.
 
 | Exit code | Meaning |
 |---:|---|
@@ -238,12 +239,12 @@ code 2 and a message that names the file:
 | Situation | What to do |
 |---|---|
 | Reports from different datasets, even if only whitespace differs | Grade every round against the same dataset file |
-| Different criteria, points or graded criteria for a question; different scoring formula, grader or report version | Grade every round again with the same medagent-core version |
+| Different criteria, points or checks for a question; different scoring formula, grader or report version | Grade every round again with the same medagent-core version |
 | Different labels | Grade every round under the same label |
 | A run has no answer for some question | Fill in the missing answers and grade that round again. Questions are never dropped to make runs match |
 | The same file twice, or a copy of the same run | Pass each run once |
 | A report with several configurations and no `--label` | Add `--label NAME` |
-| Duplicate JSON keys, or scores that do not add up from the saved criteria | Write the report again with `run`; do not edit it |
+| Duplicate JSON keys, scores that do not add up from the saved criteria, or criteria missing from a report | Write the report again with `run`; do not edit it |
 
 If two rounds have the same verdicts and answer lengths for **every** question but were graded
 separately, the command continues and prints a note. That is normal for a model that always gives
@@ -304,8 +305,9 @@ print(result.at(5).score, result.drop)  # 0.225 0.49
 - **Reports do not record the grader's code version.** Grade all rounds with the same medagent-core
   version, or a changed rule can look like an inconsistent model.
 - **Reports are not signed.** The checks catch mix-ups, not deliberate changes. Copies of one run
-  are recognised by timestamp, answers path and verdicts; the same answers graded again later only
-  cause a note.
+  are recognised by timestamp, answers path, verdicts and answer lengths; the same answers graded
+  again later only cause a note. Timestamps are in whole seconds, so two real rounds that were graded
+  from the same path within one second with equal results are refused as well. Grade one again.
 - **Scores are not comparable with published HealthBench results** unless you use the same dataset
   and grader. HealthBench grades with a model; this repository uses fixed rules and excludes
   criteria it cannot check.

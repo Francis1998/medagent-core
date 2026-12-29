@@ -225,9 +225,9 @@ def _worst_at_k(args: argparse.Namespace) -> int:
         confidence=args.confidence,
     )
     below = [
-        f"worst-at-{k} score {score:.12g} is below {floor:.12g}"
+        f"worst-at-{k} score {result.at(k).score} is below {floor}"
         for k, floor in args.min_worst_at_k
-        if (score := result.at(k).score) < floor
+        if not result.reaches(k, floor)
     ]
     if args.format == "json":
         print(json.dumps(asdict(result), allow_nan=False))

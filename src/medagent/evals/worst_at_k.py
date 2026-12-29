@@ -19,8 +19,10 @@ fit. This measures consistency under one rubric. It says nothing about clinical 
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
+import sys
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -31,10 +33,10 @@ from statistics import fmean
 from pydantic import Field, model_validator
 
 from medagent.evals.compare import _Config, _Dataset, _Example, _Fields, _Report, read_report
-from medagent.evals.dataset import MAX_ABS_POINTS, MAX_CRITERIA_PER_EXAMPLE
+from medagent.evals.dataset import MAX_ABS_POINTS, MAX_CRITERIA_PER_EXAMPLE, MAX_EXAMPLES
 from medagent.evals.grader import MET, UNGRADED, Verdict
 from medagent.evals.report import DISCLAIMER
-from medagent.evals.runner import EvalConfigError, check_bootstrap
+from medagent.evals.runner import MAX_CONFIGURATIONS, EvalConfigError, check_bootstrap
 from medagent.evals.scoring import (
     DEFAULT_BOOTSTRAP_SAMPLES,
     DEFAULT_CONFIDENCE,
@@ -44,14 +46,13 @@ from medagent.evals.scoring import (
 
 MAX_RUNS = 64
 SHOWN = 10
-# Absorbs floating-point noise, so 0.7 in every run cannot fail a 0.7 floor.
-_DECIMALS = 12
+_EPSILON = sys.float_info.epsilon
 
 
 @lru_cache(maxsize=MAX_RUNS * MAX_RUNS)
-def _weights(n: int, k: int) -> tuple[float, ...]:
-    total = math.comb(n, k)
-    return tuple(math.comb(n - rank, k - 1) / total for rank in range(1, n + 1))
+def _counts(n: int, k: int) -> tuple[int, ...]:
+    """In how many ``k``-subsets each of ``n`` ascending scores is the minimum."""
+    return tuple(math.comb(n - rank, k - 1) for rank in range(1, n + 1))
 
 
 def worst_at_k(scores: Sequence[float], k: int) -> float:
@@ -66,8 +67,11 @@ def worst_at_k(scores: Sequence[float], k: int) -> float:
     """
     if not 1 <= k <= len(scores):
         raise ValueError("k must be between 1 and the number of scores")
-    weighted = zip(sorted(scores), _weights(len(scores), k), strict=True)
-    return round(math.fsum(score * weight for score, weight in weighted), _DECIMALS)
+    ordered = sorted(scores)
+    counted = zip(ordered, _counts(len(scores), k), strict=True)
+    value = math.fsum(score * count for score, count in counted) / math.comb(len(scores), k)
+    # An average of minima lies within the scores. Rounding must not move equal scores apart.
+    return min(max(value, ordered[0]), ordered[-1])
 
 
 class _Grade(_Fields):
@@ -75,6 +79,7 @@ class _Grade(_Fields):
     criterion: str
     points: float = Field(ge=-MAX_ABS_POINTS, le=MAX_ABS_POINTS)
     verdict: Verdict
+    grader: str | None
 
 
 class _GradedExample(_Example):
@@ -84,25 +89,39 @@ class _GradedExample(_Example):
     @model_validator(mode="after")
     def _grades_match_points(self) -> _GradedExample:
         graded = [grade for grade in self.grades if grade.verdict != UNGRADED]
-        achieved = math.fsum(grade.points for grade in graded if grade.verdict == MET)
+        met = [grade.points for grade in graded if grade.verdict == MET]
+        achieved = math.fsum(met)
         possible = math.fsum(grade.points for grade in graded if grade.points > 0)
+        # The saved totals may carry summation error from another Python version, no more.
+        noise = len(self.grades) * _EPSILON
         if (
             [grade.index for grade in self.grades] != list(range(len(self.grades)))
-            or not math.isclose(achieved, self.achieved_points, abs_tol=1e-9)
-            or not math.isclose(possible, self.graded_positive_points, abs_tol=1e-9)
+            or any((grade.grader is None) != (grade.verdict == UNGRADED) for grade in self.grades)
+            or abs(achieved - self.achieved_points) > noise * math.fsum(map(abs, met))
+            or abs(possible - self.graded_positive_points) > noise * possible
         ):
             raise ValueError("grades do not add up to the example's points")
+        # From here on only the verdicts count, so runs of one rubric are scorable or not together.
+        self.score = achieved / possible if possible else None
         return self
+
+
+class _GradedDataset(_Dataset):
+    criteria: int
+    checkable_criteria: int
 
 
 class _GradedConfig(_Config):
     source: str
-    examples: list[_GradedExample]  # type: ignore[assignment]
+    examples: list[_GradedExample] = Field(max_length=MAX_EXAMPLES)  # type: ignore[assignment]
 
 
 class _GradedReport(_Report):
     generated_at: str
-    configurations: list[_GradedConfig]  # type: ignore[assignment]
+    dataset: _GradedDataset
+    configurations: list[_GradedConfig] = Field(  # type: ignore[assignment]
+        min_length=1, max_length=MAX_CONFIGURATIONS
+    )
 
 
 @dataclass(frozen=True)
@@ -110,10 +129,10 @@ class _Run:
     """What one report contributes, without answer text or evidence."""
 
     path: Path
-    dataset: _Dataset
+    dataset: _GradedDataset
     label: str
-    # (criterion, points, was it graded) per criterion, by prompt ID
-    rubric: dict[str, tuple[tuple[str, float, bool], ...]]
+    # (criterion, points, grader or None when ungraded) per criterion, by prompt ID
+    rubric: dict[str, tuple[tuple[str, float, str | None], ...]]
     scores: dict[str, float | None]
     met: dict[str, frozenset[int]]
     origin: tuple[str, str]
@@ -142,17 +161,27 @@ def _load(path: Path, label: str | None) -> _Run:
             "every run must answer every example"
         )
     examples = sorted(config.examples, key=lambda example: example.prompt_id)
-    digest = hashlib.sha256()
-    for example in examples:
-        digest.update(example.model_dump_json().encode())
+    ungraded = sum(grade.grader is None for example in examples for grade in example.grades)
+    total = sum(len(example.grades) for example in examples)
+    counts = report.dataset
+    if (total, total - ungraded, ungraded) != (
+        counts.criteria,
+        counts.checkable_criteria,
+        counts.ungraded_criteria,
+    ):
+        raise EvalConfigError(f"{path}: graded criteria do not match the dataset's counts")
+    # Verdicts and answer lengths only: a total written as -0.0 must not make a copy look new.
+    outcome = [
+        [example.prompt_id, example.response_chars, [grade.verdict for grade in example.grades]]
+        for example in examples
+    ]
     return _Run(
         path=path,
         dataset=report.dataset,
         label=label,
         rubric={
             example.prompt_id: tuple(
-                (grade.criterion, grade.points, grade.verdict != UNGRADED)
-                for grade in example.grades
+                (grade.criterion, grade.points, grade.grader) for grade in example.grades
             )
             for example in examples
         },
@@ -164,7 +193,7 @@ def _load(path: Path, label: str | None) -> _Run:
             for example in examples
         },
         origin=(report.generated_at, config.source),
-        fingerprint=digest.hexdigest(),
+        fingerprint=hashlib.sha256(json.dumps(outcome).encode()).hexdigest(),
     )
 
 
@@ -181,9 +210,7 @@ def _check_same_evaluation(first: _Run, other: _Run) -> None:
         raise EvalConfigError(f"{pair}: report prompt IDs differ")
     for prompt_id, criteria in first.rubric.items():
         if other.rubric[prompt_id] != criteria:
-            raise EvalConfigError(
-                f"{pair}: criteria, points or the set of ungraded criteria differ for {prompt_id}"
-            )
+            raise EvalConfigError(f"{pair}: criteria, points or checks differ for {prompt_id}")
 
 
 def _load_runs(paths: Sequence[Path], label: str | None) -> list[_Run]:
@@ -203,7 +230,8 @@ def _load_runs(paths: Sequence[Path], label: str | None) -> list[_Run]:
             if (earlier.origin, earlier.fingerprint) == (run.origin, run.fingerprint):
                 raise EvalConfigError(
                     f"the same run was given twice: {earlier.path} and {run.path} have equal "
-                    "timestamps, answer sources and verdicts"
+                    "timestamps, answer files, verdicts and answer lengths (if they are separate "
+                    "runs, grade one of them again)"
                 )
         runs.append(run)
     return runs
@@ -284,6 +312,11 @@ class WorstAtKReport:
         if not 1 <= k <= self.runs:
             raise EvalConfigError(f"worst-at-{k} needs K from 1 to the number of runs, {self.runs}")
         return self.curve[k - 1]
+
+    def reaches(self, k: int, floor: float) -> bool:
+        """Whether the worst-at-``k`` score is at least ``floor``, up to float rounding error."""
+        largest = max(1.0, *(abs(example.worst) for example in self.examples))
+        return self.at(k).score >= floor - 8 * _EPSILON * largest
 
     def _notes(self) -> list[str]:
         coverage = self.graded_positive_points_coverage
@@ -392,10 +425,10 @@ def _negative_criteria(runs: Sequence[_Run]) -> NegativeCriteria:
     graded = ungraded = answers_triggering = 0
     triggered: list[TriggeredCriterion] = []
     for prompt_id, criteria in runs[0].rubric.items():
-        for index, (_, points, was_graded) in enumerate(criteria):
+        for index, (_, points, grader) in enumerate(criteria):
             if points >= 0:
                 continue
-            if not was_graded:
+            if grader is None:
                 ungraded += 1
                 continue
             graded += 1
@@ -439,7 +472,6 @@ def worst_at_k_report(
     check_bootstrap(bootstrap_samples, seed, confidence)
     runs = _load_runs(paths, label)
     rubric = runs[0].rubric
-    # Scorability depends only on the rubric, which is equal in every run.
     rows = {
         prompt_id: [score for run in runs if (score := run.scores[prompt_id]) is not None]
         for prompt_id in rubric
@@ -453,7 +485,7 @@ def worst_at_k_report(
     try:
         for k in range(1, len(runs) + 1):
             values = [worst_at_k(scores, k) for scores in rows.values()]
-            mean = round(fmean(values), _DECIMALS)
+            mean = fmean(values)
             low = high = None
             if bootstrap_samples and len(values) > 1:
                 low, high, _ = bootstrap_interval(
@@ -470,7 +502,7 @@ def worst_at_k_report(
             mean=worst_at_k(scores, 1),
             worst=min(scores),
             best=max(scores),
-            spread=round(max(scores) - min(scores), _DECIMALS),
+            spread=max(scores) - min(scores),
         )
         for prompt_id, scores in rows.items()
     ]
@@ -480,21 +512,21 @@ def worst_at_k_report(
         groups[run.fingerprint].append(number)
     criteria = [criterion for items in rubric.values() for criterion in items]
     positive = math.fsum(points for _, points, _ in criteria if points > 0)
-    graded = math.fsum(points for _, points, was_graded in criteria if points > 0 and was_graded)
+    graded = math.fsum(points for _, points, grader in criteria if points > 0 and grader)
     return WorstAtKReport(
         label=runs[0].label,
         dataset_sha256=runs[0].dataset.sha256,
         runs=len(runs),
         examples_scored=len(rows),
         unscorable=unscorable,
-        ungraded_criteria=sum(not was_graded for _, _, was_graded in criteria),
+        ungraded_criteria=runs[0].dataset.ungraded_criteria,
         graded_positive_points_coverage=graded / positive if positive else None,
         bootstrap_samples=bootstrap_samples,
         seed=seed,
         confidence=confidence,
         curve=curve,
-        drop=round(curve[0].score - curve[-1].score, _DECIMALS),
-        drop_unclipped=round(curve[0].mean_unclipped - curve[-1].mean_unclipped, _DECIMALS),
+        drop=curve[0].score - curve[-1].score,
+        drop_unclipped=curve[0].mean_unclipped - curve[-1].mean_unclipped,
         negative_criteria=_negative_criteria(runs),
         examples=examples,
         identical_runs=[group for group in groups.values() if len(group) > 1],
