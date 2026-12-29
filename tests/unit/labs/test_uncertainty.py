@@ -57,8 +57,7 @@ def test_a_result_with_a_later_entered_in_error_version_is_not_staged(urls: Any)
     for entry, url in zip(data["entry"][2:], urls, strict=True):
         if url is not None:
             entry["fullUrl"] = url
-    if urls[0] and urls[1] is None:
-        del data["entry"][2]["resource"]["id"]
+            entry["resource"].pop("id")
     result = review(data)
     assert verdict(result) == OPEN
     assert result["skipped_by_reason"] == {"entered_in_error": 2}
@@ -222,6 +221,24 @@ def test_other_measurements_and_other_times_do_not_block_not_met(other: dict[str
     result = review(bundle(*STEADY, other), 1.0)
     assert verdict(result) == NOT_MET
     assert result["counts"]["skipped"] == 0
+
+
+@pytest.mark.parametrize("day", ["2026-12-11", "2026-12-21"])
+def test_a_date_reaches_as_far_as_its_unknown_zone(day: str) -> None:
+    """The review reads from 12 December 11:00Z to 20 December 11:00Z.
+
+    11 December ends at 12:00Z on the 12th at UTC-12; 21 December starts at 10:00Z on the
+    20th at UTC+14.
+    """
+    steady = cr(1.0, "2026-12-19T20:00:00Z"), cr(1.0, "2026-12-20T05:00:00Z")
+    baseline = {"value": 1.0, "unit": "mg/dL"}
+    result = review_creatinine_trend(
+        bundle(*steady, cr(3.0, day)),
+        as_of="2026-12-20T11:00:00Z",
+        lookback_days=1,
+        baseline_creatinine=baseline,
+    ).structured()
+    assert verdict(result) == OPEN
 
 
 def test_an_earlier_skipped_result_blocks_not_met() -> None:
