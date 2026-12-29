@@ -1035,7 +1035,7 @@ def evaluate_care_gaps(
     elif age >= 50:
         doses = read_doses(immunizations, as_of=ref_date)
         pneumo = assess(doses, birth_date=patient.get("birthDate"), as_of=ref_date)
-        dated = [dose for dose in doses if dose.latest is not None]
+        dated = [dose for dose in doses if dose.certain and dose.latest is not None]
         last_dose = max(dated, key=lambda dose: dose.latest or date.min, default=None)
         findings.append(
             CareGapFinding(
