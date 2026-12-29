@@ -131,3 +131,6 @@ def test_a_result_on_the_date_of_birth_does_not_reveal_it() -> None:
     text = json.dumps(review.structured()) + review.summary()
     assert "2026-12-08" not in text
     assert "under 18" in text
+    # 24 h before the visible time would give the withheld one away.
+    assert "24 h" not in text
+    assert "at a withheld date, within 48 h" in text

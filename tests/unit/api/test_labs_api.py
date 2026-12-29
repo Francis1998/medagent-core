@@ -143,7 +143,7 @@ async def test_the_stored_row_and_the_logs_hold_hashes_and_counts_only(
     assert "creatinine_trend_audit_persisted" in events
     with sqlite3.connect(audit_db) as connection:
         recorded = "\n".join(connection.iterdump()) + json.dumps(logs, default=str)
-    for text in (*IDENTIFIERS, "Marlow-ref", "criteria_met", "2026-12-18", "13.8"):
+    for text in (*IDENTIFIERS, "Marlow-ref", "criteria_met", "2026-12-18", "mg/dL", "umol/L"):
         assert text not in recorded
 
 

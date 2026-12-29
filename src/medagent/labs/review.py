@@ -50,6 +50,7 @@ logger = get_logger(__name__)
 # Enough digits that sums and products of recorded values are never rounded.
 _PRECISION = 120
 _SHOWN_IN_SUMMARY = 8
+_MAX_RANGE_VISITS = 200_000
 
 LIMITATIONS = (
     "This describes which published criteria the recorded numbers meet. It is not a diagnosis, "
@@ -194,6 +195,17 @@ def _supplied_baseline(arguments: Mapping[str, Any], path: str) -> Baseline | No
     return Baseline(converted[0], value, raw["unit"], converted[1])
 
 
+def _range_visits(resource: Mapping[str, Any]) -> int:
+    components = resource.get("component")
+    visits = 0
+    for element in [resource, *(components if isinstance(components, list) else [])]:
+        if isinstance(element, dict) and isinstance(code := element.get("code"), dict):
+            codings, ranges = code.get("coding"), element.get("referenceRange")
+            if isinstance(codings, list) and isinstance(ranges, list):
+                visits += len(codings) * len(ranges)
+    return visits
+
+
 def _is_identified(patient: Mapping[str, Any]) -> bool:
     """Does the shared reader find an id or identifier to hash, and not its ``unknown``?"""
     try:
@@ -203,8 +215,17 @@ def _is_identified(patient: Mapping[str, Any]) -> bool:
 
 
 def _check_bundle(bundle: Mapping[str, Any]) -> None:
-    """Refuse bundles whose results cannot be tied to one patient or to a current version."""
+    """Refuse bundles whose results cannot be tied to one patient or to a current version.
+
+    Also bounds what the shared reader does before results are counted: it visits every
+    reference range once per coding.
+    """
     entries = bundle.get("entry", [])
+    if sum(_range_visits(entry.get("resource", {})) for entry in entries) > _MAX_RANGE_VISITS:
+        raise FhirCalculatorInputError(
+            "too_many_results",
+            "FHIR data rejected: Observations repeat too many codings and reference ranges.",
+        )
     if bundle.get("type") == "history" or any(
         isinstance(request := entry.get("request"), dict) and request.get("method") == "DELETE"
         for entry in entries

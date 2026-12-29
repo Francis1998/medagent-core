@@ -47,5 +47,5 @@ def test_the_jsonl_audit_log_holds_hashes_only(tmp_path: Path) -> None:
     _call(_server(modern=True, audit_log_path=path), TOOL, ARGUMENTS)
     line = path.read_text(encoding="utf-8")
     assert json.loads(line.splitlines()[-1])["tool"] == TOOL
-    for text in ("Marlow", "MRN-LABS-DEMO-0011", "1958-02-11", "2.1", "criteria_met"):
+    for text in ("Marlow", "MRN-LABS-DEMO-0011", "1958-02-11", "mg/dL", "umol/L", "criteria_met"):
         assert text not in line

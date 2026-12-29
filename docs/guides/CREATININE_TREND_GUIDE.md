@@ -118,7 +118,7 @@ the reviewed time is listed under `skipped`:
 | `entered_in_error` | Withdrawn, or another version of the same Observation is withdrawn |
 | `cancelled`, `not_final` | `cancelled`; or `preliminary`, `registered`, `unknown` or no status |
 | `no_effective_time` | No time, a time without a UTC offset, or more than one effective time |
-| `imprecise_effective_time` | A date without a time, or only a year or month |
+| `imprecise_effective_time` | A date without a time, a time without seconds, or only a year or month |
 | `release_time_only` | Only `issued`, which is when the result was released, not collected |
 | `effective_period` | A period instead of one collection time |
 | `data_absent`, `no_numeric_value`, `comparator` | No value, text, or a bound such as `>10` |
@@ -262,6 +262,8 @@ plus a text summary. See the [MCP Server Guide](MCP_SERVER_GUIDE.md) for connect
   Recorded values are compared as they are; the rounding a laboratory applied is not modelled.
 - A creatinine under a LOINC code outside the two read and the seven recognised as blood creatinine
   (`21232-4`, `35203-9`, `38483-4`, `59826-8`, `77140-2`, `96590-5`, `101475-2`) is not noticed.
+- Observations from two servers that have the same `id` are treated as versions of one, so they are a
+  `conflict`.
 - Results that a DiagnosticReport refers to but that are not in the Bundle are not noticed.
 - Python callers who pass plain floats get the shortest decimal that prints the float. Use
   `RecordedFloat` as above to keep the digits of the JSON text.

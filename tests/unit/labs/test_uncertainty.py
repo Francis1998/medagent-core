@@ -234,6 +234,8 @@ LOCAL = {"coding": [{"system": "urn:local", "code": "CREA"}]}
         (cr(3.0, BETWEEN, effectiveInstant=D8), "no_effective_time"),
         (cr(3.0, "2026-12"), "imprecise_effective_time"),
         (cr(3.0, "2026-12-08"), "imprecise_effective_time"),
+        # FHIR requires seconds; without them, 48 hours are only known to the minute.
+        (cr(3.0, "2026-12-08T20:00Z"), "imprecise_effective_time"),
         # 19 December ends at 12:00Z on the 20th at UTC-12, and 20 December starts at
         # 10:00Z on the 19th at UTC+14: both can be before or after as_of.
         (cr(3.0, "2026-12-19"), "imprecise_effective_time"),
@@ -405,6 +407,16 @@ def test_the_latest_result_needs_one_from_the_48_hours_before(results: Any) -> N
 # ---------------------------------------------------------------------------
 # Size and exact numbers
 # ---------------------------------------------------------------------------
+
+
+def test_codings_times_reference_ranges_are_bounded() -> None:
+    """The shared reader visits every range once per coding, before results are counted."""
+    crowded = cr(1.0, D9)
+    crowded["code"]["coding"] *= 1000
+    crowded["referenceRange"] = [{"high": {"value": 1.2, "unit": "mg/dL"}}] * 1000
+    with pytest.raises(FhirCalculatorInputError) as raised:
+        review(bundle(crowded))
+    assert raised.value.reason == "too_many_results"
 
 
 def test_the_size_limit_applies_before_results_are_compared(

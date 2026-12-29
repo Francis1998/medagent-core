@@ -416,9 +416,12 @@ def _rationale(item: Assessment, record: PatientRecord) -> list[str]:
             in_mass = rise / UMOL_PER_MG_DL
             shown = f"{fmt_beside(in_mass, (RISE_MG_DL,), trim=True)} mg/dL (>= 0.3 mg/dL)"
         gap = Decimal((point.at - earlier.at) // timedelta(microseconds=1)) / 3_600_000_000
+        # The exact gap beside one visible time would give a withheld time away.
+        hidden = None in (record.when(point.moment)[0], record.when(earlier.moment)[0])
+        before = "within" if hidden else f"{fmt_beside(gap, (48,), trim=True)} h before (<="
         lines.append(
             f"rose by {shown} from {_shown(earlier.recorded, earlier.source.unit_label)} at "
-            f"{_time(record, earlier)}, {fmt_beside(gap, (48,), trim=True)} h before (<= 48 h)"
+            f"{_time(record, earlier)}, {before} 48 h{'' if hidden else ')'}"
         )
     if item.baseline is not None:
         ratio = point.value / item.baseline.value

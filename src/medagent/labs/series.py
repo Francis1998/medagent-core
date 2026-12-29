@@ -76,6 +76,7 @@ MAXIMUM_MG_DL = Decimal(str(_INPUT.maximum))
 BASELINE_WINDOW = timedelta(days=7)
 _EARLIEST_ZONE = timezone(timedelta(hours=14))
 _LATEST_ZONE = timezone(timedelta(hours=-12))
+_WITHOUT_SECONDS = re.compile(r"T\d\d:\d\d(Z|[+-]\d\d:\d\d)$")
 _HISTORY = re.compile(r"/_history/[^/]*$")
 _OBSERVATION_URL = re.compile(r"/Observation/([A-Za-z0-9\-.]{1,64})$")
 
@@ -179,13 +180,18 @@ def plausible(value: Decimal) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _without_seconds(value: Any) -> bool:
+    return isinstance(value, str) and _WITHOUT_SECONDS.search(value) is not None
+
+
 def _bounds(value: Any, tz: timezone) -> Span:
     """The instants a FHIR date or time can stand for; any time when it is unusable."""
     moment = _moment(value, "", tz, partial=True)
     if not isinstance(moment, Moment):
         return _ANY_TIME
     if moment.precision == "time":
-        return Span(moment.at, moment.at)
+        minute = timedelta(minutes=1) if _without_seconds(value) else timedelta(0)
+        return Span(moment.at, moment.at + minute)
     return Span(
         moment.at.replace(tzinfo=_EARLIEST_ZONE), moment.latest.replace(tzinfo=_LATEST_ZONE)
     )
@@ -271,6 +277,8 @@ def _readings(
     times = [key for key in resource if key.startswith("effective") and resource[key] is not None]
     if len(times) > 1:
         moment, span = "no_effective_time", _ANY_TIME
+    elif times and _without_seconds(resource[times[0]]):
+        moment = "imprecise_effective_time"
     components = resource.get("component")
     elements = [resource, *(components if isinstance(components, list) else [])]
     for element in elements:
@@ -427,7 +435,7 @@ def _measured(reading: _Reading) -> Point | tuple[str, str]:
     source, moment = reading.source, reading.source.moment
     if not isinstance(moment, Moment):
         if moment == "imprecise_effective_time":
-            return moment, "effective time is a partial date (year or month only)"
+            return moment, "the effective time is only a year or month, or has no seconds"
         return "no_effective_time", "no single usable effective time (a time needs a UTC offset)"
     if moment.element == "issued":
         return "release_time_only", "only the release time is recorded, not the collection time"
