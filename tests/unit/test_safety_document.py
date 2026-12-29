@@ -25,8 +25,8 @@ def test_sections_are_numbered_once_and_in_order() -> None:
     assert numbers == list(range(1, len(numbers) + 1))
 
 
-def test_subsections_belong_to_their_section_and_are_in_order() -> None:
-    """``### 3.44`` sits under ``## 3.``, once, after every lower number."""
+def test_subsections_belong_to_their_section_without_gaps() -> None:
+    """``### 3.44`` sits under ``## 3.`` and directly follows ``### 3.43``."""
     section = 0
     previous = 0
     misplaced = []
@@ -34,7 +34,7 @@ def test_subsections_belong_to_their_section_and_are_in_order() -> None:
         if match := re.match(r"## (\d+)\.", heading):
             section, previous = int(match[1]), 0
         elif match := re.match(r"### (\d+)\.(\d+)\b", heading):
-            if int(match[1]) != section or int(match[2]) <= previous:
+            if int(match[1]) != section or int(match[2]) != previous + 1:
                 misplaced.append(heading)
             previous = int(match[2])
 

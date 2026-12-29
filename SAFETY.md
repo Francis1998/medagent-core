@@ -363,6 +363,11 @@ Every cross-class agent pair yields an `AceiArbDuplicationRisk` record with both
 
 The tramadol panel includes tramadol and ultram. SSRI/SNRI partners include sertraline, fluoxetine, paroxetine, citalopram, escitalopram, venlafaxine, and duloxetine. Every tramadol × SSRI/SNRI pair yields a `TramadolSsriRisk` record with both medication names, matched agents, partner drug class, `HIGH` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TRAMADOL_SSRI_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
+### 3.52 Clozapine ANC Monitoring
+`safety/clozapine_anc_checker.py` flags **clozapine** (clozapine, Clozaril, FazaClo) and reminds the reader to confirm that **absolute neutrophil count (ANC)** monitoring is current. Clozapine carries a boxed warning for severe neutropenia. The check is a monitoring reminder: it fires whenever one of these names is present and does not read ANC results.
+
+Each distinct agent yields one `ClozapineAncRisk` record with the medication name, matched agent, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication names are matched with deterministic whole-token logic. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/CLOZAPINE_ANC_GUIDE.md`.
+
 ### 3.53 SGLT2 + Loop Diuretic Volume Depletion
 `safety/sglt2_loop_checker.py` flags **SGLT2 inhibitors** (empagliflozin, dapagliflozin, canagliflozin, ertugliflozin) co-prescribed with **loop diuretics** (furosemide, bumetanide, torsemide, ethacrynic acid). Concurrent osmotic and loop diuresis increases volume depletion, hypotension, and acute kidney injury risk. This hazard is distinct from the triple-whammy renal panel and generic drug-drug interaction flagging.
 
@@ -444,8 +449,9 @@ The statin panel includes simvastatin and lovastatin (`CRITICAL`) and atorvastat
 Every unique warfarin × systemic azole pair across separate medication entries yields a `WarfarinAzoleRisk` record with both medication names, canonical agents, `CRITICAL` severity for fluconazole/voriconazole or `HIGH` severity for ketoconazole/itraconazole, and RESEARCH USE ONLY rationale. Topical clotrimazole is intentionally excluded. Medication matching uses deterministic whole-token logic, and duplicate canonical pairs are de-duplicated. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/WARFARIN_AZOLE_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.69 Methotrexate + NSAID Toxicity
+`safety/mtx_nsaid_checker.py` flags **methotrexate** co-prescribed with an **NSAID** (ibuprofen, naproxen or diclofenac — `HIGH`; indomethacin or ketorolac — `CRITICAL`). NSAIDs can reduce the renal elimination of methotrexate and raise the risk of myelosuppression, mucositis, renal injury and hepatotoxicity. It matches the generic name only; the brand-aware check is §3.101.
 
-See .
+Every unique methotrexate × NSAID pair across separate medication entries yields a `MtxNsaidRisk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/MTX_NSAID_GUIDE.md`.
 
 ### 3.70 ACE Inhibitor + Sacubitril/Entresto Contraindication
 `safety/acei_sacubitril_checker.py` flags an **ACE inhibitor** co-prescribed with **sacubitril or Entresto**. Concurrent ACE and neprilysin inhibition is contraindicated because it substantially increases angioedema risk; a minimum **36-hour washout** is required when switching. This focused hazard is distinct from broad ACEI/ARB/ARNI duplication screening.
@@ -618,22 +624,27 @@ Every unique methotrexate × trimethoprim/TMP-SMX pair across separate medicatio
 Every unique tizanidine × CYP1A2-inhibitor pair across separate medication entries yields a `TizanidineCiproRisk` record with both medication names, canonical agents, `CRITICAL` severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TIZANIDINE_CIPRO_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.104 Tacrolimus + Strong CYP3A4 Inhibitor Exposure Risk
+`safety/tacrolimus_cyp3a4_checker.py` flags **tacrolimus** (tacrolimus, Prograf, Envarsus, Astagraf) co-prescribed with a **strong CYP3A4 inhibitor** (ketoconazole, itraconazole, clarithromycin, ritonavir or cobicistat — `CRITICAL`). Inhibition can markedly raise tacrolimus exposure and the risk of nephrotoxicity and neurotoxicity.
 
 Every unique supported primary × partner pair across separate medication entries yields a `TacrolimusCyp3a4Risk` record with both medication names, canonical agents, severity, and RESEARCH USE ONLY rationale. Medication matching uses deterministic whole-token/whole-alias logic, duplicate canonical pairs are de-duplicated, and findings are sorted with the highest severity first. Findings are **advisory** — they never auto-modify medications. See also `docs/guides/TACROLIMUS_CYP3A4_GUIDE.md`. Prefer frontier reasoning models when summarizing findings: **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.105 Dabigatran + Strong P-gp Inhibitor Bleed Risk
+`safety/dabigatran_pgp_checker.py` flags **dabigatran** (dabigatran, Pradaxa) co-prescribed with a **strong P-gp inhibitor** (dronedarone, ketoconazole, itraconazole or cyclosporine/ciclosporin — `CRITICAL`). Inhibition can raise dabigatran exposure and the risk of major bleeding.
 
-Every unique supported primary × partner pair yields a  record. See . Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
+Every unique supported primary × partner pair yields a `DabigatranPgpRisk` record. See `docs/guides/DABIGATRAN_PGP_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.106 Ivabradine + Strong CYP3A4 Inhibitor Bradycardia Risk
+`safety/ivabradine_cyp3a4_checker.py` flags **ivabradine** (ivabradine, Corlanor) co-prescribed with a **strong CYP3A4 inhibitor** (ketoconazole, clarithromycin, ritonavir, itraconazole or nefazodone — `CRITICAL`). Inhibition can raise ivabradine exposure and cause severe bradycardia or conduction disturbances.
 
 Every unique supported primary × partner pair yields a `IvabradineCyp3a4Risk` record. See `docs/guides/IVABRADINE_CYP3A4_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.107 Simvastatin + Amiodarone Myopathy/Rhabdomyolysis Risk
+`safety/simvastatin_amiodarone_checker.py` flags **simvastatin** (simvastatin, Zocor) co-prescribed with **amiodarone** (amiodarone, Cordarone — `CRITICAL`). Amiodarone inhibits the CYP3A4 metabolism of simvastatin and raises the risk of myopathy and rhabdomyolysis.
 
 Every unique supported primary × partner pair yields a `SimvastatinAmiodaroneRisk` record. See `docs/guides/SIMVASTATIN_AMIODARONE_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
 ### 3.108 Midazolam + Strong CYP3A4 Inhibitor Sedation Risk
+`safety/midazolam_cyp3a4_checker.py` flags **midazolam** (midazolam, Versed) co-prescribed with a **strong CYP3A4 inhibitor** (ketoconazole, clarithromycin, ritonavir, itraconazole or nefazodone — `CRITICAL`). Inhibition can raise midazolam exposure and prolong sedation and respiratory depression.
 
 Every unique supported primary × partner pair yields a `MidazolamCyp3a4Risk` record. See `docs/guides/MIDAZOLAM_CYP3A4_GUIDE.md`. Prefer **GPT-6.2 Astra**, **Claude Opus 5.5**, **Gemini 4 Carbon**, **Kimi K3.1 Pro**.
 
