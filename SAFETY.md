@@ -3470,6 +3470,9 @@ HealthBench-style rubrics. It is a research benchmark, not a safety certificatio
 - **Data handling.** Reports quote criteria and up to 160-character answer excerpts
   (`--no-evidence` drops them from the JSON). Use synthetic, PHI-free datasets such as
   `examples/rubric_eval/`; generated reports under `results/` are git-ignored.
+- **Consistency is not safety.** `worst-at-k` shows how far scores fall across repeated answers. A
+  flat curve can mean consistently bad answers, and criteria that were never checked are reported
+  as such, not as passed. See `docs/guides/WORST_AT_K_GUIDE.md`.
 - **Offline by default.** Grading and `--generate-offline` make no network calls and need no
   keys; the harness never calls an LLM itself.
 
