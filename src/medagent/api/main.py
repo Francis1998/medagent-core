@@ -9,7 +9,7 @@ Provides these endpoints:
   POST /cds-services/{id}/feedback    — CDS Hooks card feedback
   POST /trials/eligibility            — research-only clinical-trial eligibility pre-screen
   POST /medication-reconciliation     — research-only medication reconciliation
-  POST /labs/trends                   — research-only review of repeated lab results
+  POST /labs/creatinine-trend         — research-only KDIGO review of repeated creatinine
 """
 
 from __future__ import annotations

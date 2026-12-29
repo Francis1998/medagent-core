@@ -1,4 +1,4 @@
-"""HTTP tests for ``POST /labs/trends`` (research-only lab trend review)."""
+"""HTTP tests for ``POST /labs/creatinine-trend`` (research-only KDIGO creatinine review)."""
 
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ from medagent.mcp.schema import validate
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
 BUNDLE = Path(__file__).resolve().parents[3] / "examples" / "labs" / "patient-bundle.json"
-URL = "/labs/trends"
+URL = "/labs/creatinine-trend"
 AS_OF = "2026-12-19T12:00:00-08:00"
-IDENTIFIERS = ("MRN-LABS-DEMO-0011", "Marlow", "1958-02-11", "lab-trends-demo")
+IDENTIFIERS = ("MRN-LABS-DEMO-0011", "Marlow", "1958-02-11", "creatinine-demo")
 
 
 def body(**extra: Any) -> dict[str, Any]:
@@ -48,7 +48,7 @@ async def recorded_audit(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[
     async def record(event: dict[str, Any]) -> None:
         rows.append(event)
 
-    monkeypatch.setattr(labs_api, "persist_lab_trends_event", record)
+    monkeypatch.setattr(labs_api, "persist_creatinine_trend_event", record)
     yield rows
     await labs_api.drain_audit_writes(timeout=5.0)
 
@@ -65,12 +65,11 @@ async def test_the_example_patient_is_reviewed_with_provenance(recorded_audit: l
     aki = result["kdigo_aki"]
     assert (aki["status"], aki["stage"]) == ("criteria_met", 2)
     assert aki["highest"]["resource_id"] == "cr-4"
-    creatinine = result["series"][0]
-    assert creatinine["skipped_by_reason"] == {"entered_in_error": 1, "duplicate": 1}
+    assert result["skipped_by_reason"] == {"entered_in_error": 1, "duplicate": 1}
     await labs_api.drain_audit_writes(timeout=5.0)
     [row] = recorded_audit
     assert row["review_id"] == result["review_id"]
-    assert (row["result_count"], row["skipped_count"]) == (14, 3)
+    assert (row["result_count"], row["skipped_count"]) == (5, 2)
 
 
 @pytest.mark.parametrize(
@@ -80,7 +79,8 @@ async def test_the_example_patient_is_reviewed_with_provenance(recorded_audit: l
         ({"content": b'{"as_of": NaN}'}, 400, "not valid JSON"),
         ({"json": ["SECRET"]}, 422, "must be a JSON object"),
         ({"json": {"bundle": {"resourceType": "SECRET"}}}, 422, "body.bundle.resourceType"),
-        ({"json": body(analytes=["SECRET"])}, 422, "body.analytes[0] must be one of"),
+        ({"json": body(lookback_days="SECRET")}, 422, "body.lookback_days must be of type"),
+        ({"json": body(bundle={"resourceType": "Bundle"})}, 422, "must hold the Patient"),
         ({"json": body(baseline_creatinine={"value": -1, "unit": "mg/dL"})}, 422, "between"),
     ],
 )
@@ -92,6 +92,14 @@ async def test_bad_requests_are_4xx_without_echo(
     assert text in response.json()["detail"]
     assert "SECRET" not in response.text
     assert recorded_audit == []
+
+
+async def test_json_numbers_are_read_exactly() -> None:
+    """2.0999...9 is below 2.1, but the nearest binary float prints as 2.1."""
+    text = json.dumps(body()).replace('"value": 2.1,', '"value": 2.09999999999999999,')
+    result = (await post(content=text)).json()
+    assert result["skipped_by_reason"]["unsupported_precision"] == 2
+    assert [item["value"] for item in result["results"]] == [1, 1.1, 124, 1.8]
 
 
 async def test_a_body_over_the_limit_is_413(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,7 +114,9 @@ async def audit_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
     monkeypatch.setattr(audit.settings, "database_url", f"sqlite+aiosqlite:///{path}")
     monkeypatch.setattr(audit, "_engine", None)
     monkeypatch.setattr(audit, "_session_factory", None)
-    monkeypatch.setattr(labs_api, "persist_lab_trends_event", labs_audit.persist_lab_trends_event)
+    monkeypatch.setattr(
+        labs_api, "persist_creatinine_trend_event", labs_audit.persist_creatinine_trend_event
+    )
     yield path
     await labs_api.drain_audit_writes(timeout=5.0)
     if audit._engine is not None:
@@ -124,13 +134,13 @@ async def test_the_stored_row_and_the_logs_hold_hashes_and_counts_only(
         response = await post(json=body(patient_ref="Marlow-ref"))
         assert await labs_api.drain_audit_writes(timeout=5.0) == 0
 
-    [row] = await labs_audit.fetch_lab_trends_events(review_id=response.json()["review_id"])
+    [row] = await labs_audit.fetch_creatinine_trend_events(review_id=response.json()["review_id"])
     assert row["patient_id_hash"] == response.json()["patient_id_hash"]
-    assert (row["result_count"], row["skipped_count"]) == (14, 3)
+    assert (row["result_count"], row["skipped_count"]) == (5, 2)
     assert row["baseline_supplied"] is False
-    assert {"lab_trends_reviewed", "lab_trends", "lab_trends_audit_persisted"} <= {
-        log["event"] for log in logs
-    }
+    events = {log["event"] for log in logs}
+    assert {"creatinine_trend_reviewed", "creatinine_trend"} <= events
+    assert "creatinine_trend_audit_persisted" in events
     with sqlite3.connect(audit_db) as connection:
         recorded = "\n".join(connection.iterdump()) + json.dumps(logs, default=str)
     for text in (*IDENTIFIERS, "Marlow-ref", "criteria_met", "2026-12-18", "13.8"):
@@ -143,11 +153,11 @@ async def test_a_failed_audit_write_is_logged_without_its_message(
     async def broken(event: dict[str, Any]) -> None:
         raise RuntimeError("database down: SECRET")
 
-    monkeypatch.setattr(labs_api, "persist_lab_trends_event", broken)
+    monkeypatch.setattr(labs_api, "persist_creatinine_trend_event", broken)
     monkeypatch.setattr(labs_api, "logger", structlog.get_logger(labs_api.__name__))
     with capture_logs() as logs:
         assert (await post(json=body())).status_code == 200
         await labs_api.drain_audit_writes(timeout=5.0)
         await asyncio.sleep(0)
-    assert "lab_trends_audit_persist_failed" in {log["event"] for log in logs}
+    assert "creatinine_trend_audit_persist_failed" in {log["event"] for log in logs}
     assert "SECRET" not in json.dumps(logs, default=str)

@@ -18,6 +18,7 @@ recommendation.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -78,7 +79,11 @@ def _reject_json_constant(name: str) -> Any:
 
 
 async def _read_json(
-    request: Request, limit: int = MAX_REQUEST_BYTES, *, event: str = "calculator_rejected"
+    request: Request,
+    limit: int = MAX_REQUEST_BYTES,
+    *,
+    event: str = "calculator_rejected",
+    parse_float: Callable[[str], float] | None = None,
 ) -> Any:
     """Read and decode a JSON body of at most ``limit`` bytes; ``event`` names the log line."""
     declared = request.headers.get("content-length", "")
@@ -91,7 +96,9 @@ async def _read_json(
         if len(body) > limit:
             raise too_large
     try:
-        return json.loads(bytes(body), parse_constant=_reject_json_constant)
+        return json.loads(
+            bytes(body), parse_constant=_reject_json_constant, parse_float=parse_float
+        )
     except (ValueError, RecursionError):
         logger.warning(event, reason="invalid_json")
         raise HTTPException(

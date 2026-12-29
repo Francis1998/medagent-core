@@ -1,44 +1,50 @@
-"""KDIGO 2012 acute kidney injury staging from serum creatinine only (RESEARCH USE ONLY).
+"""KDIGO 2012 acute kidney injury criteria on serum creatinine only (RESEARCH USE ONLY).
 
-Recommendation 2.1.1: an increase in serum creatinine by >= 0.3 mg/dL (>= 26.5 µmol/L)
-within 48 hours, or to >= 1.5 times baseline, known or presumed to have occurred within
-the prior 7 days. Recommendation 2.1.2 (Table 2): stage 1 is 1.5-1.9 times baseline or
-the 0.3 mg/dL increase, stage 2 is 2.0-2.9 times baseline, stage 3 is 3.0 times baseline
-or an increase to >= 4.0 mg/dL (>= 353.6 µmol/L); for the 4.0 mg/dL rule the definition
-must be met first. The guideline's urine-output, kidney-replacement and under-18 eGFR
-criteria are not assessed.
+Recommendation 2.1.1 defines acute kidney injury by an increase in serum creatinine by
+>= 0.3 mg/dL (>= 26.5 µmol/L) within 48 hours, or to >= 1.5 times baseline, known or
+presumed to have occurred within the prior 7 days (or by urine volume). Table 2 stages it:
+stage 1 is 1.5-1.9 times baseline or the 0.3 mg/dL increase, stage 2 is 2.0-2.9 times
+baseline, stage 3 is 3.0 times baseline or an increase to >= 4.0 mg/dL (>= 353.6 µmol/L).
+The guideline's rationale adds that the 4.0 mg/dL rule needs the definition to be met
+first. Urine output, kidney replacement therapy and the under-18 eGFR criterion are not
+assessed.
 
-Every result is compared with the results before it, as the MIT-LCP mimic-code
-``kdigo_creatinine`` / ``kdigo_stages`` concepts do, with three differences: a caller
-may supply the baseline, dates without a time stay ranges, and unanswerable questions
-are ``insufficient_data`` instead of stage 0. Comparisons use exact decimals.
+``criteria_met`` rests on results that prove it. ``criteria_not_met`` needs a supplied
+baseline and no open question; everything else is ``insufficient_data`` with reasons.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
-from medagent.calculators.base import fmt_beside, fmt_exact
-from medagent.calculators.fhir_inputs import Moment, PatientRecord, _plain
-from medagent.labs.catalogue import KDIGO_AKI, UMOL_PER_MG_DL
-from medagent.labs.series import Elapsed, Point, Series, Skipped, elapsed
+from medagent.calculators.base import Citation, fmt_beside, fmt_exact
+from medagent.calculators.fhir_inputs import PatientRecord, _plain
+from medagent.labs.series import (
+    BASELINE_WINDOW,
+    UMOL_PER_MG_DL,
+    Point,
+    Series,
+)
 
 MET = "criteria_met"
 NOT_MET = "criteria_not_met"
 INSUFFICIENT = "insufficient_data"
-AKI_STATUSES = (MET, NOT_MET, INSUFFICIENT)
+
+KDIGO_AKI = Citation(
+    "KDIGO Clinical Practice Guideline for Acute Kidney Injury. Kidney Int Suppl. "
+    "2012;2(1):1-138 (recommendations 2.1.1 and 2.1.2, Table 2 and its rationale).",
+    url="https://kdigo.org/wp-content/uploads/2016/10/KDIGO-2012-AKI-Guideline-English.pdf",
+)
 
 RISE_WINDOW = timedelta(hours=48)
-BASELINE_WINDOW = timedelta(days=7)
-# The guideline prints both units. 0.3 mg/dL is 26.52 µmol/L, so its 26.5 µmol/L is used
-# when both results were recorded in moles and 0.3 mg/dL otherwise.
-RISE_MG_DL = Decimal("0.3")
+# The guideline prints both units, and 0.3 mg/dL is 26.52 µmol/L. Its 0.3 mg/dL is used when
+# both numbers were recorded in mass units and its 26.5 µmol/L when either was in moles.
 RISE_UMOL = Decimal("26.5")
-STAGE_3_UMOL = Decimal("4.0") * UMOL_PER_MG_DL  # 353.6 µmol/L, as printed
+RISE_MG_DL = Decimal("0.3")
+STAGE_3_UMOL = Decimal("353.6")  # 4.0 mg/dL, exactly
 
 NOT_ASSESSED = (
     "urine output",
@@ -49,50 +55,47 @@ BASELINE_SUPPLIED = "caller_supplied"
 BASELINE_LOWEST = "lowest_in_preceding_7_days"
 _BASELINE_NOTES = {
     BASELINE_SUPPLIED: (
-        "The caller-supplied baseline is used for every result reviewed; a rise from it is "
-        "presumed, not shown, to have occurred within the prior 7 days."
+        "The supplied baseline is used for every result; a rise from it is presumed, not "
+        "shown, to have occurred within the prior 7 days."
     ),
     BASELINE_LOWEST: (
-        "No baseline was supplied, so each result is compared with the lowest usable result in "
-        "the 7 days before it. The patient's usual creatinine may be lower than that."
+        "No baseline was supplied, so each result is compared with the lowest usable result "
+        "in the 7 days before it. The patient's usual creatinine may be lower, so a stage is "
+        "a minimum and the criteria are never reported as not met."
     ),
 }
 _SCOPE = (
     "Creatinine criteria only; urine output and dialysis were not assessed, so this does not "
     "rule acute kidney injury in or out."
 )
-
-
-_PAGINATED = "the bundle is one page of several, so results may be missing"
-_CUT_OFF = (
-    "the bundle has a result from before the reviewed period that could belong to the 7 days "
-    "before; use a larger lookback_days"
-)
+_NO_BASELINE = "no baseline was supplied, and the usual creatinine may be lower than any result"
 
 
 @dataclass(frozen=True)
 class Baseline:
-    """The reference for the 1.5-times criterion. ``point`` is None when caller-supplied."""
+    """The reference for the 1.5-times criterion, in µmol/L. ``point`` is None when supplied."""
 
-    source: str
     value: Decimal
     recorded: Decimal
     unit: str | None
+    in_umol: bool
     point: Point | None = None
 
 
 @dataclass(frozen=True)
 class Assessment:
-    """One creatinine result against the results before it."""
+    """One creatinine result against the results before it.
+
+    ``possible_stage`` is the highest stage that the open questions in ``reasons`` allow.
+    """
 
     point: Point
     stage: int
     possible_stage: int
     baseline: Baseline | None
     rise_from: Point | None
+    compared_within_48_hours: bool
     reasons: tuple[str, ...]
-    fell_from: tuple[int, ...] = ()
-    cut_off: bool = False
 
     @property
     def status(self) -> str:
@@ -100,15 +103,78 @@ class Assessment:
             return MET
         return INSUFFICIENT if self.reasons else NOT_MET
 
+    @property
+    def stage_is_minimum(self) -> bool:
+        return 0 < self.stage < self.possible_stage
+
+
+def rose(value: Decimal, in_umol: bool, earlier: Point | Baseline) -> bool:
+    """An increase of >= 0.3 mg/dL (>= 26.5 µmol/L)."""
+    either = in_umol or earlier.in_umol
+    return value - earlier.value >= (RISE_UMOL if either else RISE_MG_DL * UMOL_PER_MG_DL)
+
+
+def _stage(value: Decimal, risen: bool, baseline: Decimal | None) -> int:
+    def times(factor: str) -> bool:
+        return baseline is not None and value >= Decimal(factor) * baseline
+
+    if times("3") or (value >= STAGE_3_UMOL and (risen or times("1.5"))):
+        return 3
+    if times("2"):
+        return 2
+    return 1 if risen or times("1.5") else 0
+
+
+def _assess(index: int, series: Series, supplied: Baseline | None) -> Assessment:
+    point = series.points[index]
+    before = [p for p in series.points[:index] if point.at - p.at <= BASELINE_WINDOW]
+    recent = [p for p in before if point.at - p.at <= RISE_WINDOW]
+    risen = [p for p in recent if rose(point.value, point.in_umol, p)]
+    rise_from = min(risen, key=lambda p: p.value, default=None)
+    baseline = supplied
+    if supplied is None and before:
+        low = min(before, key=lambda p: p.value)
+        baseline = Baseline(low.value, low.recorded, low.source.unit_label, low.in_umol, low)
+    stage = _stage(point.value, bool(risen), baseline.value if baseline else None)
+
+    reasons = []
+    if supplied is None:
+        reasons.append(_NO_BASELINE)
+    if not recent:
+        reasons.append("no earlier usable result is within the 48 hours before it")
+    window = BASELINE_WINDOW if supplied is None else RISE_WINDOW
+    hidden = sum(
+        item.may_hide_result and item.span.may_overlap(point.at, window) for item in series.skipped
+    )
+    if hidden:
+        reasons.append(
+            f"{hidden} skipped result(s) could be from the {window // timedelta(hours=1)} hours "
+            "before it"
+        )
+    reasons += series.unread
+    if supplied is None:
+        possible = 3
+    else:
+        possible = _stage(point.value, True, supplied.value) if reasons else stage
+    return Assessment(
+        point,
+        stage,
+        possible,
+        baseline,
+        rise_from,
+        bool(recent),
+        tuple(reasons) if possible > stage else (),
+    )
+
 
 @dataclass(frozen=True)
 class AkiReview:
-    """The creatinine series staged result by result, with an overall status."""
+    """The reviewed creatinine results staged one by one, with an overall status."""
 
     record: PatientRecord
-    baseline_source: str
-    assessments: tuple[Assessment, ...] = ()
-    reasons: tuple[str, ...] = field(default=())
+    supplied: Baseline | None
+    assessments: tuple[Assessment, ...]
+    reasons: tuple[str, ...]
 
     @property
     def highest(self) -> Assessment | None:
@@ -127,30 +193,25 @@ class AkiReview:
         return self.highest is not None and bool(self.reasons)
 
     def summary(self) -> str:
-        highest = self.highest
+        highest, why = self.highest, "; ".join(self.reasons)
         if highest is not None:
-            time = _time(self.record, highest.point)
-            least = "at least " if self.stage_is_minimum else ""
-            open_points = f" It is a minimum: {'; '.join(self.reasons)}." if self.reasons else ""
+            least = f"at least stage {highest.stage}" if why else f"stage {highest.stage}"
+            note = f" It could be higher: {why}." if why else ""
             return (
-                f"KDIGO creatinine criteria met: {least}stage {highest.stage}, first reached by "
-                f"the result of {time}.{open_points} {_SCOPE}"
+                f"KDIGO creatinine criteria met: {least}, first reached by the result of "
+                f"{_time(self.record, highest.point)}.{note} {_SCOPE}"
             )
-        if self.reasons:
-            return f"Insufficient data: {'; '.join(self.reasons)}. {_SCOPE}"
-        against = (
-            "the caller-supplied baseline"
-            if self.baseline_source == BASELINE_SUPPLIED
-            else "the lowest result in the 7 days before it"
-        )
+        if why:
+            return f"Insufficient data, needs review: {why}. {_SCOPE}"
         return (
-            f"The latest result ({_time(self.record, self.assessments[-1].point)}) does not meet "
-            f"the KDIGO creatinine criteria against {against}, and no earlier result was shown "
-            f"to meet them. {_SCOPE}"
+            f"The {len(self.assessments)} result(s) reviewed, the latest from "
+            f"{_time(self.record, self.assessments[-1].point)}, do not meet the KDIGO creatinine "
+            f"criteria against the supplied baseline. {_SCOPE}"
         )
 
     def structured(self) -> dict[str, Any]:
         highest = self.highest
+        source = BASELINE_LOWEST if self.supplied is None else BASELINE_SUPPLIED
         return {
             "status": self.status,
             "stage": highest.stage if highest is not None else None,
@@ -158,217 +219,74 @@ class AkiReview:
             "summary": self.summary(),
             "reasons": list(self.reasons),
             "highest": None if highest is None else _structured(highest, self.record),
-            "latest": (
-                _structured(self.assessments[-1], self.record) if self.assessments else None
-            ),
+            "latest": _structured(self.assessments[-1], self.record) if self.assessments else None,
             "assessments": [_structured(item, self.record) for item in self.assessments],
-            "baseline_source": self.baseline_source,
-            "baseline_note": _BASELINE_NOTES[self.baseline_source],
+            "baseline_source": source,
+            "baseline_note": _BASELINE_NOTES[source],
             "not_assessed": list(NOT_ASSESSED),
             "citation": KDIGO_AKI.structured(),
         }
 
 
-def _time(record: PatientRecord, point: Point) -> str:
-    return record.when(point.moment)[0] or "a withheld date"
+def _unanchored(assessments: tuple[Assessment, ...], supplied: Baseline | None) -> list[str]:
+    """Results that may have risen within 48 hours, with nothing in those hours to show it.
 
-
-def _rose(point: Point, earlier: Point) -> bool:
-    """An increase of >= 0.3 mg/dL, or >= 26.5 µmol/L when both were recorded in moles."""
-    needed = RISE_UMOL if point.in_umol and earlier.in_umol else RISE_MG_DL * UMOL_PER_MG_DL
-    return point.value - earlier.value >= needed
-
-
-def _stage(value: Decimal, rose: bool, baseline: Decimal | None) -> int:
-    def times(factor: str) -> bool:
-        return baseline is not None and value >= Decimal(factor) * baseline
-
-    if times("3"):
-        return 3
-    if value >= STAGE_3_UMOL and (rose or times("1.5")):
-        return 3
-    if times("2"):
-        return 2
-    return 1 if rose or times("1.5") else 0
-
-
-def _could_precede(item: Skipped, point: Point) -> bool:
-    """Could a skipped result that may hide a value be in the 7 days before ``point``?"""
-    if not item.may_hide_result:
-        return False
-    return item.moment is None or (
-        elapsed(item.moment, point.moment).within(BASELINE_WINDOW) is not False
-    )
-
-
-def _before_period(series: Series) -> tuple[Moment, ...]:
-    """The last timed and the last dated result before the reviewed period.
-
-    They are the nearest to the reviewed results, so no older one needs a comparison.
+    The first result of any series has no earlier one. That is only accepted when a later
+    result has, and when it is less than 0.3 mg/dL above the supplied baseline.
     """
-    latest: dict[str, Moment] = {}
-    for item in series.skipped:
-        if item.evidence.reason == "outside_window" and item.moment is not None:
-            known = latest.get(item.moment.precision)
-            if known is None or item.moment.at > known.at:
-                latest[item.moment.precision] = item.moment
-    return tuple(latest.values())
-
-
-def _assess(
-    index: int,
-    series: Series,
-    supplied: Baseline | None,
-    before_period: Sequence[Moment],
-    *,
-    paginated: bool,
-) -> Assessment:
-    point = series.points[index]
-    proven: list[tuple[Point, Elapsed]] = []
-    possible: list[tuple[Point, Elapsed]] = []
-    higher: list[int] = []
-    for other_index in _neighbours(series.points, index):
-        other = series.points[other_index]
-        gap = elapsed(other.moment, point.moment)
-        within = gap.within(BASELINE_WINDOW)
-        if within is not False:
-            possible.append((other, gap))
-            if other.value >= Decimal("1.5") * point.value:
-                higher.append(other_index)
-            if within:
-                proven.append((other, gap))
-
-    recent = [p for p, gap in proven if gap.within(RISE_WINDOW)]
-    maybe_recent = [p for p, gap in possible if gap.within(RISE_WINDOW) is not False]
-    risen = [p for p in recent if _rose(point, p)]
-    rise_from = min(risen, key=lambda p: p.value) if risen else None
-
-    baseline = supplied
-    lowest = supplied.value if supplied is not None else None
-    if supplied is None:
-        if proven:
-            low = min((p for p, _ in proven), key=lambda p: p.value)
-            baseline = Baseline(
-                BASELINE_LOWEST, low.value, low.recorded, low.record.unit_label, low
-            )
-        if possible:
-            lowest = min(p.value for p, _ in possible)
-    stage = _stage(point.value, rise_from is not None, baseline.value if baseline else None)
-    possible_stage = _stage(point.value, any(_rose(point, p) for p in maybe_recent), lowest)
-
-    reasons = []
-    if possible_stage > stage:
-        reasons.append(
-            f"stage {possible_stage} would be met, but a date without a time cannot prove the "
-            "order of the results or the 48-hour or 7-day window"
-        )
-    if not recent:
-        reasons.append("no earlier result is known to be within the 48 hours before")
-    if baseline is None:
-        reasons.append("no baseline: none was supplied and none is known in the 7 days before")
-    hidden = sum(_could_precede(item, point) for item in series.skipped)
-    if hidden:
-        reasons.append(f"{hidden} skipped result(s) could belong to the 7 days before")
-    needed = BASELINE_WINDOW if supplied is None else RISE_WINDOW
-    cut_off = any(
-        elapsed(moment, point.moment).within(needed) is not False for moment in before_period
-    )
-    if cut_off:
-        reasons.append(_CUT_OFF)
-    if paginated:
-        reasons.append(_PAGINATED)
-    return Assessment(
-        point,
-        stage,
-        possible_stage,
-        baseline,
-        rise_from,
-        tuple(reasons),
-        tuple(higher) if supplied is None else (),
-        cut_off,
-    )
-
-
-def _neighbours(points: Sequence[Point], index: int) -> list[int]:
-    """Indexes of the results that could lie in the 7 days before ``points[index]``.
-
-    ``points`` is sorted by the start of each moment. The instants a date can stand for lie
-    within 3 days of that start, so results further away need no comparison.
-    """
-    margin = timedelta(days=3)
-    at = points[index].moment.at
-    found = []
-    for other in range(index - 1, -1, -1):
-        if at - points[other].moment.at > BASELINE_WINDOW + margin:
-            break
-        found.append(other)
-    for other in range(index + 1, len(points)):
-        if points[other].moment.at - at > margin:
-            break
-        found.append(other)
-    return found
-
-
-def review_aki(series: Series, record: PatientRecord, supplied: Baseline | None) -> AkiReview:
-    """Stage every creatinine result and summarise the series.
-
-    ``criteria_not_met`` needs an answer for the latest result and no sign that an
-    earlier rise was missed; otherwise the status is ``insufficient_data``. When the
-    criteria are met, ``reasons`` say why the true stage could be higher.
-    """
-    source = BASELINE_SUPPLIED if supplied is not None else BASELINE_LOWEST
-    if not series.points:
-        reason = "no usable serum or plasma creatinine result in the reviewed period"
-        return AkiReview(record, source, reasons=(reason,))
-    before_period = _before_period(series)
-    assessments = tuple(
-        _assess(index, series, supplied, before_period, paginated=record.paginated)
-        for index in range(len(series.points))
-    )
     highest = max(item.stage for item in assessments)
     latest = assessments[-1]
-    reasons = [] if highest else list(latest.reasons)
-    # The latest result already explains itself when nothing was met.
-    undated = assessments if highest else assessments[:-1]
-    if any(item.possible_stage > max(highest, item.stage) for item in undated):
+    reasons = []
+    if not latest.compared_within_48_hours and latest.possible_stage > highest:
+        reasons.append("no earlier usable result is within the 48 hours before the latest one")
+    raised = sum(
+        not item.compared_within_48_hours
+        and item.possible_stage > highest
+        and supplied is not None
+        and rose(item.point.value, item.point.in_umol, supplied)
+        for item in assessments[:-1]
+    )
+    if raised:
         reasons.append(
-            "a result may meet a higher stage, but a date without a time cannot prove it"
-            if highest
-            else "an earlier result may meet the criteria, but a date without a time cannot "
-            "prove it"
+            f"{raised} earlier result(s) at least 0.3 mg/dL above the baseline have no usable "
+            "result in the 48 hours before them"
         )
-    hidden = sum(
-        item.may_hide_result
-        and item.moment is not None
-        and (bool(highest) or elapsed(latest.point.moment, item.moment).ordered is not False)
-        for item in series.skipped
-    ) + (sum(item.may_hide_result and item.moment is None for item in series.skipped))
+    return reasons
+
+
+def review_aki(
+    series: Series, record: PatientRecord, lookback: timedelta, supplied: Baseline | None
+) -> AkiReview:
+    """Stage every result of the reviewed period and say what could change the answer."""
+    assessments = tuple(
+        _assess(index, series, supplied)
+        for index, point in enumerate(series.points)
+        if record.as_of - point.at <= lookback
+    )
+    highest = max((item.stage for item in assessments), default=0)
+    if highest == 3:
+        return AkiReview(record, supplied, assessments, ())
+    reasons = []
+    if assessments:
+        reasons += _unanchored(assessments, supplied)
+    else:
+        reasons.append("no usable serum or plasma creatinine result is in the reviewed period")
+    hidden = sum(item.may_hide_result for item in series.skipped)
     if hidden:
-        reasons.append(
-            f"{hidden} skipped result(s) could change the stage"
-            if highest
-            else f"{hidden} skipped result(s) could be newer than the latest usable one"
-        )
-    if highest and any(item.cut_off for item in assessments):
-        reasons.append(_CUT_OFF)
-    if highest and record.paginated:
-        reasons.append(_PAGINATED)
-    if any(
-        _stage(series.points[index].value, False, item.point.value) > assessments[index].stage
-        for item in assessments
-        for index in item.fell_from
-    ):
-        reasons.append(
-            "a result fell to two thirds or less of one from the 7 days before it, so that "
-            "earlier result may have been further above the usual creatinine than shown; "
-            "supply a baseline"
-        )
-    return AkiReview(record, source, assessments, tuple(dict.fromkeys(reasons)))
+        reasons.append(f"{hidden} skipped result(s) could change the answer")
+    reasons += series.unread
+    if supplied is None:
+        reasons.append(_NO_BASELINE)
+    return AkiReview(record, supplied, assessments, tuple(reasons))
 
 
-def _hours(gap: Elapsed) -> str:
-    hours = Decimal(gap.minimum // timedelta(microseconds=1)) / 3_600_000_000
-    return fmt_beside(hours, (48,), trim=True)
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+
+def _time(record: PatientRecord, point: Point) -> str:
+    return record.when(point.moment)[0] or "a withheld date"
 
 
 def _shown(recorded: Decimal, unit: str | None) -> str:
@@ -382,15 +300,15 @@ def _rationale(item: Assessment, record: PatientRecord) -> list[str]:
     if item.rise_from is not None:
         earlier = item.rise_from
         rise = point.value - earlier.value
-        if point.in_umol and earlier.in_umol:
+        if point.in_umol or earlier.in_umol:
             shown = f"{fmt_beside(rise, (RISE_UMOL,), trim=True)} µmol/L (>= 26.5 µmol/L)"
         else:
             in_mass = rise / UMOL_PER_MG_DL
             shown = f"{fmt_beside(in_mass, (RISE_MG_DL,), trim=True)} mg/dL (>= 0.3 mg/dL)"
+        gap = Decimal((point.at - earlier.at) // timedelta(microseconds=1)) / 3_600_000_000
         lines.append(
-            f"rose by {shown} from {_shown(earlier.recorded, earlier.record.unit_label)} at "
-            f"{_time(record, earlier)}, {_hours(elapsed(earlier.moment, point.moment))} h before "
-            "(<= 48 h)"
+            f"rose by {shown} from {_shown(earlier.recorded, earlier.source.unit_label)} at "
+            f"{_time(record, earlier)}, {fmt_beside(gap, (48,), trim=True)} h before (<= 48 h)"
         )
     if item.baseline is not None:
         ratio = point.value / item.baseline.value
@@ -408,23 +326,23 @@ def _structured(item: Assessment, record: PatientRecord) -> dict[str, Any]:
     point, baseline = item.point, item.baseline
     return {
         "time": record.when(point.moment)[0],
-        "resource_id": point.record.resource_id,
+        "resource_id": point.source.resource_id,
         "value": _plain(point.recorded),
-        "unit": point.record.unit_label,
+        "unit": point.source.unit_label,
         "value_mg_dl": float(point.value / UMOL_PER_MG_DL),
         "status": item.status,
         "stage": item.stage or None,
-        "stage_is_minimum": bool(item.stage) and item.possible_stage > item.stage,
+        "stage_is_minimum": item.stage_is_minimum,
         "rationale": _rationale(item, record),
         "reasons": list(item.reasons),
         "baseline": None
         if baseline is None
         else {
-            "source": baseline.source,
+            "source": BASELINE_LOWEST if baseline.point else BASELINE_SUPPLIED,
             "value": _plain(baseline.recorded),
             "unit": baseline.unit,
             "value_mg_dl": float(baseline.value / UMOL_PER_MG_DL),
             "time": record.when(baseline.point.moment)[0] if baseline.point else None,
-            "resource_id": baseline.point.record.resource_id if baseline.point else None,
+            "resource_id": baseline.point.source.resource_id if baseline.point else None,
         },
     }

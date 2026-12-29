@@ -1,356 +1,491 @@
-"""One time series per analyte, with every skipped reading explained (RESEARCH USE ONLY).
+"""One patient's creatinine results in time order (RESEARCH USE ONLY).
 
-Readings come from :func:`medagent.calculators.fhir_inputs.read_patient_record`
-(one patient, de-identified copies). A reading enters a series only when it is
-final, attributed to the patient, numeric, in a convertible unit and dated by
-collection time; anything else is listed with a reason. Repeats of one result are
-merged and contradicting results at one time are both set aside.
+A result is used only when it is final, attributed to the patient, a plain number in a
+known unit, and collected at a known instant. Everything else that is, or may be, a
+creatinine from the reviewed time is listed with a reason. Except for exact repeats, each
+such reading could hide a real result, so it stops the review from answering "criteria not
+met".
 
-A date without a time stays a range of instants (:func:`elapsed`), so it can never
-prove that two results were at most 48 hours apart.
+A date without a time stands for any instant from the start of that day at UTC+14:00 to
+its end at UTC-12:00, the extreme offsets in use. It is never compared with a result.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any
 
 from medagent.calculators.fhir_inputs import (
     _FINAL_STATUSES,
     _NO_SUBJECT,
+    _OBSERVATION_STATUSES,
     Evidence,
+    FhirCalculatorInputError,
     Moment,
     ObservationRecord,
     PatientRecord,
+    _attributed,
+    _concept_text,
     _excluded,
-    _plain,
+    _moment,
+    _observation_moment,
+    _Reader,
 )
-from medagent.calculators.fhir_mapping import LOINC
-from medagent.labs.catalogue import UMOL_PER_MG_DL, Analyte
+from medagent.calculators.fhir_mapping import CREATININE
+from medagent.calculators.inputs import creatinine as creatinine_input
+from medagent.json_numbers import is_exact
+from medagent.labs.schema import MAX_RESULTS
+from medagent.mcp.tools import _clean_text, _patient_redactor
+from medagent.trials.facts import _quantity_unit
 from medagent.trials.units import convert
 
 SKIP_REASONS = (
     "entered_in_error",
     "cancelled",
     "not_final",
-    "no_subject",
     "no_effective_time",
     "imprecise_effective_time",
     "release_time_only",
     "effective_period",
-    "after_as_of",
-    "outside_window",
     "data_absent",
     "no_numeric_value",
     "comparator",
+    "unsupported_precision",
+    "no_subject",
     "unsupported_unit",
     "out_of_range",
-    "duplicate",
+    "unrecognised_code",
+    "modifier_extension",
     "conflict",
-)
-# A skipped reading with one of these reasons may hide a real result, so a series that
-# contains one cannot support "criteria not met".
-HIDDEN_RESULT_REASONS = frozenset(
-    {
-        "not_final",
-        "no_subject",
-        "no_effective_time",
-        "imprecise_effective_time",
-        "release_time_only",
-        "effective_period",
-        "no_numeric_value",
-        "comparator",
-        "unsupported_unit",
-        "out_of_range",
-        "conflict",
-    }
+    "duplicate",
 )
 
-# A date has no time zone. Against a timed result it can be any instant from the start of
-# the day at UTC+14:00 to its end at UTC-12:00, the extreme offsets in use.
+CREATININE_CODES = frozenset(code.code for code in CREATININE.codes)
+# Blood or serum creatinine codes that are not reviewed (NLM LOINC search, 2026-12-29).
+OTHER_CREATININE_CODES = frozenset(
+    {"21232-4", "35203-9", "38483-4", "59826-8", "77140-2", "96590-5", "101475-2"}
+)
+# The calculators' conversion: 1 mg/dL creatinine = 88.4 µmol/L. Values are compared in
+# µmol/L because mg/dL x 88.4 is exact in decimal arithmetic and µmol/L / 88.4 is not.
+UMOL_PER_MG_DL = Decimal("88.4")
+_INPUT = creatinine_input()
+MINIMUM_MG_DL = Decimal(str(_INPUT.minimum))
+MAXIMUM_MG_DL = Decimal(str(_INPUT.maximum))
+
+BASELINE_WINDOW = timedelta(days=7)
 _EARLIEST_ZONE = timezone(timedelta(hours=14))
 _LATEST_ZONE = timezone(timedelta(hours=-12))
-_DAY = timedelta(days=1)
-# Two dates of one record are read in one (unknown) local zone, whose days last 23-25 h
-# when daylight saving time changes.
-_CLOCK_CHANGE = timedelta(hours=1)
+_HISTORY = re.compile(r"/_history/[^/]*$")
+_OBSERVATION_URL = re.compile(r"/Observation/([A-Za-z0-9\-.]{1,64})$")
+
+
+@dataclass(frozen=True)
+class Span:
+    """The first and last instant at which a sample can have been collected."""
+
+    first: datetime
+    last: datetime
+
+    def may_overlap(self, end: datetime, length: timedelta) -> bool:
+        """Can the sample be from the ``length`` before ``end`` (both ends included)?"""
+        return self.first <= end and end - self.last <= length
+
+
+_ANY_TIME = Span(
+    datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)
+)
 
 
 @dataclass(frozen=True)
 class Point:
-    """A usable result. ``value`` is exact, in the comparison unit (creatinine: µmol/L)."""
+    """A usable result. ``value`` is exact, in µmol/L."""
 
-    record: ObservationRecord
+    source: ObservationRecord
     moment: Moment
     value: Decimal
-    in_umol: bool = False
+    recorded: Decimal
+    in_umol: bool
 
     @property
-    def recorded(self) -> Decimal:
-        """The number exactly as recorded, in the recorded unit."""
-        assert self.record.value is not None
-        return self.record.value
+    def at(self) -> datetime:
+        return self.moment.at
 
 
 @dataclass(frozen=True)
 class Skipped:
-    """A reading that was not used, with the evidence shown to the caller."""
+    """A reading that was not used."""
 
-    moment: Moment | None
+    span: Span
     evidence: Evidence
 
     @property
     def may_hide_result(self) -> bool:
-        return self.evidence.reason in HIDDEN_RESULT_REASONS
+        return self.evidence.reason != "duplicate"
 
 
 @dataclass(frozen=True)
 class Series:
-    """The usable results of one analyte in time order, and the skipped readings."""
+    """Usable results in time order, skipped readings, and what could not be read at all."""
 
-    analyte: Analyte
     points: tuple[Point, ...]
     skipped: tuple[Skipped, ...]
+    outside_period: int
+    unread: tuple[str, ...]
 
 
 @dataclass(frozen=True)
-class Elapsed:
-    """How long the second moment is after the first.
-
-    ``ordered`` is True when the second is certainly later, False when it is certainly
-    not, None when the recorded precision cannot tell. The true gap lies between
-    ``minimum`` and ``maximum`` (equal for two timed results).
-    """
-
-    ordered: bool | None
-    minimum: timedelta
-    maximum: timedelta
-
-    def within(self, window: timedelta) -> bool | None:
-        """Is the second at most ``window`` later than the first? None when unknown."""
-        if self.ordered is False or self.minimum > window:
-            return False
-        if self.minimum == window and self.maximum > window:
-            return False  # a range excludes its own end points
-        return True if self.ordered and self.maximum <= window else None
+class _Reading:
+    entry: int
+    source: ObservationRecord
+    span: Span
+    raw_value: Any
+    comparator: Any
+    problem: tuple[str, str] | None = None
 
 
-def _instants(moment: Moment) -> tuple[datetime, datetime]:
-    if moment.precision != "day":
-        return moment.at, moment.latest
-    start = moment.at.replace(tzinfo=_EARLIEST_ZONE)
-    return start, (moment.at + _DAY).replace(tzinfo=_LATEST_ZONE)
-
-
-def elapsed(first: Moment, second: Moment) -> Elapsed:
-    """The time from ``first`` to ``second``, as far as the recorded precision allows."""
-    if first.precision == second.precision == "day":
-        days = (second.at.date() - first.at.date()).days
-        ordered = None if days == 0 else days > 0
-        shortest = (days - 1) * _DAY - _CLOCK_CHANGE
-        if ordered:
-            shortest = max(shortest, timedelta(0))
-        return Elapsed(ordered, shortest, (days + 1) * _DAY + _CLOCK_CHANGE)
-    first_start, first_end = _instants(first)
-    second_start, second_end = _instants(second)
-    shortest, longest = second_start - first_end, second_end - first_start
-    if first.precision == second.precision:
-        return Elapsed(shortest > timedelta(0), shortest, longest)
-    if longest <= timedelta(0):
-        return Elapsed(False, shortest, longest)
-    return Elapsed(True if shortest >= timedelta(0) else None, shortest, longest)
-
-
-def comparable(analyte: Analyte, value: Decimal, unit: str | None) -> tuple[Decimal, bool] | None:
-    """``value`` in the comparison unit, and whether it was recorded in moles.
-
-    Creatinine is compared in µmol/L because mg/dL x 88.4 is exact in decimal
-    arithmetic and µmol/L / 88.4 is not; other analytes use their reporting unit.
-    None when the unit is missing or not convertible.
-    """
+def comparable(value: Decimal, unit: str | None) -> tuple[Decimal, bool] | None:
+    """``value`` in µmol/L and whether it was recorded in moles; None for a foreign unit."""
     if unit is None or not unit.strip():
         return None
-    if analyte.id == "creatinine":
-        mass = convert(value, unit, "mg/dL")
-        if mass is not None:
-            return mass * UMOL_PER_MG_DL, False
-        moles = convert(value, unit, "umol/L")
-        return None if moles is None else (moles, True)
-    if analyte.is_unit_synonym(unit):
-        return value, False
-    converted = convert(value, unit, analyte.unit)
-    return None if converted is None else (converted, False)
+    mass = convert(value, unit, "mg/dL")
+    if mass is not None:
+        return mass * UMOL_PER_MG_DL, False
+    moles = convert(value, unit, "umol/L")
+    return None if moles is None else (moles, True)
 
 
-def reported(analyte: Analyte, value: Decimal) -> Decimal:
-    """A comparison value in the analyte's reporting unit, for display only."""
-    return value / UMOL_PER_MG_DL if analyte.id == "creatinine" else value
+def plausible(value: Decimal) -> bool:
+    """Is ``value`` (µmol/L) between the calculators' limits? A data check, not a range."""
+    return MINIMUM_MG_DL * UMOL_PER_MG_DL <= value <= MAXIMUM_MG_DL * UMOL_PER_MG_DL
 
 
-def _problem(
-    analyte: Analyte, reading: ObservationRecord, record: PatientRecord, lookback: timedelta
-) -> tuple[str, str] | Point:
-    """The usable point, or why the reading is skipped (reason code, fixed detail)."""
-    status, moment = reading.status, reading.moment
-    if status == "entered-in-error":
-        return "entered_in_error", "Observation.status entered-in-error"
-    if status == "cancelled":
-        return "cancelled", "Observation.status cancelled: no result was produced"
+# ---------------------------------------------------------------------------
+# Reading the bundle
+# ---------------------------------------------------------------------------
+
+
+def _bounds(value: Any, tz: timezone) -> Span:
+    """The instants a FHIR date or time can stand for; any time when it is unusable."""
+    moment = _moment(value, "", tz, partial=True)
     if not isinstance(moment, Moment):
-        if moment == "imprecise_effective_time":
-            return moment, "effective time is a partial date (year or month only)"
-        return "no_effective_time", "no usable effective time (a time needs a UTC offset)"
-    if moment.at > record.as_of:
-        return "after_as_of", "recorded after as_of"
-    if record.as_of - moment.at > lookback:
-        return "outside_window", f"recorded more than {lookback.days} days before as_of"
-    if moment.latest > record.as_of:
-        return (
-            "imprecise_effective_time",
-            "a date without a time on the as_of date could be later than as_of",
-        )
-    if moment.element == "issued":
-        return (
-            "release_time_only",
-            "only issued (when the result was released) is recorded, not the collection time",
-        )
-    if moment.element.startswith("effectivePeriod"):
-        return "effective_period", "the effective time is a period, not one collection time"
-    if status not in _FINAL_STATUSES:
-        shown = status or "missing"
-        return "not_final", f"Observation.status {shown} is not final, amended or corrected"
-    if reading.data_absent:
-        return "data_absent", "dataAbsentReason is present"
-    if reading.value is None:
-        return "no_numeric_value", "no numeric valueQuantity or valueInteger"
-    if reading.comparator is not None:
-        shown = reading.comparator if reading.comparator in ("<", "<=", ">=", ">") else "other"
-        return "comparator", f"valueQuantity.comparator {shown}: a bound, not a measurement"
-    if not reading.attributed:
-        return "no_subject", _NO_SUBJECT
-    converted = comparable(analyte, reading.value, reading.unit)
-    if converted is None:
-        return "unsupported_unit", "unit missing or not convertible"
-    value, in_umol = converted
-    if not analyte.minimum <= reported(analyte, value) <= analyte.maximum:
-        return "out_of_range", (
-            f"not a plausible result: outside {analyte.minimum} to {analyte.maximum} {analyte.unit}"
-        )
-    return Point(reading, moment, value, in_umol)
-
-
-def _half_step(number: Decimal, coarsest: int) -> Decimal:
-    exponent = number.as_tuple().exponent
-    places = min(exponent if isinstance(exponent, int) else 0, coarsest)
-    return Decimal(1).scaleb(places) / 2
-
-
-def _same_result(first: Point, second: Point) -> bool:
-    """True when two results of one draw are one result, possibly reported in two units.
-
-    1.3 mg/dL and 115 µmol/L are the same creatinine after rounding: they agree when
-    the ranges that round to the two recorded numbers overlap.
-    """
-    if first.in_umol == second.in_umol:
-        return first.value == second.value
-    mass, moles = (second, first) if first.in_umol else (first, second)
-    tolerance = _half_step(mass.recorded, -1) * UMOL_PER_MG_DL + _half_step(moles.recorded, 0)
-    return abs(mass.value - moles.value) <= tolerance
-
-
-def _merge_repeats(
-    points: Iterable[Point],
-) -> tuple[list[Point], list[tuple[Point, str, str]]]:
-    """Keep one point per result; set repeats and contradictions aside with a reason."""
-    kept: list[Point] = []
-    dropped: list[tuple[Point, str, str]] = []
-    versions: dict[str, list[Point]] = {}
-    unidentified: list[Point] = []
-    for point in points:
-        identity = point.record.identity
-        (unidentified if identity is None else versions.setdefault(identity, [])).append(point)
-    survivors = list(unidentified)
-    for repeats in versions.values():
-        first = repeats[0]
-        if any(p.moment != first.moment or not _same_result(p, first) for p in repeats[1:]):
-            detail = "the same Observation is present more than once with different content"
-            dropped += [(point, "conflict", detail) for point in repeats]
-            continue
-        survivors.append(first)
-        dropped += [
-            (point, "duplicate", "the same Observation is present more than once")
-            for point in repeats[1:]
-            if point.record.entry_index != first.record.entry_index
-        ]
-    draws: dict[tuple[datetime, str], list[Point]] = {}
-    for point in survivors:
-        draws.setdefault((point.moment.at, point.moment.precision), []).append(point)
-    for (_, precision), draw in draws.items():
-        distinct: list[Point] = []
-        for point in draw:
-            twin = next((p for p in distinct if _same_result(p, point)), None)
-            if twin is None:
-                distinct.append(point)
-            elif twin.record.entry_index != point.record.entry_index:
-                detail = "the same value is already present for this analyte and time"
-                dropped.append((point, "duplicate", detail))
-        if len(distinct) > 1 and precision != "day":
-            detail = "a different value was recorded at the same time"
-            dropped += [(point, "conflict", detail) for point in distinct]
-        else:
-            kept += distinct
-    return kept, dropped
-
-
-def _evidence(analyte: Analyte, point: Point, record: PatientRecord) -> Evidence:
-    source = point.record
-    time, age = record.when(point.moment)
-    return Evidence(
-        resource_type="Observation",
-        resource_id=source.resource_id,
-        system=LOINC,
-        code=source.code,
-        display=source.display,
-        time=time,
-        age_hours=age,
-        status=source.status,
-        value=_plain(source.value),
-        unit=source.unit_label,
-        converted_value=float(reported(analyte, point.value)),
-        converted_unit=analyte.unit,
-        detail="date without a time" if point.moment.precision == "day" else None,
+        return _ANY_TIME
+    if moment.precision == "time":
+        return Span(moment.at, moment.at)
+    return Span(
+        moment.at.replace(tzinfo=_EARLIEST_ZONE), moment.latest.replace(tzinfo=_LATEST_ZONE)
     )
 
 
-def point_evidence(series: Series, record: PatientRecord) -> list[Evidence]:
-    """The provenance of every usable result, in time order."""
-    return [_evidence(series.analyte, point, record) for point in series.points]
+def _span(resource: Mapping[str, Any], tz: timezone) -> Span:
+    for name in ("effectiveDateTime", "effectiveInstant"):
+        if resource.get(name) is not None:
+            return _bounds(resource[name], tz)
+    period = resource.get("effectivePeriod")
+    if isinstance(period, dict):
+        first = _bounds(period.get("start"), tz).first
+        last = _bounds(period.get("end"), tz).last
+        return Span(first, last) if first <= last else _ANY_TIME
+    # A sample is collected before its result is released.
+    return Span(_ANY_TIME.first, _bounds(resource.get("issued"), tz).last)
 
 
-def build_series(analyte: Analyte, record: PatientRecord, lookback: timedelta) -> Series:
-    """Sort ``analyte``'s readings into usable results and explained skips."""
-    points: list[Point] = []
-    skipped: list[Skipped] = []
-    for code in analyte.codes:
-        for reading in record.observations.get(code.code, []):
-            outcome = _problem(analyte, reading, record, lookback)
-            if isinstance(outcome, Point):
-                points.append(outcome)
+def _texts(concept: Any) -> Iterator[str]:
+    if isinstance(concept, dict):
+        yield str(concept.get("text"))
+        codings = concept.get("coding")
+        for coding in codings if isinstance(codings, list) else []:
+            if isinstance(coding, dict):
+                yield f"{coding.get('code')} {coding.get('display')}"
+
+
+def _may_be_creatinine(element: Mapping[str, Any], codes: list[tuple[str, str | None]]) -> bool:
+    """Could an element without a reviewed code be a creatinine result?"""
+    if codes:
+        return any(code in OTHER_CREATININE_CODES for code, _ in codes)
+    if not any(key.startswith("value") for key in element):
+        return False
+    if any("atinin" in text.lower() for text in _texts(element.get("code"))):
+        return True
+    quantity = element.get("valueQuantity")
+    if not isinstance(quantity, dict):
+        return False
+    unit = _quantity_unit(quantity)
+    return unit is None or comparable(Decimal(1), unit) is not None
+
+
+def _readings(
+    index: int, resource: Mapping[str, Any], reader: _Reader, tz: timezone
+) -> Iterator[_Reading]:
+    """One reading per Observation or component, however many codings it carries."""
+    raw_status = resource.get("status")
+    status = raw_status.strip().lower() if isinstance(raw_status, str) else None
+    if status is not None and status not in _OBSERVATION_STATUSES:
+        status = "unrecognized"
+    moment = _observation_moment(resource, tz)
+    span = _span(resource, tz)
+    times = [key for key in resource if key.startswith("effective") and resource[key] is not None]
+    if len(times) > 1:
+        moment, span = "no_effective_time", _ANY_TIME
+    components = resource.get("component")
+    elements = [resource, *(components if isinstance(components, list) else [])]
+    for element in elements:
+        if not isinstance(element, dict):
+            continue
+        codes = reader.loinc_codes(element.get("code"))
+        known = next((item for item in codes if item[0] in CREATININE_CODES), None)
+        if known is None and not _may_be_creatinine(element, codes):
+            continue
+        code, display = known or (codes[0] if codes else ("", None))
+        source = reader._reading(
+            element,
+            resource=resource,
+            code=code,
+            display=display or _concept_text(element.get("code")),
+            panel_code=None,
+            status=status,
+            moment=moment,
+        )
+        quantity = element.get("valueQuantity")
+        quantity = quantity if isinstance(quantity, dict) else {}
+        problem = None
+        if known is None:
+            problem = (
+                "unrecognised_code",
+                "may be a creatinine: its code is missing or is not one this review reads",
+            )
+        elif resource.get("modifierExtension") or element.get("modifierExtension"):
+            problem = "modifier_extension", "a modifierExtension may change what the result means"
+        elif resource.get("focus"):
+            problem = "no_subject", "Observation.focus: it may describe someone else"
+        yield _Reading(
+            entry=index,
+            source=replace(source, attributed=_attributed(resource)),
+            span=span,
+            raw_value=quantity.get("value"),
+            comparator=quantity.get("comparator"),
+            problem=problem,
+        )
+
+
+def _same_observation(entries: Mapping[int, Mapping[str, Any]]) -> list[list[int]]:
+    """Groups of entries that hold the same Observation, by ``id`` or ``fullUrl``."""
+    parent = {index: index for index in entries}
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    seen: dict[tuple[str, str], int] = {}
+    for index, entry in entries.items():
+        keys = []
+        resource_id, url = entry["resource"].get("id"), entry.get("fullUrl")
+        if isinstance(resource_id, str) and resource_id:
+            keys.append(("id", resource_id))
+        if isinstance(url, str) and url:
+            url = _HISTORY.sub("", url)
+            keys.append(("url", url))
+            if tail := _OBSERVATION_URL.search(url):
+                keys.append(("id", tail[1]))
+        for key in keys:
+            parent[find(index)] = find(seen.setdefault(key, index))
+    groups: dict[int, list[int]] = {}
+    for index in entries:
+        groups.setdefault(find(index), []).append(index)
+    return [group for group in groups.values() if len(group) > 1]
+
+
+def _content(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in entry["resource"].items() if k not in ("id", "meta", "text")}
+
+
+def _withdrawn(resource: Mapping[str, Any]) -> bool:
+    status = resource.get("status")
+    return isinstance(status, str) and status.strip().lower() == "entered-in-error"
+
+
+def _version_problems(entries: Mapping[int, Mapping[str, Any]]) -> dict[int, tuple[str, str]]:
+    """Why an entry is unusable because of another copy of the same Observation."""
+    problems: dict[int, tuple[str, str]] = {}
+    for group in _same_observation(entries):
+        first = _content(entries[group[0]])
+        if all(_content(entries[index]) == first for index in group[1:]):
+            detail = "the same Observation is present more than once"
+            problems.update((index, ("duplicate", detail)) for index in group[1:])
+        elif any(_withdrawn(entries[index]["resource"]) for index in group):
+            detail = "a version of this Observation is entered-in-error"
+            problems.update((index, ("entered_in_error", detail)) for index in group)
+        else:
+            detail = "the same Observation is present more than once with different content"
+            problems.update((index, ("conflict", detail)) for index in group)
+    return problems
+
+
+def _unread(bundle: Mapping[str, Any], record: PatientRecord) -> tuple[str, ...]:
+    """Signs that the bundle holds or refers to results that this review cannot see."""
+    entries = bundle.get("entry", [])
+    found = []
+    total = bundle.get("total")
+    if record.paginated or (isinstance(total, int) and total > len(entries)):
+        found.append("the bundle is one page of a larger result, so results may be missing")
+    empty = sum(not entry.get("resource") for entry in entries)
+    if empty:
+        found.append(f"{empty} bundle entries hold no resource")
+    if any(
+        entry.get("resource", {}).get("resourceType") == "OperationOutcome" for entry in entries
+    ):
+        found.append("the server reported a problem with the search (OperationOutcome)")
+    contained = 0
+    for entry in entries:
+        inner = entry.get("resource", {}).get("contained")
+        contained += sum(
+            isinstance(item, dict) and item.get("resourceType") == "Observation"
+            for item in (inner if isinstance(inner, list) else [])
+        )
+    if contained:
+        found.append(f"{contained} Observation(s) inside other resources were not read")
+    return tuple(found)
+
+
+# ---------------------------------------------------------------------------
+# Usable results
+# ---------------------------------------------------------------------------
+
+
+def _measured(reading: _Reading) -> Point | tuple[str, str]:
+    """The number at its instant, or why there is none (reason code, fixed detail)."""
+    source, moment = reading.source, reading.source.moment
+    if not isinstance(moment, Moment):
+        if moment == "imprecise_effective_time":
+            return moment, "effective time is a partial date (year or month only)"
+        return "no_effective_time", "no single usable effective time (a time needs a UTC offset)"
+    if moment.element == "issued":
+        return "release_time_only", "only the release time is recorded, not the collection time"
+    if moment.element.startswith("effectivePeriod"):
+        return "effective_period", "the effective time is a period, not one collection time"
+    if moment.precision != "time":
+        return "imprecise_effective_time", "a date without a time cannot be placed within 48 hours"
+    if source.data_absent:
+        return "data_absent", "dataAbsentReason is present"
+    if source.value is None:
+        return "no_numeric_value", "no numeric valueQuantity"
+    if reading.comparator is not None:
+        shown = reading.comparator if reading.comparator in ("<", "<=", ">=", ">") else "other"
+        return "comparator", f"valueQuantity.comparator {shown}: a bound, not a measurement"
+    if not is_exact(reading.raw_value, source.value):
+        return "unsupported_precision", "the number has more digits than can be read exactly"
+    converted = comparable(source.value, source.unit)
+    if converted is None:
+        return "unsupported_unit", "unit missing or not convertible"
+    value, in_umol = converted
+    if not plausible(value):
+        return "out_of_range", (
+            f"not a plausible result: outside {MINIMUM_MG_DL} to {MAXIMUM_MG_DL} mg/dL"
+        )
+    return Point(source, moment, value, source.value, in_umol)
+
+
+def _usable(reading: _Reading) -> Point | tuple[str, str]:
+    status = reading.source.status
+    if status == "entered-in-error":
+        return "entered_in_error", "Observation.status entered-in-error"
+    if status == "cancelled":
+        return "cancelled", "Observation.status cancelled"
+    if status not in _FINAL_STATUSES:
+        shown = status or "missing"
+        return "not_final", f"Observation.status {shown} is not final, amended or corrected"
+    if reading.problem is not None:
+        return reading.problem
+    if not reading.source.attributed:
+        return "no_subject", _NO_SUBJECT
+    return _measured(reading)
+
+
+def _settle(
+    points: list[tuple[_Reading, Point]], withdrawn: set[tuple[datetime, Decimal]]
+) -> Iterator[tuple[_Reading, Point | tuple[str, str]]]:
+    """Keep one point per instant; set every contradicting result aside."""
+    draws: dict[datetime, list[tuple[_Reading, Point]]] = {}
+    for item in points:
+        draws.setdefault(item[1].at, []).append(item)
+    for at, draw in draws.items():
+        values = {point.value for _, point in draw}
+        problem = None
+        if len(values) > 1:
+            problem = ("conflict", "a different value was recorded at the same time")
+        elif (at, draw[0][1].value) in withdrawn:
+            problem = ("conflict", "the same value at the same time was withdrawn elsewhere")
+        for position, (reading, point) in enumerate(draw):
+            if problem is None and position:
+                yield reading, ("duplicate", "the same value is already present for this time")
+            else:
+                yield reading, problem or point
+
+
+def build_series(bundle: Mapping[str, Any], record: PatientRecord, lookback: timedelta) -> Series:
+    """Read every creatinine of ``bundle`` that can matter to the reviewed period.
+
+    Results from the 7 days before the period are kept: they are only compared with.
+
+    Raises:
+        FhirCalculatorInputError: More than ``MAX_RESULTS`` readings, before any comparison.
+    """
+    tz = record.as_of.tzinfo if isinstance(record.as_of.tzinfo, timezone) else timezone.utc
+    redact = _patient_redactor(record.patient)
+    reader = _Reader(lambda text: _clean_text(redact(text)), tz)
+    entries = {
+        index: entry
+        for index, entry in enumerate(bundle.get("entry", []))
+        if entry.get("resource", {}).get("resourceType") == "Observation"
+    }
+    readings: list[_Reading] = []
+    outside = 0
+    for index, entry in entries.items():
+        for reading in _readings(index, entry["resource"], reader, tz):
+            if not reading.span.may_overlap(record.as_of, lookback + BASELINE_WINDOW):
+                outside += 1
                 continue
-            moment = reading.moment if isinstance(reading.moment, Moment) else None
-            skipped.append(Skipped(moment, _excluded(reading, *outcome, record)))
-    kept, dropped = _merge_repeats(points)
-    for point, reason, detail in dropped:
-        evidence = replace(_evidence(analyte, point, record), reason=reason, detail=detail)
-        skipped.append(Skipped(point.moment, evidence))
-    kept.sort(key=lambda p: (p.moment.at, p.moment.latest, p.value))
-    skipped.sort(key=lambda s: (s.moment is None, s.moment.at if s.moment else record.as_of))
-    return Series(analyte, tuple(kept), tuple(skipped))
+            readings.append(reading)
+            if len(readings) > MAX_RESULTS:
+                raise FhirCalculatorInputError(
+                    "too_many_results",
+                    f"More than {MAX_RESULTS} creatinine results are in the reviewed period and "
+                    "the 7 days before it; use a smaller lookback_days.",
+                )
+
+    versions = _version_problems(entries)
+    outcomes: list[tuple[_Reading, Point | tuple[str, str]]] = []
+    candidates: list[tuple[_Reading, Point]] = []
+    withdrawn: set[tuple[datetime, Decimal]] = set()
+    for reading in readings:
+        outcome = versions.get(reading.entry) or _usable(reading)
+        if isinstance(outcome, Point):
+            candidates.append((reading, outcome))
+            continue
+        outcomes.append((reading, outcome))
+        if outcome[0] == "entered_in_error" and isinstance(value := _measured(reading), Point):
+            withdrawn.add((value.at, value.value))
+    outcomes += _settle(candidates, withdrawn)
+
+    points = [outcome for _, outcome in outcomes if isinstance(outcome, Point)]
+    skipped = []
+    for reading, outcome in outcomes:
+        if not isinstance(outcome, Point):
+            evidence = _excluded(reading.source, *outcome, record)
+            if not evidence.code:
+                evidence = replace(evidence, system=None, code=None)
+            skipped.append(Skipped(reading.span, evidence))
+    points.sort(key=lambda point: point.at)
+    skipped.sort(key=lambda item: item.span.last)
+    return Series(tuple(points), tuple(skipped), outside, _unread(bundle, record))
 
 
-def count_reasons(skipped: Iterable[Skipped]) -> Mapping[str, int]:
+def count_reasons(skipped: tuple[Skipped, ...]) -> dict[str, int]:
     """How many readings were skipped for each reason, in the documented order."""
     counts = dict.fromkeys(SKIP_REASONS, 0)
     for item in skipped:

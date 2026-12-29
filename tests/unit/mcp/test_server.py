@@ -127,7 +127,7 @@ def test_modern_tools_list_is_cacheable_and_deterministic(server: MedagentMcpSer
         "list_safety_controls",
         "parse_fhir_bundle",
         "reconcile_medications",
-        "review_lab_trends",
+        "review_creatinine_trend",
         "run_calculator",
         "screen_medications",
         "screen_trial_eligibility",

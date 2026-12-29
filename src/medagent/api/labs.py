@@ -1,11 +1,9 @@
-"""``POST /labs/trends``: research-only review of repeated lab results from FHIR R4 data.
+"""``POST /labs/creatinine-trend``: research-only review of repeated creatinine results.
 
-Builds one time series per analyte from a patient's Bundle, stages creatinine by the
-KDIGO 2012 creatinine criteria and compares the last two results with a reference
-change value where one is cited, with the same code as the MCP tool
-``review_lab_trends``. Malformed JSON is a 400, invalid arguments or rejected FHIR
-data a 422, and a body over 8 MiB a 413; error responses and logs never contain
-caller-supplied text. Each review is audited in a tracked background task with
+Applies the KDIGO 2012 creatinine criteria to one patient's FHIR R4 Bundle with the same
+code as the MCP tool ``review_creatinine_trend``. Malformed JSON is a 400, invalid
+arguments or rejected FHIR data a 422, and a body over 8 MiB a 413; error responses and
+logs never contain caller-supplied text. Each review is audited in a tracked background task with
 hashes and counts only. RESEARCH USE ONLY: never a diagnosis or a recommendation.
 """
 
@@ -29,9 +27,10 @@ from medagent.api.calculators import (
     _read_json,
 )
 from medagent.calculators.fhir_inputs import FhirCalculatorInputError
-from medagent.labs.audit import persist_lab_trends_event
-from medagent.labs.review import review_lab_trends_request
-from medagent.labs.schema import HTTP_OUTPUT_SCHEMA, LAB_TRENDS_INPUT_SCHEMA
+from medagent.json_numbers import RecordedFloat
+from medagent.labs.audit import persist_creatinine_trend_event
+from medagent.labs.review import review_creatinine_trend_request
+from medagent.labs.schema import CREATININE_TREND_INPUT_SCHEMA, HTTP_OUTPUT_SCHEMA
 from medagent.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -42,23 +41,23 @@ AUDIT_DRAIN_TIMEOUT_SECONDS = 10.0
 # Strong references to in-flight audit writes (the event loop keeps weak ones only).
 _pending_audit_writes: set[asyncio.Task[None]] = set()
 
-router = APIRouter(prefix=LABS_PATH, tags=["Lab trends (research use only)"])
+router = APIRouter(prefix=LABS_PATH, tags=["Creatinine trend (research use only)"])
 
 
 def _on_audit_write_done(task: asyncio.Task[None]) -> None:
     """Release a finished audit write; log failures with class names and codes only."""
     _pending_audit_writes.discard(task)
     if task.cancelled():
-        logger.error("lab_trends_audit_cancelled")
+        logger.error("creatinine_trend_audit_cancelled")
         return
     exc = task.exception()
     if exc is not None:
-        logger.error("lab_trends_audit_persist_failed", **safe_error_fields(exc))
+        logger.error("creatinine_trend_audit_persist_failed", **safe_error_fields(exc))
 
 
 def schedule_audit_write(event: Mapping[str, Any]) -> asyncio.Task[None]:
     """Persist one audit row in a tracked background task and return the task."""
-    task = asyncio.create_task(persist_lab_trends_event(dict(event)))
+    task = asyncio.create_task(persist_creatinine_trend_event(dict(event)))
     _pending_audit_writes.add(task)
     task.add_done_callback(_on_audit_write_done)
     return task
@@ -73,24 +72,26 @@ async def drain_audit_writes(timeout: float = AUDIT_DRAIN_TIMEOUT_SECONDS) -> in
     _, still_pending = await asyncio.wait(pending, timeout=timeout)
     if still_pending:
         logger.error(
-            "lab_trends_audit_drain_timeout", pending=len(still_pending), timeout_seconds=timeout
+            "creatinine_trend_audit_drain_timeout",
+            pending=len(still_pending),
+            timeout_seconds=timeout,
         )
     return len(still_pending)
 
 
 @router.post(
-    "/trends",
-    summary="Review one patient's repeated lab results over time (research use only)",
+    "/creatinine-trend",
+    summary="Review one patient's repeated creatinine results (research use only)",
     openapi_extra={
         "requestBody": {
             "required": True,
-            "content": {"application/json": {"schema": LAB_TRENDS_INPUT_SCHEMA}},
+            "content": {"application/json": {"schema": CREATININE_TREND_INPUT_SCHEMA}},
         }
     },
     responses={
         200: {
-            "description": "One series per analyte with provenance and skipped readings, the "
-            "KDIGO creatinine review, and changes with reference change values.",
+            "description": "The KDIGO creatinine review, with the source of every result and a "
+            "reason for every reading that was not used.",
             "content": {"application/json": {"schema": HTTP_OUTPUT_SCHEMA}},
         },
         **{
@@ -99,26 +100,31 @@ async def drain_audit_writes(timeout: float = AUDIT_DRAIN_TIMEOUT_SECONDS) -> in
         },
     },
 )
-async def lab_trends(request: Request) -> JSONResponse:
-    """Build the series, stage creatinine and describe the changes.
+async def creatinine_trend(request: Request) -> JSONResponse:
+    """Apply the KDIGO creatinine criteria to the results in the bundle.
 
     A question the data cannot answer is ``insufficient_data``, never "no acute kidney
     injury". The result describes numbers; it is never a diagnosis or a treatment
     recommendation.
     """
     started = time.perf_counter()
-    body = await _read_json(request, MAX_FHIR_REQUEST_BYTES, event="lab_trends_rejected")
+    body = await _read_json(
+        request,
+        MAX_FHIR_REQUEST_BYTES,
+        event="creatinine_trend_rejected",
+        parse_float=RecordedFloat,
+    )
     if not isinstance(body, dict):
-        logger.warning("lab_trends_rejected", reason="not_an_object")
+        logger.warning("creatinine_trend_rejected", reason="not_an_object")
         raise HTTPException(status_code=422, detail="The request body must be a JSON object.")
     try:
-        review = await run_in_threadpool(review_lab_trends_request, body, path="body")
+        review = await run_in_threadpool(review_creatinine_trend_request, body, path="body")
         structured = await run_in_threadpool(review.structured)
     except FhirCalculatorInputError as exc:
-        logger.warning("lab_trends_rejected", reason=exc.reason)
+        logger.warning("creatinine_trend_rejected", reason=exc.reason)
         raise HTTPException(status_code=422, detail=str(exc)) from None
     review_id = str(uuid.uuid4())
-    response = _guarded({"review_id": review_id, **structured}, "lab_trends_withheld")
+    response = _guarded({"review_id": review_id, **structured}, "creatinine_trend_withheld")
     schedule_audit_write(review.audit_event(review_id))
-    logger.info("lab_trends", duration_ms=round((time.perf_counter() - started) * 1000, 2))
+    logger.info("creatinine_trend", duration_ms=round((time.perf_counter() - started) * 1000, 2))
     return response

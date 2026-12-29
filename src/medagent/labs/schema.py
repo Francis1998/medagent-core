@@ -1,4 +1,5 @@
-"""JSON Schemas of the lab trend review (MCP ``review_lab_trends``, HTTP ``POST /labs/trends``).
+"""JSON Schemas of the creatinine review (MCP ``review_creatinine_trend``, HTTP
+``POST /labs/creatinine-trend``).
 
 The input schema is also the validator of the arguments.
 """
@@ -9,13 +10,11 @@ from typing import Any
 
 from medagent.calculators.fhir_schema import _BUNDLE, _OPTION_PROPERTIES, _object
 from medagent.calculators.fhir_schema import _EVIDENCE as _RESULT
-from medagent.labs.catalogue import ANALYTES, RCV_ANALYTES
 from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
 DEFAULT_LOOKBACK_DAYS = 90
 MAX_LOOKBACK_DAYS = 3650
-MAX_RESULTS_PER_ANALYTE = 500
-ANALYTE_IDS: list[str] = [analyte.id for analyte in ANALYTES]
+MAX_RESULTS = 500
 
 _STRING = {"type": "string"}
 _NULLABLE_STRING = {"type": ["string", "null"]}
@@ -25,7 +24,7 @@ _COUNT = {"type": "integer", "minimum": 0}
 _STRINGS = {"type": "array", "items": _STRING}
 _NULL = {"type": "null"}
 
-LAB_TRENDS_INPUT_SCHEMA: dict[str, Any] = {
+CREATININE_TREND_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "bundle": _BUNDLE,
@@ -38,31 +37,16 @@ LAB_TRENDS_INPUT_SCHEMA: dict[str, Any] = {
             "description": "Review results from this many days before as_of (default "
             f"{DEFAULT_LOOKBACK_DAYS}, 1-{MAX_LOOKBACK_DAYS}).",
         },
-        "analytes": {
-            "type": "array",
-            "items": {"type": "string", "enum": ANALYTE_IDS},
-            "minItems": 1,
-            "maxItems": len(ANALYTE_IDS),
-            "description": "Analytes to review; default all.",
-        },
         "baseline_creatinine": {
             "type": "object",
             "description": "The patient's usual serum creatinine, if known. It replaces the "
-            "lowest result in the preceding 7 days as the KDIGO baseline.",
+            "lowest result in the preceding 7 days as the KDIGO baseline. Without it the answer "
+            "is never criteria_not_met.",
             "properties": {
                 "value": {"type": "number"},
                 "unit": {"type": "string", "enum": ["mg/dL", "umol/L", "µmol/L"]},
             },
             "required": ["value", "unit"],
-            "additionalProperties": False,
-        },
-        "analytical_cv_percent": {
-            "type": "object",
-            "description": "Your laboratory's analytical coefficient of variation in percent, "
-            "used in the reference change value instead of the published figure.",
-            "properties": {
-                name: {"type": "number", "minimum": 0, "maximum": 100} for name in RCV_ANALYTES
-            },
             "additionalProperties": False,
         },
         "patient_ref": _OPTION_PROPERTIES["patient_ref"],
@@ -77,52 +61,6 @@ _CITATION = _object(
         "doi": _NULLABLE_STRING,
         "pmid": _NULLABLE_STRING,
         "url": _NULLABLE_STRING,
-    }
-)
-_RCV = _object(
-    {
-        "status": {"type": "string", "enum": ["exceeds_rcv", "within_rcv", "not_available"]},
-        "percent": _NULLABLE_NUMBER,
-        "cv_within_percent": _NULLABLE_NUMBER,
-        "cv_analytical_percent": _NULLABLE_NUMBER,
-        "cv_analytical_source": {
-            "anyOf": [{"type": "string", "enum": ["caller_supplied", "citation"]}, _NULL]
-        },
-        "detail": _STRING,
-        "citation": {"anyOf": [_CITATION, _NULL]},
-        "source_checked_on": _NULLABLE_STRING,
-    }
-)
-_CHANGE_PROPERTIES: dict[str, Any] = {
-    "status": {"type": "string", "enum": ["computed", "insufficient_data"]},
-    "from_time": _NULLABLE_STRING,
-    "to_time": _NULLABLE_STRING,
-    "from_value": _NUMBER,
-    "to_value": _NUMBER,
-    "unit": _STRING,
-    "direction": {
-        "anyOf": [{"type": "string", "enum": ["increase", "decrease", "unchanged"]}, _NULL]
-    },
-    "absolute": _NULLABLE_NUMBER,
-    "percent": _NULLABLE_NUMBER,
-    "text": _STRING,
-}
-_SERIES = _object(
-    {
-        "analyte": {"type": "string", "enum": ANALYTE_IDS},
-        "label": _STRING,
-        "loinc_codes": _STRINGS,
-        "unit": _STRING,
-        "result_count": _COUNT,
-        "results": {"type": "array", "items": _RESULT},
-        "sparkline": _STRING,
-        "latest_change": {
-            "anyOf": [_object({**_CHANGE_PROPERTIES, "rcv": {"anyOf": [_RCV, _NULL]}}), _NULL]
-        },
-        "overall_change": {"anyOf": [_object(_CHANGE_PROPERTIES), _NULL]},
-        "skipped_count": _COUNT,
-        "skipped_by_reason": {"type": "object", "additionalProperties": _COUNT},
-        "skipped": {"type": "array", "items": _RESULT},
     }
 )
 _STAGE = {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 3}, _NULL]}
@@ -185,22 +123,18 @@ _OUTPUT_PROPERTIES: dict[str, Any] = {
     "options": _object(
         {
             "lookback_days": {"type": "integer"},
-            "analytes": {"type": "array", "items": {"type": "string", "enum": ANALYTE_IDS}},
             "baseline_creatinine_supplied": {"type": "boolean"},
-            "analytical_cv_supplied": {
-                "type": "array",
-                "items": {"type": "string", "enum": list(RCV_ANALYTES)},
-            },
         }
     ),
-    "series": {"type": "array", "items": _SERIES},
-    "kdigo_aki": {"anyOf": [_AKI, _NULL]},
+    "kdigo_aki": _AKI,
+    "results": {"type": "array", "items": _RESULT},
+    "skipped": {"type": "array", "items": _RESULT},
+    "skipped_by_reason": {"type": "object", "additionalProperties": _COUNT},
     "counts": _object(
         {
             "results": _COUNT,
             "skipped": _COUNT,
-            "other_loinc_readings": _COUNT,
-            "observations_without_loinc": _COUNT,
+            "outside_period": _COUNT,
         }
     ),
     "data_notes": _STRINGS,
@@ -208,5 +142,5 @@ _OUTPUT_PROPERTIES: dict[str, Any] = {
     "network_used": {"type": "boolean", "const": False},
     "disclaimer": {"type": "string", "const": MANDATORY_DISCLAIMER},
 }
-LAB_TRENDS_OUTPUT_SCHEMA: dict[str, Any] = _object(_OUTPUT_PROPERTIES)
+CREATININE_TREND_OUTPUT_SCHEMA: dict[str, Any] = _object(_OUTPUT_PROPERTIES)
 HTTP_OUTPUT_SCHEMA: dict[str, Any] = _object({"review_id": _STRING, **_OUTPUT_PROPERTIES})
