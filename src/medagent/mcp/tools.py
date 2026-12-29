@@ -44,6 +44,8 @@ from medagent.extraction.fhir_parser import (
     parse_fhir_bundle,
     sanitise_clinical_text,
 )
+from medagent.labs.schema import CREATININE_TREND_INPUT_SCHEMA as _CREATININE_TREND_INPUT
+from medagent.labs.schema import CREATININE_TREND_OUTPUT_SCHEMA as _CREATININE_TREND_OUTPUT
 from medagent.llm.validator import redact_prohibited_language
 from medagent.logging_config import get_logger
 from medagent.mcp.schema import validate
@@ -1787,6 +1789,19 @@ def _check_calculator_readiness(arguments: dict[str, Any]) -> ToolOutput:
     return ToolOutput(readiness.structured(), readiness.summary())
 
 
+def _review_creatinine_trend(arguments: dict[str, Any]) -> ToolOutput:
+    """Apply the KDIGO creatinine criteria to one patient's repeated results."""
+    # Imported on use: medagent.labs.review reuses this module's FHIR path.
+    from medagent.calculators.fhir_inputs import FhirCalculatorInputError
+    from medagent.labs.review import review_creatinine_trend_request
+
+    try:
+        review = review_creatinine_trend_request(arguments)
+    except FhirCalculatorInputError as exc:
+        raise ToolInputError(str(exc)) from None
+    return ToolOutput(review.structured(), review.summary())
+
+
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="calculate_from_fhir",
@@ -1944,6 +1959,22 @@ TOOLS: tuple[ToolSpec, ...] = (
         input_schema=_MEDREC_INPUT,
         output_schema=_MEDREC_OUTPUT,
         handler=_reconcile_medications,
+    ),
+    ToolSpec(
+        name="review_creatinine_trend",
+        title="Review repeated creatinine results over time",
+        description=(
+            "Apply the KDIGO 2012 creatinine criteria for acute kidney injury to the repeated "
+            "serum creatinine results in one patient's FHIR R4 Bundle, with the source of every "
+            "result and a reason for every reading that was not used. Urine output and dialysis "
+            "are not assessed. The answer is criteria_met with a stage, criteria_not_met (only "
+            "with baseline_creatinine supplied and no open question) or insufficient_data with "
+            "reasons; none of them means 'no acute kidney injury'. Never a diagnosis or a "
+            "treatment recommendation. RESEARCH USE ONLY."
+        ),
+        input_schema=_CREATININE_TREND_INPUT,
+        output_schema=_CREATININE_TREND_OUTPUT,
+        handler=_review_creatinine_trend,
     ),
     ToolSpec(
         name="run_calculator",

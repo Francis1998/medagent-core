@@ -18,6 +18,7 @@ recommendation.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -77,8 +78,14 @@ def _reject_json_constant(name: str) -> Any:
     raise ValueError(f"Non-standard JSON constant: {name}")
 
 
-async def _read_json(request: Request, limit: int = MAX_REQUEST_BYTES) -> Any:
-    """Read and decode a JSON body of at most ``limit`` bytes."""
+async def _read_json(
+    request: Request,
+    limit: int = MAX_REQUEST_BYTES,
+    *,
+    event: str = "calculator_rejected",
+    parse_float: Callable[[str], float] | None = None,
+) -> Any:
+    """Read and decode a JSON body of at most ``limit`` bytes; ``event`` names the log line."""
     declared = request.headers.get("content-length", "")
     too_large = HTTPException(status_code=413, detail=f"Request body exceeds {limit} bytes.")
     if declared.isdigit() and int(declared) > limit:
@@ -89,9 +96,11 @@ async def _read_json(request: Request, limit: int = MAX_REQUEST_BYTES) -> Any:
         if len(body) > limit:
             raise too_large
     try:
-        return json.loads(bytes(body), parse_constant=_reject_json_constant)
+        return json.loads(
+            bytes(body), parse_constant=_reject_json_constant, parse_float=parse_float
+        )
     except (ValueError, RecursionError):
-        logger.warning("calculator_rejected", reason="invalid_json")
+        logger.warning(event, reason="invalid_json")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The request body is not valid JSON.",

@@ -31,6 +31,7 @@ from typing import IO, Any
 
 from medagent import __version__
 from medagent.config import settings
+from medagent.json_numbers import RecordedFloat
 from medagent.llm.validator import MedicalOutputValidationError, MedicalOutputValidator
 from medagent.logging_config import configure_logging, get_logger
 from medagent.mcp.schema import validate
@@ -74,7 +75,8 @@ SERVER_INSTRUCTIONS = (
     "screening_input; use check_drug_interactions for a quick interaction-only pass and "
     "list_safety_controls to explain coverage. For clinical calculators, use "
     "check_calculator_readiness and calculate_from_fhir to fill inputs from a FHIR bundle "
-    "(clinician inputs go in overrides) or run_calculator with raw values. Findings are "
+    "(clinician inputs go in overrides) or run_calculator with raw values; for repeated "
+    "creatinine results over time use review_creatinine_trend. Findings are "
     "advisory for clinician review: "
     "never present them as prescriptions or treatment orders, and never treat an empty "
     "result as evidence of safety."
@@ -182,7 +184,9 @@ class MedagentMcpServer:
     def handle_line(self, line: str | bytes) -> dict[str, Any] | None:
         """Handle one newline-delimited message; return the response, if any."""
         try:
-            message = json.loads(line, parse_constant=_reject_json_constant)
+            message = json.loads(
+                line, parse_constant=_reject_json_constant, parse_float=RecordedFloat
+            )
         except (ValueError, RecursionError):
             return self._error(None, PARSE_ERROR, "Parse error")
         return self.handle_message(message)
