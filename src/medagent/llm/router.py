@@ -19,6 +19,38 @@ from medagent.logging_config import describe_exception, exception_fields, get_lo
 logger = get_logger(__name__)
 
 
+# Finish reasons of a complete answer: OpenAI, Kimi and Gemini report ``stop``; Claude
+# reports ``end_turn`` or ``stop_sequence``.
+_FINISHED = frozenset({"stop", "end_turn", "stop_sequence"})
+
+# Documented finish reasons that an error may quote. Any other value, for example from a
+# gateway behind KIMI_BASE_URL, is reported as "unknown" because adapter errors are logged.
+_UNFINISHED = frozenset(
+    {
+        "length", "content_filter", "tool_calls", "function_call",
+        "max_tokens", "refusal", "pause_turn", "tool_use", "model_context_window_exceeded",
+        "safety", "recitation", "language", "blocklist", "prohibited_content", "spii",
+        "malformed_function_call", "other",
+    }
+)  # fmt: skip
+
+
+def _require_finished(response: LLMResponse) -> None:
+    """Reject an answer that the provider cut short, blocked or refused.
+
+    Args:
+        response: Adapter response with a provider finish reason.
+
+    Raises:
+        LLMAdapterError: If the provider did not report a complete answer.
+    """
+    reason = response.finish_reason.strip().lower()
+    if reason in _FINISHED:
+        return
+    reported = reason if reason in _UNFINISHED else "unknown"
+    raise LLMAdapterError(f"answer is incomplete (finish_reason={reported})")
+
+
 class MedicalRouter:
     """Routes clinical reasoning tasks to the best-suited LLM provider.
 
@@ -152,6 +184,7 @@ class MedicalRouter:
                 )
                 # Validate output — raises on schema violation
                 self._validator.validate(response.content)
+                _require_finished(response)
                 self._last_model_used = f"{provider}/{response.model}"
                 return response
             except LLMAdapterError as exc:

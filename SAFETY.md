@@ -91,6 +91,8 @@ only, released 2026-11-24). This opt-in vendor option is bound by these rules
 ### 3.3 Medical Output Validation
 The `MedicalOutputValidator` (`src/medagent/llm/validator.py`) scans every LLM completion for prohibited language patterns before it is returned. Outputs containing "prescribe", "start the patient on", or a dose directive ("administer X mg", "dosage of X mg", "recommend X mg") are **rejected** and trigger the fallback adapter chain. The dose X matches integers and decimals in any common notation, regardless of locale: `5`, `0.5`, `0,5` (decimal comma), `1,000`, `2·5` (typographic decimal point) and `.5` (naked leading decimal point). Text without a directive verb, such as lab values, medication lists and past-tense history ("administered 0.4 mg"), is not affected.
 
+An answer can pass this scan and still be incomplete. The router therefore also checks why the provider stopped. If the answer was cut off by the token budget, blocked by a content filter or refused, the next provider is tried; if none completes an answer, the run escalates.
+
 ### 3.4 ESCALATE State
 The agent automatically enters `ESCALATE` state (never completing to `OUTPUT`) when:
 - Overall confidence < 0.6 (configurable via `AGENT_CONFIDENCE_THRESHOLD`)
