@@ -361,3 +361,10 @@ def test_gate_compares_at_full_precision(
     assert main([*args, "--min-worst-at-k", "2=0.566666666667"]) == 1
     assert "0.5666666666666667 is below 0.566666666667" in capsys.readouterr().err
     assert main([*args, "--min-worst-at-k", "2=0.5666666666666667"]) == 0
+
+
+def test_a_floor_equal_to_the_exact_score_passes(tmp_path: Path) -> None:
+    rubrics = {"a": [_rule("good", 1), _rule("extra", 2)]}
+    paths = _runs(tmp_path, rubrics, [{"a": "good"}, {"a": "good x"}])
+    gate = ["--min-worst-at-k", "2=0.3333333333333333"]
+    assert main(["worst-at-k", *map(str, paths), *gate]) == 0
