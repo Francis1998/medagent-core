@@ -12,7 +12,7 @@ Subcommands:
 * ``calibration`` — whether stated confidence matches accuracy in saved ``/analyze`` results.
 
 Exit codes: 0 success; 1 a requested score or regression gate failed;
-2 invalid arguments or input files. Errors name the file, line and field but
+2 invalid arguments, input files or configuration. Errors name the file, line and field but
 never echo dataset or answer text, and nothing is logged about them.
 """
 
@@ -21,15 +21,19 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from medagent.evals.dataset import RubricDataset, RubricDatasetError, load_dataset, load_responses
 from medagent.evals.runner import (
     EvalConfigError,
     ResponseSource,
+    in_unit_interval,
     parse_response_source,
     run_evaluation,
 )
@@ -55,9 +59,22 @@ def _unit_interval(value: str) -> float:
         number = float(value)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{value!r} is not a number") from None
-    if not 0.0 <= number <= 1.0:
+    if not in_unit_interval(number):
         raise argparse.ArgumentTypeError(f"{value!r} is not within [0, 1]")
     return number
+
+
+def _keep_inputs(outputs: Iterable[str | Path], inputs: Iterable[Path]) -> None:
+    """Refuse an output that is an input file, also through a link or another spelling."""
+    sources = list(inputs)
+    for output in outputs:
+        for source in sources:
+            try:
+                same = os.path.samefile(output, source)
+            except OSError:  # One of them does not exist, so nothing is overwritten.
+                continue
+            if same:
+                raise EvalConfigError(f"output {output} would overwrite the input {source}")
 
 
 def _floor(value: str) -> tuple[int, float]:
@@ -271,6 +288,8 @@ def _calibration(args: argparse.Namespace) -> int:
 
     if args.svg is not None and args.svg.suffix.lower() != ".svg":
         raise EvalConfigError("--svg needs a path that ends in .svg")
+    if args.svg is not None:
+        _keep_inputs([args.svg], [args.predictions])
     result = calibration_report(
         args.predictions,
         bins=args.bins,
@@ -309,6 +328,7 @@ def _generate(dataset: RubricDataset, output: Path) -> int:
     from medagent.evals.generate import generate_responses
     from medagent.evals.report import write_responses
 
+    _keep_inputs([output], [Path(dataset.source)])
     responses = asyncio.run(generate_responses(dataset))
     path = write_responses(responses, output)
     print(f"wrote {len(responses)} medagent-offline responses to {path}")
@@ -316,8 +336,14 @@ def _generate(dataset: RubricDataset, output: Path) -> int:
 
 
 def _run(dataset: RubricDataset, args: argparse.Namespace) -> int:
+    from medagent.evals.generate import OFFLINE_LABEL
     from medagent.evals.report import render_console, write_reports, write_responses
 
+    prefix = Path(args.output)
+    written = [f"{prefix}.json", f"{prefix}.md"]
+    if args.generate_offline:
+        written.append(f"{args.output}.{OFFLINE_LABEL}.responses.jsonl")
+    _keep_inputs(written, [args.dataset, *(source.path for source in args.responses)])
     run = asyncio.run(
         run_evaluation(
             dataset,
@@ -374,6 +400,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run(dataset, args)
     except (RubricDatasetError, EvalConfigError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except ValidationError as exc:
+        if exc.title != "Settings":
+            raise
+        # Names only: a setting can hold a key. Exit 1 would look like a failed gate.
+        names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error["loc"]})
+        print(f"error: invalid configuration: {', '.join(names)}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except UnicodeDecodeError:  # The loaders report their own files; this is the settings file.
+        print("error: invalid configuration: .env is not valid UTF-8", file=sys.stderr)
         return EXIT_INPUT_ERROR
     except OSError as exc:
         # Report the failing path, not the message: it is the only actionable detail.

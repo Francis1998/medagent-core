@@ -96,6 +96,11 @@ def _check_labels(labels: Sequence[str]) -> None:
         raise EvalConfigError(f"duplicate configuration label(s): {', '.join(duplicates)}")
 
 
+def in_unit_interval(number: float) -> bool:
+    """Whether ``number`` is within [0, 1]; false for NaN."""
+    return 0.0 <= number <= 1.0
+
+
 def check_bootstrap(samples: int, seed: int, confidence: float) -> None:
     """Raise :class:`EvalConfigError` for bootstrap settings out of range."""
     if not 0 <= samples <= MAX_BOOTSTRAP_SAMPLES:

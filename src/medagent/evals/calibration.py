@@ -26,6 +26,7 @@ import math
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from html import escape
 from pathlib import Path
 from statistics import NormalDist
@@ -34,7 +35,6 @@ from typing import Annotated, Any
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from medagent.config import settings
 from medagent.evals.compare import _unique_fields
 from medagent.evals.dataset import (
     ID_PATTERN,
@@ -42,7 +42,7 @@ from medagent.evals.dataset import (
     RubricDatasetError,
     format_validation_error,
 )
-from medagent.evals.runner import EvalConfigError, check_bootstrap
+from medagent.evals.runner import EvalConfigError, check_bootstrap, in_unit_interval
 from medagent.evals.scoring import DEFAULT_BOOTSTRAP_SAMPLES, DEFAULT_CONFIDENCE, DEFAULT_SEED
 from medagent.evals.worst_at_k import _markdown_table, _some, _text_table
 
@@ -60,7 +60,6 @@ DISCLAIMER = (
     "clinical decisions."
 )
 _CHUNK = 200
-_ROUNDING = 1e-12
 
 Array = np.ndarray[Any, np.dtype[Any]]
 
@@ -147,6 +146,11 @@ class _Case:
         return self.top_score is not None and self.overall >= threshold
 
 
+def _exact_sum(values: Sequence[float]) -> Fraction:
+    """Add the numbers as they are written in decimal: 0.1 + 0.2 is exactly 0.3."""
+    return sum((Fraction(repr(value)) for value in values), Fraction(0))
+
+
 def _case(record: _Record) -> _Case:
     accepted = {normalise_name(name) for name in [*record.reference, *record.synonyms]}
     hypotheses = record.result.ranked_hypotheses
@@ -161,7 +165,7 @@ def _case(record: _Record) -> _Case:
         escalated=record.result.escalated,
         tied=len(scores) > 1 and scores[0] == scores[1],
         repeated_label=len(set(labels)) < len(labels),
-        exceeds_one=math.fsum(scores) > 1 + _ROUNDING,
+        exceeds_one=_exact_sum(scores) > 1,
     )
 
 
@@ -214,7 +218,7 @@ def _parse(raw: bytes, source: str, number: int) -> _Record:
     try:
         return _Record.model_validate(data)
     except ValidationError as exc:
-        detail = format_validation_error(exc, known=_FIELD_NAMES)
+        detail = format_validation_error(exc, fields=_FIELD_NAMES)
         raise RubricDatasetError(source, number, detail) from None
 
 
@@ -309,15 +313,23 @@ class Answered:
 
 @dataclass(frozen=True)
 class Recorded:
-    """What the tool did when the results were saved: ``escalated`` false counts as answered."""
+    """What the tool did when the results were saved: ``escalated`` false counts as answered.
+
+    ``wrong`` holds the IDs of the wrong cases among them.
+    """
 
     coverage: Share
     risk: Share
+    wrong: list[str]
 
 
 @dataclass(frozen=True)
 class CalibrationReport:
-    """Accuracy, calibration of the stated probability, and the effect of the threshold."""
+    """Accuracy, calibration of the stated probability, and the effect of the threshold.
+
+    ``wrong_at_threshold`` holds the wrong cases that the confidence threshold alone would let
+    through. The tool may have escalated some of them for another reason; see ``recorded``.
+    """
 
     source: str
     dataset_sha256: str
@@ -328,7 +340,7 @@ class CalibrationReport:
     calibration: Calibration | None
     escalation_threshold: float
     selective: list[Answered]
-    wrong_but_answered: list[str]
+    wrong_at_threshold: list[str]
     recorded: Recorded | None
     bins: int
     min_bin_cases: int
@@ -346,24 +358,32 @@ class CalibrationReport:
     def gate_failures(
         self, *, max_ece: float | None = None, max_selective_risk: float | None = None
     ) -> list[str]:
-        """Say which limits are exceeded. A value that cannot be computed counts as exceeded."""
+        """Say which limits are exceeded. A value that cannot be computed counts as exceeded.
+
+        Raises:
+            EvalConfigError: A limit is not a number within [0, 1].
+        """
+        for name, limit in (("max_ece", max_ece), ("max_selective_risk", max_selective_risk)):
+            if limit is not None and not in_unit_interval(limit):
+                raise EvalConfigError(f"{name} must be within [0, 1]")
         failures: list[str] = []
         if max_ece is not None:
             if self.calibration is None:
                 failures.append("ECE cannot be computed: no case has a hypothesis")
             else:
                 for name, binning in self._binnings(self.calibration):
-                    if binning.ece.value > max_ece + _ROUNDING:
-                        failures.append(f"ECE ({name}) {binning.ece.value:.6g} is above {max_ece}")
+                    if binning.ece.value > max_ece:
+                        failures.append(f"ECE ({name}) {binning.ece.value} is above {max_ece}")
         if max_selective_risk is not None:
             row = self.at_escalation
             if row.risk.value is None:
                 failures.append(
-                    f"selective risk cannot be computed: no case is answered at {row.threshold:g}"
+                    "selective risk cannot be computed: no case is answered at "
+                    f"{_plain(row.threshold)}"
                 )
             elif row.risk.value > max_selective_risk:
                 failures.append(
-                    f"selective risk {row.risk.value:.6g} at threshold {row.threshold:g} "
+                    f"selective risk {row.risk.value} at threshold {_plain(row.threshold)} "
                     f"({row.risk.count} of {row.risk.n} answered cases wrong) is above "
                     f"{max_selective_risk}"
                 )
@@ -379,7 +399,7 @@ class CalibrationReport:
     def render(self, *, markdown: bool = False) -> str:
         """Summarise the result as plain text or Markdown."""
         table = _markdown_table if markdown else _text_table
-        level = f"{self.confidence * 100:g}%"
+        level = f"{self.confidence * 100:.10g}%"
 
         def heading(text: str) -> list[str]:
             return ["", f"## {text}" if markdown else text, *([""] if markdown else [])]
@@ -396,7 +416,7 @@ class CalibrationReport:
         lines += heading("Selective answering: answer only when overall_confidence is at least t")
         selective = [
             [
-                f"{row.threshold:g}" + (" (escalation)" if row.is_escalation_threshold else ""),
+                _plain(row.threshold) + (" (escalation)" if row.is_escalation_threshold else ""),
                 f"{row.coverage.count} of {row.coverage.n}",
                 _percent(row.coverage.value),
                 str(row.risk.count),
@@ -478,22 +498,32 @@ class CalibrationReport:
         held_wrong = self.cases - self.top_1.count - row.risk.count
 
         def outcome(coverage: Share, risk: Share) -> str:
-            text = f"answered {coverage.count} of {coverage.n} cases, wrong {risk.count}"
+            text = f"{coverage.count} of {coverage.n} cases, {risk.count} wrong"
             if risk.value is None:
                 return text
             return f"{text} ({_percent(risk.value)}, {level} CI {_range(risk)})"
 
         lines = [
-            f"At the escalation threshold {row.threshold:g} ({THRESHOLD_SETTING}): "
-            f"{outcome(row.coverage, row.risk)}.",
-            f"Escalated {held}: {held_wrong} wrong, {held - held_wrong} right.",
+            f"Confidence threshold alone, {_plain(row.threshold)} ({THRESHOLD_SETTING}): "
+            f"would answer {outcome(row.coverage, row.risk)}.",
+            f"It would escalate {held}: {held_wrong} wrong, {held - held_wrong} right.",
         ]
+        if self.wrong_at_threshold:
+            lines.append(
+                "Wrong cases the confidence threshold alone would let through: "
+                f"{_some(self.wrong_at_threshold)}"
+            )
         if self.recorded is not None:
             done = self.recorded
-            lines.append(f"As recorded by the tool: {outcome(done.coverage, done.risk)}.")
-        if self.wrong_but_answered:
-            lines.append(f"Wrong but answered: {_some(self.wrong_but_answered)}")
+            lines.append(f"As recorded: the tool answered {outcome(done.coverage, done.risk)}.")
+            if done.wrong:
+                lines.append(f"Wrong cases the tool answered, as recorded: {_some(done.wrong)}")
         return lines
+
+
+def _plain(number: float) -> str:
+    """Shortest text that reads back as ``number``, so different numbers never look equal."""
+    return repr(number).removesuffix(".0")
 
 
 def _percent(value: float | None) -> str:
@@ -509,7 +539,9 @@ def _range(share: Share) -> str:
 def _bin_name(item: Bin, wide: bool) -> str:
     if wide:
         return f"{'[' if item.low == 0 else '('}{item.low:.3g}, {item.high:.3g}]"
-    return f"{item.low:.3g}" if item.low == item.high else f"{item.low:.3g} to {item.high:.3g}"
+    if item.low == item.high:
+        return _plain(item.low)
+    return f"{_plain(item.low)} to {_plain(item.high)}"
 
 
 def _width_bins(scores: Array, bins: int) -> Array:
@@ -520,14 +552,25 @@ def _width_bins(scores: Array, bins: int) -> Array:
 def _count_bins(ordered: Array, bins: int) -> Array:
     """Bins of nearly equal size for rows of ascending scores.
 
-    A case goes to bin ``floor(cases with a strictly lower score * bins / n)``, so equal scores
-    always share a bin and the order of the input does not matter.
+    The ideal cuts are at ``k * n / bins`` cases. Each moves to the nearest place where the score
+    changes (the lower one if two are equally near), so equal scores always share a bin. Cuts
+    that end up in the same place leave fewer bins.
     """
-    n = ordered.shape[-1]
-    first = np.zeros(ordered.shape, dtype=np.int64)
-    changed = ordered[..., 1:] != ordered[..., :-1]
-    first[..., 1:] = np.where(changed, np.arange(1, n), 0)
-    index: Array = np.maximum.accumulate(first, axis=-1) * bins // n
+    rows, n = ordered.shape
+    position = np.broadcast_to(np.arange(n + 1), (rows, n + 1))
+    allowed = np.zeros((rows, n + 1), dtype=bool)
+    allowed[:, 1:n] = ordered[:, 1:] != ordered[:, :-1]
+    # Nearest allowed cut at or before each position (0: none) and at or after it (n: none).
+    before = np.maximum.accumulate(np.where(allowed, position, 0), axis=1)
+    after = np.minimum.accumulate(np.where(allowed, position, n)[:, ::-1], axis=1)[:, ::-1]
+    starts = np.zeros((rows, n + 1), dtype=np.int64)
+    every = np.arange(rows)
+    for k in range(1, bins):
+        low, high = before[:, k * n // bins], after[:, k * n // bins + 1]
+        use_low = (low > 0) & ((high == n) | (k * n - low * bins <= high * bins - k * n))
+        starts[every, np.where(use_low, low, high)] = 1
+    # A row without any change of score marks position n, which is cut off here.
+    index: Array = np.cumsum(starts[:, :n], axis=1)
     return index
 
 
@@ -600,22 +643,24 @@ def _binning(
     confidence: float,
 ) -> Binning:
     bins: list[Bin] = []
-    distance = []
+    # Exact until the one rounding to a float, so a gate needs no tolerance.
+    distance = Fraction(0)
     for number in sorted({int(value) for value in index}):
         inside = index == number
         values = [float(value) for value in scores[inside]]
         count = int(right[inside].sum())
-        # One subtraction of exact sums keeps the error far below what a gate can notice.
-        surplus = math.fsum(values) - count
-        distance.append(abs(surplus))
+        surplus = _exact_sum(values) - count
+        distance += abs(surplus)
         low, high = edges[number] if edges else (min(values), max(values))
         share = wilson(count, len(values), confidence)
-        bins.append(Bin(low, high, math.fsum(values) / len(values), share, surplus / len(values)))
+        bins.append(
+            Bin(low, high, math.fsum(values) / len(values), share, float(surplus / len(values)))
+        )
     large = [abs(item.gap) for item in bins if item.accuracy.n >= MIN_BIN_CASES]
     low_high = resampled.intervals[name] if resampled else (None, None)
     chance = resampled.chance[name] if resampled else (None, None)
     return Binning(
-        ece=Estimate(math.fsum(distance) / len(scores), *low_high),
+        ece=Estimate(float(distance / len(scores)), *low_high),
         chance_mean=chance[0],
         chance_high=chance[1],
         max_error=max(large) if large else None,
@@ -654,7 +699,7 @@ def _calibration(
             "width", scores, right, _width_bins(scores, bins), edges, resampled, confidence
         ),
         equal_count=_binning(
-            "count", scores, right, _count_bins(scores, bins), None, resampled, confidence
+            "count", scores, right, _count_bins(scores[None], bins)[0], None, resampled, confidence
         ),
     )
 
@@ -668,6 +713,10 @@ def _outcome(
         wilson(len(answered), len(cases), confidence),
         wilson(wrong, len(answered), confidence),
     )
+
+
+def _wrong(cases: Sequence[_Case]) -> list[str]:
+    return sorted(case.case_id for case in cases if not case.top_1)
 
 
 def _notes(cases: Sequence[_Case], calibration: Calibration | None, threshold: float) -> list[str]:
@@ -686,8 +735,9 @@ def _notes(cases: Sequence[_Case], calibration: Calibration | None, threshold: f
         notes.append(
             f"ECE is biased upward, most of all on few cases ({size}n = {calibration.cases}). "
             '"If calibrated" is the average and upper limit that chance alone would give a '
-            "perfectly calibrated tool here; an ECE in that range is no evidence of "
-            "miscalibration. The bootstrap interval of the ECE has the same upward bias."
+            "perfectly calibrated tool here. An ECE in that range means only that this one number "
+            "does not detect miscalibration; a single bin can still be far off, so read the bins. "
+            "The bootstrap interval of the ECE has the same upward bias."
         )
     if tied := sum(case.tied for case in cases):
         notes.append(f"Cases with a tie for first place: {tied}. The recorded order decides.")
@@ -738,12 +788,18 @@ def calibration_report(
     Raises:
         RubricDatasetError: The file is unreadable or a line is invalid.
         EvalConfigError: A setting is out of range.
+        pydantic.ValidationError: ``threshold`` is ``None`` and the configuration is invalid.
     """
     check_bootstrap(bootstrap_samples, seed, confidence)
     if not 2 <= bins <= MAX_BINS:
         raise EvalConfigError(f"bins must be within 2-{MAX_BINS}")
-    current = settings.agent_confidence_threshold if threshold is None else threshold
-    if not 0.0 <= current <= 1.0:
+    if threshold is None:
+        # Imported here because loading an invalid configuration raises an error.
+        from medagent.config import settings
+
+        threshold = settings.agent_confidence_threshold
+    current = threshold
+    if not in_unit_interval(current):
         raise EvalConfigError("threshold must be within [0, 1]")
     cases, digest = _load(path)
     calibration = _calibration(
@@ -756,7 +812,7 @@ def calibration_report(
     recorded = None
     if all(case.escalated is not None for case in cases):
         kept = [case for case in cases if not case.escalated]
-        recorded = Recorded(*_outcome(cases, kept, confidence))
+        recorded = Recorded(*_outcome(cases, kept, confidence), _wrong(kept))
     return CalibrationReport(
         source="".join(char if char.isprintable() else "?" for char in path.name),
         dataset_sha256=digest,
@@ -767,9 +823,7 @@ def calibration_report(
         calibration=calibration,
         escalation_threshold=current,
         selective=selective,
-        wrong_but_answered=sorted(
-            case.case_id for case in cases if case.answered(current) and not case.top_1
-        ),
+        wrong_at_threshold=_wrong([case for case in cases if case.answered(current)]),
         recorded=recorded,
         bins=bins,
         min_bin_cases=MIN_BIN_CASES,
@@ -799,7 +853,7 @@ def reliability_svg(report: CalibrationReport) -> str:
     def y(value: float) -> str:
         return f"{_TOP + (1 - value) * _SIZE:.1f}"
 
-    level = f"{report.confidence * 100:g}%"
+    level = f"{report.confidence * 100:.10g}%"
     ece = calibration.equal_width.ece.value
     title = f"Reliability diagram: {report.source}"
     summary = f"n = {calibration.cases}, ECE {ece:.3f} ({report.bins} equal-width bins)"

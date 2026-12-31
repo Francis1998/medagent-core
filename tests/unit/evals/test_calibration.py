@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import random
+import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 from xml.etree import ElementTree
@@ -15,6 +18,7 @@ from medagent.api.schemas import AnalyzeResponse
 from medagent.config import settings
 from medagent.evals.calibration import _row_eces, calibration_report, reliability_svg
 from medagent.evals.cli import main
+from medagent.evals.runner import EvalConfigError
 from medagent.models import AgentState, ClinicalReasoning, EvidenceItem, Hypothesis
 from medagent.reasoning.bayesian import calibrate_confidence, rank_hypotheses
 
@@ -76,23 +80,25 @@ def test_example_matches_the_hand_calculation_in_the_guide() -> None:
         (8, 12),
     ]
     assert measured.equal_width.max_error == pytest.approx(0.9 - 8 / 12)
-    # Bins of equal count separate 0.85 (6 of 6 right) from 0.95 (2 of 6 right).
-    assert measured.equal_count.ece.value == pytest.approx(0.155)
+    # Bins of equal count give 0.95 (2 of 6 right) a bin of its own.
+    assert measured.equal_count.ece.value == 0.1175
     assert [(item.accuracy.count, item.accuracy.n) for item in measured.equal_count.bins] == [
         (3, 8),
         (5, 10),
-        (6, 10),
-        (6, 6),
+        (3, 5),
+        (9, 11),
         (2, 6),
     ]
-    # Those two bins have only 6 cases, so the maximum error must not use them.
-    assert measured.equal_count.max_error == pytest.approx(0.1)
+    # The bin with the largest gap has only 6 cases, so the maximum error must not use it.
+    assert measured.equal_count.max_error == pytest.approx(0.15 / 11)
     assert measured.equal_count.max_error_bins == 2
     row = result.at_escalation
     assert (row.threshold, row.coverage.count, row.risk.count) == (0.6, 15, 6)
-    assert len(result.wrong_but_answered) == 6
+    assert len(result.wrong_at_threshold) == 6
     assert result.recorded is not None
     assert (result.recorded.coverage.count, result.recorded.risk.count) == (13, 5)
+    # case-24 reaches the threshold, but the tool escalated it for contradictory evidence.
+    assert set(result.wrong_at_threshold) - set(result.recorded.wrong) == {"case-24"}
 
 
 def test_example_follows_the_products_own_confidence_formula() -> None:
@@ -124,6 +130,30 @@ def test_random_scores_agree_with_netcal_and_scikit_learn(
     assert result.calibration.equal_count.ece.value == pytest.approx(float(expected))
 
 
+def _nearest_cut(allowed: set[int], ideal: Fraction) -> int:
+    return min(allowed, key=lambda cut: (abs(cut - ideal), cut))
+
+
+def test_equal_count_bins_cut_at_the_nearest_change_of_score(tmp_path: Path) -> None:
+    groups = [(0.408, 19, 18), (0.488, 21, 0), (0.5, 20, 10), (0.55, 20, 11), (0.6, 20, 12)]
+    pairs = [(score, int(k < right)) for score, n, right in groups for k in range(n)]
+    path = _pairs(tmp_path, pairs)
+    result = calibration_report(path)
+    assert result.calibration is not None
+    binning = result.calibration.equal_count
+    assert [item.accuracy.n for item in binning.bins] == [19, 21, 20, 20, 20]
+    # 0.408 is right 18 of 19 times and 0.488 never: one shared bin would hide both.
+    assert binning.ece.value == pytest.approx(0.20496)
+    assert binning.ece.ci_low is not None and binning.ece.ci_low > 0.1
+    assert main(["calibration", str(path), "--max-ece", "0.1", "--bootstrap-samples", "0"]) == 1
+
+    # Fewer cases than bins, and nothing but ties.
+    for scores, sizes in [([0.1, 0.2, 0.3], [1, 1, 1]), ([0.4] * 7, [7])]:
+        result = calibration_report(_pairs(tmp_path, [(score, 1) for score in scores]))
+        assert result.calibration is not None
+        assert [item.accuracy.n for item in result.calibration.equal_count.bins] == sizes
+
+
 def test_resampled_ece_equals_a_plain_loop_when_scores_repeat() -> None:
     rng = random.Random(3)
     rows = [[(rng.randint(0, 10) / 10, rng.randint(0, 1)) for _ in range(23)] for _ in range(30)]
@@ -133,9 +163,11 @@ def test_resampled_ece_equals_a_plain_loop_when_scores_repeat() -> None:
     for row, by_width, by_count in zip(rows, width, count, strict=True):
         wide: dict[int, float] = {}
         even: dict[int, float] = {}
-        for score, hit in row:
+        lower = [sum(other < score for other, _ in row) for score, _ in row]
+        cuts = {_nearest_cut(set(lower) - {0}, Fraction(k * 23, 4)) for k in (1, 2, 3)}
+        for (score, hit), below in zip(row, lower, strict=True):
             edge = next(number for number in range(4) if score <= (number + 1) / 4)
-            place = sum(other < score for other, _ in row) * 4 // 23
+            place = sum(cut <= below for cut in cuts)
             wide[edge] = wide.get(edge, 0) + score - hit
             even[place] = even.get(place, 0) + score - hit
         assert by_width == pytest.approx(sum(map(abs, wide.values())) / 23)
@@ -218,7 +250,7 @@ def test_cases_without_a_hypothesis_do_not_improve_calibration(
 
     path = str(_write(tmp_path, silent, "silent.jsonl"))
     assert main(["calibration", path]) == 0
-    assert "answered 0 of 8 cases, wrong 0." in capsys.readouterr().out
+    assert "would answer 0 of 8 cases, 0 wrong." in capsys.readouterr().out
     # A gate must not pass because there was nothing to measure.
     assert main(["calibration", path, "--max-ece", "1", "--max-selective-risk", "1"]) == 1
     errors = capsys.readouterr().err.splitlines()
@@ -243,27 +275,107 @@ def test_threshold_comes_from_the_configuration(
     assert [row["threshold"] for row in result["selective"]][6:8] == [0.6, 0.65]
     current = [row for row in result["selective"] if row["is_escalation_threshold"]]
     assert [(row["threshold"], row["coverage"]["count"]) for row in current] == [(0.65, 1)]
-    assert result["wrong_but_answered"] == ["on"]
+    assert result["wrong_at_threshold"] == ["on"]
+    assert result["recorded"]["wrong"] == ["on"]
     assert any("this threshold escalates them: 1." in note for note in result["notes"])
 
 
 def test_gates_and_output_formats(capsys: pytest.CaptureFixture[str]) -> None:
     args = ["calibration", str(EXAMPLE)]
-    # Limits equal to the measured values pass: 0.155 and 6 of 15.
-    assert main([*args, "--max-ece", "0.155", "--max-selective-risk", "0.4"]) == 0
+    # Limits equal to the measured values pass: 0.1175 and 6 of 15.
+    assert main([*args, "--max-ece", "0.1175", "--max-selective-risk", "0.4"]) == 0
     text = capsys.readouterr()
     assert not text.err
-    assert "answered 15 of 40 cases, wrong 6 (40.0%, 95% CI 19.8% to 64.3%)" in text.out
+    assert "would answer 15 of 40 cases, 6 wrong (40.0%, 95% CI 19.8% to 64.3%)" in text.out
+    alone = "Wrong cases the confidence threshold alone would let through: "
+    recorded = "Wrong cases the tool answered, as recorded: "
+    assert f"{alone}case-17, case-24, case-26, case-30, case-31, case-34" in text.out
+    assert f"{recorded}case-17, case-26, case-30, case-31, case-34" in text.out
     assert "small sample, n = 40" in text.out and "not clinical validation" in text.out
 
-    gates = ["--max-ece", "0.12", "--max-selective-risk", "0.39"]
+    gates = ["--max-ece", "0.115", "--max-selective-risk", "0.39"]
     assert main([*args, *gates, "--format", "markdown"]) == 1
     output = capsys.readouterr()
     assert output.err.splitlines() == [
-        "ECE (equal-count bins) 0.155 is above 0.12",
+        "ECE (equal-count bins) 0.1175 is above 0.115",
         "selective risk 0.4 at threshold 0.6 (6 of 15 answered cases wrong) is above 0.39",
     ]
     assert "| 0.6 (escalation) | 15 of 40 | 37.5% | 6 | 40.0% | 19.8% to 64.3% |" in output.out
+
+
+def test_ece_gate_is_exact_on_both_sides(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    above = str(_pairs(tmp_path, [(0.8999999999995, 1)]))
+    assert main(["calibration", above, "--max-ece", "0.1"]) == 1
+    assert "ECE (equal-width bins) 0.1000000000005 is above 0.1" in capsys.readouterr().err
+    # 0.1 + 0.2 is above 0.3 in binary arithmetic, but the ECE is exactly 0.15.
+    equal = str(_pairs(tmp_path, [(0.1, 0), (0.2, 0)]))
+    assert main(["calibration", equal, "--max-ece", "0.15"]) == 0
+
+
+@pytest.mark.parametrize("limit", [float("nan"), float("inf"), -0.1, 1.1])
+@pytest.mark.parametrize("gate", ["max_ece", "max_selective_risk"])
+def test_gate_limits_are_validated_in_python_too(gate: str, limit: float) -> None:
+    report = calibration_report(EXAMPLE, bootstrap_samples=0)
+    with pytest.raises(EvalConfigError, match=rf"{gate} must be within \[0, 1\]"):
+        report.gate_failures(**{gate: limit})
+
+
+def test_thresholds_and_scores_that_differ_are_printed_differently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "agent_confidence_threshold", 0.6000001)
+    pairs = [(0.8501, 1), (0.8502, 1), (0.8503, 0), (0.8504, 0)]
+    text = calibration_report(_pairs(tmp_path, pairs), bins=2).render()
+    assert "\n0.6 " in text and "\n0.6000001 (escalation)" in text
+    assert "threshold alone, 0.6000001 (AGENT" in text
+    assert "\n0.8501 to 0.8502 " in text and "\n0.8503 to 0.8504 " in text
+
+
+def _run_module(
+    *args: str, cwd: Path | None = None, **env: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "medagent.evals", "calibration", str(EXAMPLE), *args],
+        capture_output=True,
+        text=True,
+        env={**os.environ, **env},
+        cwd=cwd,
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("name", ["API_PORT", "AGENT_CONFIDENCE_THRESHOLD"])
+def test_an_invalid_configuration_is_not_reported_as_a_failed_gate(name: str) -> None:
+    completed = _run_module("--max-ece", "1", **{name: CANARY})
+    assert completed.returncode == 2
+    assert completed.stderr == f"error: invalid configuration: {name}\n"
+    assert not completed.stdout
+
+
+def test_an_unreadable_settings_file_is_not_reported_as_a_failed_gate(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_bytes(b"API_PORT=\xff\n")
+    completed = _run_module(cwd=tmp_path)
+    assert completed.returncode == 2
+    assert completed.stderr == "error: invalid configuration: .env is not valid UTF-8\n"
+
+
+@pytest.mark.parametrize("alias", [None, os.symlink, os.link])
+def test_the_diagram_never_overwrites_the_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], alias
+) -> None:
+    source = tmp_path / "analysis.svg"
+    source.write_bytes(EXAMPLE.read_bytes())
+    target = source
+    if alias:
+        target = tmp_path / "alias.svg"
+        alias(source, target)
+    assert main(["calibration", str(source), "--svg", str(target)]) == 2
+    output = capsys.readouterr()
+    assert not output.out and f"would overwrite the input {source}" in output.err
+    assert source.read_bytes() == EXAMPLE.read_bytes()
 
 
 def _hypothesis(**change):
