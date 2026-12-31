@@ -347,8 +347,10 @@ terminates TLS and authenticates the CDS client. See
 
 ### Rubric evaluation
 
-`python -m medagent.evals` (and `scripts/eval_rubric.py`) reads no environment variables:
-everything is a command-line flag, and `--generate-offline` builds its own offline pipeline
+`python -m medagent.evals` (and `scripts/eval_rubric.py`) reads no environment variables, with one
+exception: `calibration` reads `AGENT_CONFIDENCE_THRESHOLD`, to show what the threshold that the API
+uses lets through ([guide](docs/guides/CALIBRATION_GUIDE.md)). Everything else is a command-line
+flag, and `--generate-offline` builds its own offline pipeline
 (regex entity extraction, no retrieval, no LLM providers), so LLM keys in `.env` do not change
 its answers.
 

@@ -251,6 +251,7 @@ never prompt or answer text.
 | `run --dataset PATH [options]` | Grade recorded and/or generated answers, print a summary, write the reports |
 | `compare --baseline LABEL=PATH --candidate LABEL=PATH [--json] [--fail-on-regression]` | [Pair saved JSON reports by prompt ID](RUBRIC_COMPARE_GUIDE.md), without regrading |
 | `worst-at-k REPORT REPORT ... [--label NAME] [--format text\|json\|markdown] [--min-worst-at-k K=SCORE]` | [Measure consistency across repeated runs](WORST_AT_K_GUIDE.md) from their saved JSON reports |
+| `calibration PREDICTIONS [--format text\|json\|markdown] [--svg PATH] [--max-ece X] [--max-selective-risk X]` | [Compare stated confidence with accuracy](CALIBRATION_GUIDE.md) in saved `/analyze` results |
 
 `run` options:
 
