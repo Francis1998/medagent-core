@@ -122,7 +122,9 @@ async def test_a_risk_of_one_medication_is_not_an_interaction(name: str) -> None
 
 
 @pytest.mark.asyncio()
-@pytest.mark.parametrize("name", [" ", "warfarin " * 60], ids=["blank", "too-long"])
+@pytest.mark.parametrize(
+    "name", [" ", "warfarin " * 60, "warfarin" + " " * 500], ids=["blank", "too-long", "padded"]
+)
 async def test_a_name_no_rule_could_read_is_refused(name: str) -> None:
     assert (await _check("sotalol", name)).status_code == 422
 

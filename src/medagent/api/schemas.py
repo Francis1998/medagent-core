@@ -56,7 +56,7 @@ class DrugInteractionRequest(BaseModel):
     @classmethod
     def _names_must_not_be_blank(cls, medications: list[Medication]) -> list[Medication]:
         """Refuse a blank or overlong name: nothing could be said about its pairs."""
-        if any(not 0 < len(m.name.strip()) <= MAX_NAME_LENGTH for m in medications):
+        if any(not m.name.strip() or len(m.name) > MAX_NAME_LENGTH for m in medications):
             raise ValueError(f"every medication needs a name of 1 to {MAX_NAME_LENGTH} characters")
         return medications
 
