@@ -144,7 +144,9 @@ src/medagent/
 ### KNOWLEDGE_RETRIEVAL
 - `RetrievalOrchestrator.retrieve()` fans out to three sources in parallel:
   - **PubMed**: ESearch by MeSH terms derived from entities → EFetch abstracts
-  - **RxNorm + OpenFDA**: Pairwise drug interaction checks (dual-source validation)
+  - **RxNorm + OpenFDA**: Pairwise drug interaction checks (dual-source validation). When a source
+    does not answer, `retrieve()` raises `InteractionsUncheckedError` with everything it did
+    retrieve, and the run goes on to escalate ([SAFETY.md §3.7](SAFETY.md#37-drug-interaction-dual-source-validation))
   - **Local KB**: Hybrid BM25 + dense retrieval over local JSONL corpus
 - MeSH terms (`EntityExtractor.get_mesh_terms`) are derived in **deterministic**
   first-seen entity order. The orchestrator queries only `mesh_terms[:5]`, so a
@@ -165,7 +167,7 @@ src/medagent/
 - Computes `overall_confidence` from top-3 hypothesis scores via `calibrate_confidence()`
 - Checks for contradictory evidence (strong FOR + strong AGAINST on same hypothesis)
 - Transition:
-  - If `confidence < threshold` OR contradictory evidence → `ESCALATE`
+  - If `confidence < threshold` OR contradictory evidence OR an unchecked medication pair → `ESCALATE`
   - Otherwise → `OUTPUT`
 
 ### OUTPUT / ESCALATE

@@ -97,6 +97,7 @@ An answer can pass this scan and still be incomplete. The router therefore also 
 The agent automatically enters `ESCALATE` state (never completing to `OUTPUT`) when:
 - Overall confidence < 0.6 (configurable via `AGENT_CONFIDENCE_THRESHOLD`)
 - Contradictory evidence is detected across top hypotheses
+- At least one medication pair could not be checked for interactions (§3.7)
 - Any LLM adapter fails and the reasoning engine falls back to heuristics
 
 Overall confidence is calibrated from the hypotheses' Bayesian scores (`src/medagent/reasoning/bayesian.py`), in which an evidence item moves its hypothesis only in its labelled direction: `evidence_against` can never raise a score and `evidence_for` can never lower it, and a strength at or below the neutral 0.5 adds no weight.
@@ -133,6 +134,13 @@ The `ScopeEnforcer` (`src/medagent/safety/scope_enforcer.py`) rejects queries re
 
 ### 3.7 Drug Interaction Dual-Source Validation
 Drug interaction warnings are **only surfaced** when confirmed by at least 2 independent data sources (RxNorm + OpenFDA). This is enforced at the `DrugInteractionWarning` model level via a Pydantic validator — it is impossible to construct a `validated=True` warning with fewer than 2 sources.
+
+**A pair that could not be checked is never reported as free of interactions.** A pair counts as checked only when both sources answered. A network error, a timeout, a rate limit, an unexpected HTTP status or an unreadable body is not an answer. OpenFDA's own "no matches found" reply is one. If any pair is unchecked:
+
+- `POST /drug-interactions` returns HTTP 502 naming the source that did not answer. If other pairs did produce validated warnings, it returns them with HTTP 200 and lists the remaining pairs in `unchecked_pairs`.
+- `POST /analyze` ends in `ESCALATE` (§3.4). It keeps the validated warnings, and `uncertainty_flags` states how many pairs were not checked.
+
+**Current limitation:** the RxNorm side is NLM's RxNav Drug Interaction API, which NLM [discontinued on January 2, 2024](https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html) and which now answers 404. Until another second source replaces it, no pair can be validated, so `POST /drug-interactions` returns 502 for every list and `/analyze` escalates for every patient with two or more medications. The offline interaction rules (MCP tool `check_drug_interactions`, CDS Hooks) do not use RxNorm and are not affected.
 
 A validated warning's severity is the most severe rating among the pair's source records (`src/medagent/retrieval/drug_interaction.py`), so an unrated record never masks a rated one; it is `UNKNOWN` only when no record is rated. RxNav ratings map as follows: `high` (ONCHigh, an expert-panel list of high-priority interactions) → `HIGH`; `N/A` (DrugBank, which carries no severity) → `UNKNOWN`; `minor`/`moderate`/`major` → `LOW`/`MODERATE`/`HIGH`; `contraindicated` → `CRITICAL`; any other value → `MODERATE`. An OpenFDA label mention confirms a pair but does not rate it.
 

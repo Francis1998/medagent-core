@@ -323,7 +323,8 @@ Argument: `medications`, 2–100 items in the same shapes as above. Output: `med
 ```
 
 The HTTP endpoint `POST /drug-interactions` is a different, network-backed path (RxNorm + OpenFDA
-with dual-source validation, SAFETY.md §3.7). The MCP tool never touches the network.
+with dual-source validation, SAFETY.md §3.7). RxNorm's interaction API was discontinued, so that
+endpoint currently reports every pair as not checked. The MCP tool never touches the network.
 
 ### `parse_fhir_bundle`
 
