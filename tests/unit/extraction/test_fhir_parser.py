@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -458,6 +459,102 @@ class TestSanitiseClinicalText:
     def test_name_rules_leave_clinical_text_alone(self, text: str) -> None:
         """Without an honorific or ``Name:`` label, nothing is treated as a name."""
         assert sanitise_clinical_text(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            # Dates
+            ("at 2024-05-06T03:12:44Z, then", "at [REDACTED-DOB], then"),
+            ("at 2024-05-06T03:12:44.120+02:00.", "at [REDACTED-DOB]."),
+            ("on 14.01.2024 with", "on [REDACTED-DOB] with"),
+            ("stay 1/28-2/3/2024 for", "stay [REDACTED-DOB] for"),
+            ("on March 14, 2023 and Mar 9 '24.", "on [REDACTED-DOB] and [REDACTED-DOB]."),
+            ("born 9 June 1971, UK", "born [REDACTED-DOB], UK"),
+            ("on the 14th of September and", "on the [REDACTED-DOB] and"),
+            ("ON 14 MAR 2024 AND MAY 5, 2024", "ON [REDACTED-DOB] AND [REDACTED-DOB]"),
+            ("since August 2023; biopsy", "since [REDACTED-DOB]; biopsy"),
+            ("inpatient March 14-16 for", "inpatient [REDACTED-DOB] for"),
+            ("seen May 5.", "seen [REDACTED-DOB]."),
+            (
+                "CKD stage 3 June 2020, INR 2.4 March 14",
+                "CKD stage 3 [REDACTED-DOB], INR 2.4 [REDACTED-DOB]",
+            ),
+            ("on 3 Mar 24, 14-MAR-23", "on [REDACTED-DOB], [REDACTED-DOB]"),
+            ("on 2024/05/06, 14-March-2023", "on [REDACTED-DOB], [REDACTED-DOB]"),
+            # Words that only look like a unit after a date
+            ("March 14 L knee pain", "[REDACTED-DOB] L knee pain"),
+            (
+                "March 14 h/o CAD, March 15 CC: pain",
+                "[REDACTED-DOB] h/o CAD, [REDACTED-DOB] CC: pain",
+            ),
+            (
+                "March 14 day 3, March 15 drop in Hgb",
+                "[REDACTED-DOB] day 3, [REDACTED-DOB] drop in Hgb",
+            ),
+            ("March 14,2023 and March 15/BP 120", "[REDACTED-DOB] and [REDACTED-DOB]/BP 120"),
+            # Phone and fax numbers
+            ("call +44 7700 900 312, or", "call [REDACTED-PHONE], or"),
+            ("call +49 (0)171 3920041.", "call [REDACTED-PHONE]."),
+            ("work +1 (415) 555-0176 ext. 204, cell", "work [REDACTED-PHONE], cell"),
+            (
+                "Tel 020 7946 0817, mobile 07700 900461",
+                "Tel [REDACTED-PHONE], mobile [REDACTED-PHONE]",
+            ),
+            ("Phone: 555-0118", "Phone: [REDACTED-PHONE]"),
+            ("Fax no. 2125550187", "Fax no. [REDACTED-PHONE]"),
+            # The numbers after a phone number stay
+            ("+44 7700 900461 142/88", "[REDACTED-PHONE] 142/88"),
+            ("Phone 2125550187 98.6 F", "Phone [REDACTED-PHONE] 98.6 F"),
+            ("+61 491 570 156 40 mg", "[REDACTED-PHONE] 40 mg"),
+            # SSN and MRN
+            ("SSN 987654322 on file", "SSN [REDACTED-SSN] on file"),
+            ("Social Security No. 987 65 4321", "Social Security No. [REDACTED-SSN]"),
+            ("MRN: H-7729-041 seen", "[REDACTED-MRN] seen"),
+            ("MRN 12-345", "[REDACTED-MRN]"),
+            ("MRN 12345-B, seen", "[REDACTED-MRN], seen"),
+            ("MRN AB12-chest pain/BP 120", "[REDACTED-MRN]-chest pain/BP 120"),
+            ("Medical Record Number: 00482913", "[REDACTED-MRN]"),
+            ("MRN 12/17/2020", "MRN [REDACTED-DOB]"),
+        ],
+    )
+    def test_formats_found_by_the_deid_benchmark_are_redacted(
+        self, text: str, expected: str
+    ) -> None:
+        """Common ways to write a date, phone number, SSN or MRN that used to be left in."""
+        assert sanitise_clinical_text(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Symptoms may 5 times a week; she may 10 mg",
+            "May 10 mg be given? May 2.5 mg? May 5-10 mg?",
+            "MAY 2 TABS PRN; MAR 14 reviewed",
+            "Take 2 May repeat in 4 hours",
+            "Dec 10 mg weekly, Dec 2000 mL fluids",
+            "Marching 14 steps, Mayo 2010 score",
+            "Strength 4/5, BP 142/88, 1/2 tablet, 12/7 course",
+            "Na 138 24 1250, ratio 1.2.3, version 10.1.20",
+            "Fluid balance +1200 mL, reflexes +2, 3+ edema",
+            "I/O +1200 1500 mL",
+            "Fax 10 pages; phone visit 3 of 4; mobile 2-3 times",
+            "phone review of 1200 units",
+            "MRN:\nT2DM and COPD",
+            "MRN pending",
+            "Warfarin since 2019, age 67, 1984 to 2006",
+            "Social security benefits 1200 a month",
+        ],
+    )
+    def test_date_phone_and_record_rules_leave_clinical_text_alone(self, text: str) -> None:
+        """Doses, ratios, pressures, bare years and the verb 'may' are not identifiers."""
+        assert sanitise_clinical_text(text) == text
+
+    @pytest.mark.parametrize("label", ["MRN", "SSN", "Phone", "March 14", "+44 77", "Fax no."])
+    def test_long_blank_runs_after_a_label_stay_fast(self, label: str) -> None:
+        """A label followed by a very long blank run must not take quadratic time."""
+        text = label + " " * 100_000 + "x"
+        started = time.perf_counter()
+        assert sanitise_clinical_text(text) == text.replace("March 14", "[REDACTED-DOB]")
+        assert time.perf_counter() - started < 5
 
     def test_preserves_clinical_content(self) -> None:
         """Clinical observations must not be redacted."""

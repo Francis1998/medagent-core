@@ -378,6 +378,84 @@ _LABELLED_NAME = re.compile(
 )
 
 
+# A number followed by one of these is a dose, a volume or a measurement, never the end of
+# a date or phone number. Case-sensitive and without single letters or most singular words:
+# "March 14 L knee", "March 14 h/o", "March 14 CC:" and "March 14 day 3" do follow a date.
+_NOT_A_DOSE = (
+    r"(?![ \t]{0,3}(?:%|(?:mg|mcg|µg|ug|gm|kg|ml|mL|cc|mmol|mEq|meq|mmHg|IU|units|puffs?|drops"
+    r"|tabs?|tablets?|caps|capsules?|times|hrs|hours|days|weeks|months)\b))"
+)
+# The number is complete: no further digit, decimal, range, ratio, blood pressure or percentage.
+_NUMBER_END = r"(?![\w%]|[/.,:–-]\d)" + _NOT_A_DOSE
+
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+_DAYS = rf"{_DAY}(?:[-–]{_DAY})?"
+_YEAR = r"(?:19|20)\d{2}"
+_MONTH_EXCEPT_MAY = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|June?|July?|Aug(?:ust)?"
+    r"|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b\.?"
+)
+_MONTH = rf"(?:May\b|{_MONTH_EXCEPT_MAY})"
+_GAP = r"[ \t]{1,3}"
+# A day before a month name: not the 3 of "stage 3 June 2020", nor part of a decimal or ratio.
+_DAY_FIRST = r"(?<![\w.,/-])(?<!(?i:stage|grade|class|score)[ \t])(?<!(?i:type)[ \t])(?<!CKD[ \t])"
+_DATE_PATTERNS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # ISO 8601, the FHIR date and dateTime formats (YYYY-MM-DD, YYYY-MM-DDThh:mm:ssZ).
+        r"(?<!\d)\d{4}(?P<sep>[-/])\d{2}(?P=sep)\d{2}(?!\d)"
+        r"(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?",
+        # MM/DD/YYYY or with '-', and a range whose first date has no year (1/28-2/3/2024).
+        r"\b(?:\d{1,2}/\d{1,2}[-–])?\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b",
+        rf"(?<![\d.])\d{{1,2}}\.\d{{1,2}}\.{_YEAR}(?!\.?\d)",
+        r"\b\d{1,2}-[A-Za-z]{3}-\d{4}\b",
+        rf"(?i:\b\d{{1,2}}-{_MONTH}-(?:{_YEAR}|\d{{2}})\b)",
+        # A day, a month name and a year, in any case.
+        rf"(?i:\b{_MONTH}{_GAP}{_DAYS}(?:,|,?{_GAP}){_YEAR}){_NUMBER_END}",
+        rf"{_DAY_FIRST}(?i:{_DAYS}{_GAP}(?:of{_GAP})?{_MONTH},?{_GAP}{_YEAR}){_NUMBER_END}",
+        # Without a full year the month must be capitalised, so that "may 5" and "MAR 14"
+        # (a medication record) stay. "2 May" alone stays too: "take 2 May repeat".
+        rf"{_DAY_FIRST}{_DAYS}{_GAP}(?:of{_GAP})?{_MONTH_EXCEPT_MAY}(?!\w)"
+        rf"(?:{_GAP}['’]?\d{{2}}{_NUMBER_END})?",
+        rf"\b{_MONTH}{_GAP}{_DAYS}(?:,?{_GAP}['’]\d{{2}})?{_NUMBER_END}",
+        rf"(?<![\w.,/-])\d{{1,2}}(?:st|nd|rd|th){_GAP}(?:of{_GAP})?May\b",
+        rf"\b{_MONTH},?{_GAP}(?:of{_GAP})?{_YEAR}{_NUMBER_END}",
+    )
+)
+
+# An MRN may mix letters, digits and hyphens. A "medical record number" label counts as MRN.
+_MRN_CODE = re.compile(
+    r"\b(?:MRN|medical[ \t]{1,3}record[ \t]{1,3}(?:number|no\b\.?))[ \t]{0,20}[:#]?[ \t]{0,20}"
+    r"(?=[A-Z-]{0,20}\d)[A-Z\d]{1,40}(?:-(?:(?=[A-Z]{0,20}\d)[A-Z\d]{1,40}|[A-Z]{1,2}\b)){0,8}"
+    r"(?!\w|/\d)",
+    re.IGNORECASE,
+)
+_SSN_LABELLED = re.compile(
+    r"(?P<label>\b(?:SSN|social[ \t]{1,3}security(?:[ \t]{1,3}(?:number|no\b\.?))?)"
+    r"[ \t]{0,20}[:#]?[ \t]{0,20})\d{3}[- ]?\d{2}[- ]?\d{4}(?!\w)",
+    re.IGNORECASE,
+)
+_EXTENSION = r"(?:,?[ \t]{0,3}(?i:ext(?:ension\b|\b\.?)[ \t]{0,3}\d{1,6}|x\d{2,6})(?!\w))?"
+# '+', a country code, then groups split by one space, dot or hyphen.
+_PHONE_INTERNATIONAL = re.compile(
+    r"(?<![\w+])\+\d{1,3}(?:[-. \t]?\(\d{1,4}\))?[-. \t]?\d{1,4}"
+    rf"(?:[-. \t]?\d{{2,4}}){{1,4}}{_NUMBER_END}{_EXTENSION}"
+)
+_MIN_INTERNATIONAL_DIGITS = 8
+# Any grouping of 7 to 15 digits, because the label says that it is a phone or fax number.
+_PHONE_LABELLED = re.compile(
+    r"(?P<label>\b(?i:tel(?:ephone)?|phone|mobile|fax)\b\.?(?:[ \t]{1,3}(?i:no\b\.?|number))?"
+    r"[ \t]{0,20}[:#]?[ \t]{0,20})"
+    rf"\+?\(?\d(?:(?:[- \t]|\.(?=\d\d))?[()]?\d){{6,14}}{_NUMBER_END}{_EXTENSION}"
+)
+
+
+def _redact_international(match: re.Match[str]) -> str:
+    """Redact a '+' number unless it is too short, such as a fluid balance of +1200."""
+    digits = sum(char.isdigit() for char in match.group(0))
+    return "[REDACTED-PHONE]" if digits >= _MIN_INTERNATIONAL_DIGITS else match.group(0)
+
+
 def _redact_name_run(match: re.Match[str]) -> str:
     """Replace the cue and the name words of a run, keeping what follows.
 
@@ -402,11 +480,12 @@ def _redact_name_run(match: re.Match[str]) -> str:
 def sanitise_clinical_text(text: str) -> str:
     """Remove likely PII patterns from free-text clinical notes.
 
-    Redacts dates (``MM/DD/YYYY``, ``YYYY-MM-DD``, ``DD-Mon-YYYY``), ``MR``/``MRN``-
-    labelled numbers, US Social Security numbers, phone numbers, email addresses,
-    and capitalised names introduced by an honorific (Mr, Mrs, Ms, Miss, Mx, Dr,
-    Prof) or by a ``Name:``/``Patient name:`` label that starts the text, a line
-    or a clause. Names without such a cue are not detected.
+    Redacts dates (numeric with a year, ISO-8601 timestamps, English month names
+    with a day or a year), ``MR``/``MRN``-labelled numbers, US Social Security
+    numbers, phone numbers, email addresses, and capitalised names introduced by
+    an honorific (Mr, Mrs, Ms, Miss, Mx, Dr, Prof) or by a ``Name:``/``Patient
+    name:`` label that starts the text, a line or a clause. Names without such a
+    cue are not detected. ``python -m medagent.evals deid`` measures what is left.
 
     Args:
         text: Raw clinical note text.
@@ -414,34 +493,24 @@ def sanitise_clinical_text(text: str) -> str:
     Returns:
         Text with PII patterns replaced by ``[REDACTED-*]`` placeholders.
     """
-    # DOB patterns: MM/DD/YYYY (or with '-' separators)
-    text = re.sub(
-        r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b",
-        "[REDACTED-DOB]",
-        text,
-    )
-    # ISO-8601 dates (YYYY-MM-DD) — the FHIR ``birthDate`` format. The numeric
-    # pattern above cannot match these because its first group is 1–2 digits.
-    text = re.sub(
-        r"\b\d{4}-\d{2}-\d{2}\b",
-        "[REDACTED-DOB]",
-        text,
-    )
-    # DD-Mon-YYYY (e.g. 15-Jan-2020)
-    text = re.sub(
-        r"\b\d{1,2}-[A-Za-z]{3}-\d{4}\b",
-        "[REDACTED-DOB]",
-        text,
-    )
+    # Before the dates, which would otherwise take the middle out of "MRN 12-34-5678-9".
+    text = _MRN_CODE.sub("[REDACTED-MRN]", text)
+    for pattern in _DATE_PATTERNS:
+        text = pattern.sub("[REDACTED-DOB]", text)
     # MRN-labelled numbers of any length; a bare "MR" label needs 6–12 digits so
     # that clinical text such as "MR 2+" (mitral regurgitation) is kept.
-    text = re.sub(r"\bMRN\s*[:#]?\s*\d{1,12}\b", "[REDACTED-MRN]", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"\bMRN\s{0,20}[:#]?\s{0,20}\d{1,12}\b", "[REDACTED-MRN]", text, flags=re.IGNORECASE
+    )
     text = re.sub(r"\bMR:?\s*\d{6,12}\b", "[REDACTED-MRN]", text, flags=re.IGNORECASE)
     # US Social Security numbers (NNN-NN-NNNN). Neither the date patterns above
     # (which need 1-2 digit leading groups) nor the phone pattern below (which
     # needs a 3-digit middle group) match the SSN 3-2-4 shape, so SSNs listed as
     # PII in the de-identification contract otherwise leaked through unredacted.
     text = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "[REDACTED-SSN]", text)
+    # Without hyphens, only after a label: "138 24 1250" can be a row of lab values.
+    text = _SSN_LABELLED.sub(r"\g<label>[REDACTED-SSN]", text)
+    text = _PHONE_INTERNATIONAL.sub(_redact_international, text)
     # Phone numbers, including an optional country code and a parenthesised area
     # code. A leading ``\b`` cannot match before the ``(`` of a ``(415) 555-1234``
     # number (``(`` is a non-word character), so such numbers previously leaked
@@ -449,10 +518,12 @@ def sanitise_clinical_text(text: str) -> str:
     # number starts with a digit, a ``(``, or a ``+``. A separator (or the parens)
     # is still required so a bare run of ten digits is not treated as a phone.
     text = re.sub(
-        r"(?<!\w)(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]?\d{4}(?!\w)",
+        r"(?<!\w)(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]?\d{4}(?!\w)"
+        + _EXTENSION,
         "[REDACTED-PHONE]",
         text,
     )
+    text = _PHONE_LABELLED.sub(r"\g<label>[REDACTED-PHONE]", text)
     # Email addresses. The domain must match *every* dotted label, not just the
     # first, so a multi-label domain (a subdomain such as ``mail.hospital.org``
     # or a compound TLD such as ``acme.co.uk``) is fully redacted rather than
