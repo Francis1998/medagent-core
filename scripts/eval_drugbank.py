@@ -22,8 +22,10 @@ Test file format (JSON array):
 If the test file is not found, the script runs in DEMO mode with a
 small synthetic test set.
 
-A pair that could not be checked, or that names one drug twice, is reported as not
-checked and left out of the metrics. The script exits with status 1 when no pair at all
+A pair that no offline rule reports counts as "no interaction detected", because
+the metrics describe what the client finds. A pair whose check failed, or that names
+one drug twice, is reported as not checked and left out of the metrics. The script
+exits with status 1 when no pair at all
 could be checked.
 """
 
@@ -42,7 +44,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from medagent.logging_config import configure_logging, exception_fields, get_logger
 from medagent.models import Medication
-from medagent.retrieval.drug_interaction import DrugInteractionClient, medication_pairs
+from medagent.retrieval.drug_interaction import (
+    DrugInteractionClient,
+    InteractionCheckIncompleteError,
+    medication_pairs,
+)
 
 configure_logging("INFO")
 logger = get_logger(__name__)
@@ -75,9 +81,13 @@ async def evaluate_pair(
     predicted: bool | None
     try:
         warnings = await client.check_interactions(meds)
-        predicted = len(warnings) > 0 if medication_pairs(meds) else None
+        predicted = len(warnings) > 0
+    except InteractionCheckIncompleteError as exc:
+        predicted = len(exc.warnings) > 0
     except Exception as exc:
         logger.warning("pair_eval_error", **exception_fields(exc))
+        predicted = None
+    if not medication_pairs(meds):
         predicted = None
     elapsed = time.monotonic() - start
 

@@ -571,6 +571,25 @@ def _run_checks(checks: Sequence[SafetyCheck], ctx: ScreeningContext) -> list[di
     return findings
 
 
+def run_interaction_rules(
+    medications: list[Medication], check_ids: frozenset[str] | None = None
+) -> list[dict[str, Any]]:
+    """Run the offline interaction rules on a medication list.
+
+    Shared by the MCP interaction tool and the HTTP interaction check.
+
+    Args:
+        medications: De-identified medication list.
+        check_ids: Only run these rules; ``None`` runs all of them.
+
+    Returns:
+        Findings in the MCP finding shape, most severe first. No finding for a pair
+        means that no rule covers it, not that it is safe.
+    """
+    checks = [c for c in interaction_checks() if check_ids is None or c.id in check_ids]
+    return _run_checks(checks, ScreeningContext(medications=medications))
+
+
 def _severity_summary(findings: list[dict[str, Any]]) -> dict[str, Any]:
     """Return counts, the highest severity and the escalation recommendation."""
     counts = Counter(finding["severity"] for finding in findings)
@@ -676,11 +695,10 @@ def _check_drug_interactions(arguments: dict[str, Any]) -> ToolOutput:
     """Evaluate the offline drug-drug interaction rules for a medication list."""
     _enforce_scope(_raw_medication_texts(arguments["medications"]))
     medications = _parse_medications(arguments["medications"])
-    checks = interaction_checks()
-    findings = _run_checks(checks, ScreeningContext(medications=medications))
+    findings = run_interaction_rules(medications)
     result: dict[str, Any] = {
         "medications_checked": [medication.name for medication in medications],
-        "rules_evaluated": len(checks),
+        "rules_evaluated": len(interaction_checks()),
         "findings": findings,
         **_severity_summary(findings),
         "network_used": False,
@@ -1346,9 +1364,9 @@ _PLATFORM_CONTROLS: tuple[dict[str, Any], ...] = (
         "id": "drug_interaction_dual_source",
         "title": "Drug-interaction dual-source validation (HTTP API)",
         "safety_section": "3.7",
-        "description": "HTTP interaction warnings need two independent sources; pairs that "
-        "could not be checked are reported as such. The MCP interaction tool uses offline "
-        "rules only.",
+        "description": "HTTP interaction warnings come from the offline rules that the MCP "
+        "interaction tool runs. They are marked validated only with a second independent "
+        "source, and pairs without a warning are reported as unchecked.",
     },
     {
         "id": "hard_timeouts",

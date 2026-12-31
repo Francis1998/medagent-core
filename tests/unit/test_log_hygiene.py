@@ -351,13 +351,17 @@ async def test_unchecked_interactions_are_reported_without_medication_names(
     rendered_logs: io.StringIO,
 ) -> None:
     client = drug_interaction.DrugInteractionClient()
-    medications = [Medication(name=f"warfarin ({CANARY})"), Medication(name="amiodarone")]
+    names = [f"warfarin ({CANARY})", "amiodarone", "loratadine"]
+    medications = [Medication(name=name) for name in names]
 
     with pytest.raises(drug_interaction.InteractionCheckIncompleteError) as unchecked:
         await client.check_interactions(medications)
 
     assert CANARY not in str(unchecked.value)
-    assert_logged_without_canary(rendered_logs, "interaction_check_incomplete")
+    assert_logged_without_canary(rendered_logs, "drug_interactions_found")
+    # 83 checkers each log their result; this path keeps the one summary line.
+    assert "_checked" not in rendered_logs.getvalue()
+    assert rendered_logs.getvalue().count("medagent.") == 1
 
 
 @pytest.mark.asyncio()

@@ -6,10 +6,39 @@ individual reasoning chains can be replayed from logs alone.
 
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, cast
 
 import structlog
 from structlog.types import EventDict, WrappedLogger
+
+_quiet: ContextVar[bool] = ContextVar("medagent_quiet_logging", default=False)
+
+
+@contextmanager
+def quiet_logging() -> Iterator[None]:
+    """Drop debug and info events of the current task or thread; keep warnings and errors.
+
+    For code that runs many checkers in a row, each of which logs its own result.
+    """
+    token = _quiet.set(True)
+    try:
+        yield
+    finally:
+        _quiet.reset(token)
+
+
+def _drop_when_quiet(
+    logger: WrappedLogger,
+    method_name: str,
+    event_dict: EventDict,
+) -> EventDict:
+    """Drop an event below warning level inside :func:`quiet_logging`."""
+    if _quiet.get() and method_name in {"debug", "info"}:
+        raise structlog.DropEvent
+    return event_dict
 
 
 def _add_log_level(
@@ -29,6 +58,7 @@ def configure_logging(log_level: str = "INFO") -> None:
         log_level: Standard Python logging level string (INFO, DEBUG, etc.).
     """
     shared_processors: list[Any] = [
+        _drop_when_quiet,
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,

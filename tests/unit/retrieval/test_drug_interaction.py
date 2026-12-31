@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from itertools import combinations
+from typing import get_args, get_type_hints
+
 import pytest
 
+from medagent.mcp.tools import interaction_checks, run_interaction_rules
 from medagent.models import Medication
-from medagent.retrieval.drug_interaction import medication_pairs
+from medagent.retrieval.drug_interaction import (
+    THREE_DRUG_RULES,
+    check_medications,
+    medication_pairs,
+)
 
 
 def test_a_medication_listed_twice_gives_no_repeated_or_self_pair() -> None:
@@ -47,3 +55,64 @@ def test_an_entry_without_a_code_does_not_join_two_different_codes(
     medications = [Medication(name="warfarin", rxnorm_code=code) for code in codes]
 
     assert len(medication_pairs(medications)) == 1
+
+
+def _reported(*names: str) -> dict[frozenset[str], str]:
+    warnings, _ = check_medications([Medication(name=name) for name in names])
+    return {frozenset(warning.medications): warning.severity.value for warning in warnings}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_every_entry_of_one_ingredient_gets_its_own_warning(reverse: bool) -> None:
+    names = ["citalopram 20 mg", "citalopram 10 mg", "ondansetron"]
+
+    reported = _reported(*(reversed(names) if reverse else names))
+
+    assert reported == {
+        frozenset({"citalopram 20 mg", "ondansetron"}): "CRITICAL",
+        frozenset({"citalopram 10 mg", "ondansetron"}): "CRITICAL",
+    }
+
+
+def test_spacing_changes_neither_the_warnings_nor_the_reported_names() -> None:
+    plain = _reported("warfarin 5 mg", "warfarin 2 mg", "aspirin")
+    spaced = _reported("warfarin 5 mg", "  warfarin  2 mg", "aspirin")
+
+    assert len(plain) == 2
+    assert spaced == {
+        frozenset({"warfarin 5 mg", "aspirin"}): "CRITICAL",
+        frozenset({"  warfarin  2 mg", "aspirin"}): "CRITICAL",
+    }
+
+
+def test_running_only_the_rules_that_match_the_list_loses_no_pair() -> None:
+    names = (
+        "warfarin aspirin ibuprofen fluconazole metronidazole amiodarone digoxin clarithromycin "
+        "simvastatin gemfibrozil methotrexate trimethoprim lithium lisinopril spironolactone "
+        "clopidogrel omeprazole tramadol sertraline bupropion tizanidine ciprofloxacin "
+        "theophylline sildenafil nitroglycerin allopurinol azathioprine loratadine sotalol "
+        "ondansetron"
+    ).split()
+    expected = {
+        frozenset(pair)
+        for pair in combinations(names, 2)
+        for finding in run_interaction_rules([Medication(name=name) for name in pair])
+        if set(finding["medications"]) == set(pair)
+    }
+
+    reported = {medications for medications in _reported(*names) if len(medications) == 2}
+
+    assert len(expected) > 30
+    assert reported == expected
+
+
+def test_only_the_declared_rules_name_three_medications() -> None:
+    three = set()
+    for check in interaction_checks():
+        record = get_args(get_type_hints(check.checker_cls.check)["return"])[0]
+        fields = [f for f in record.model_fields if f.startswith("medication")]
+        fields += [f for f in record.model_fields if f.endswith("_medication")]
+        if len(fields) > 2:
+            three.add(check.id)
+
+    assert three == THREE_DRUG_RULES
