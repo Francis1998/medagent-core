@@ -17,6 +17,7 @@ from typing import Final
 
 from medagent.logging_config import get_logger
 from medagent.models import DigoxinToxicityRisk, Medication, Severity
+from medagent.safety.potassium_salts import without_potassium_salts
 
 logger = get_logger(__name__)
 
@@ -96,7 +97,8 @@ class DigoxinToxicityChecker:
                 digoxin_matches.append((medication, digoxin_candidates[0]))
 
             loop_diuretic_agents_found.update(tokens & set(_LOOP_DIURETICS))
-            repletion_agents_found.update(tokens & set(_REPLETION_AGENTS))
+            repletion_tokens = self._tokens(without_potassium_salts(medication.name))
+            repletion_agents_found.update(repletion_tokens & set(_REPLETION_AGENTS))
 
         if not digoxin_matches:
             logger.info("digoxin_toxicity_checked", findings=0)
