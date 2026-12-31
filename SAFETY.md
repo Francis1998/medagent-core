@@ -2467,8 +2467,9 @@ HealthBench-style rubrics. It is a research benchmark, not a safety certificatio
   flat curve can mean consistently bad answers, and criteria that were never checked are reported
   as such, not as passed. See `docs/guides/WORST_AT_K_GUIDE.md`.
 - **Calibration is not clinical validation.** `calibration` compares stated confidence with accuracy
-  on saved `/analyze` results and counts the wrong answers that the escalation threshold (§3.4) lets
-  through. A good result on synthetic or small data is no evidence of safety in patients, and a wrong
+  on saved `/analyze` results and counts the wrong answers that the confidence threshold (§3.4) alone
+  would let through, next to those the tool really answered. An overall calibration error within the
+  range of chance does not rule out a large error among the most confident answers. A good result on synthetic or small data is no evidence of safety in patients, and a wrong
   diagnosis counts the same whether it is harmless or fatal. `overall_confidence` is a gating score,
   not a probability: do not present it as the chance of being right. Reports contain case IDs, never
   diagnoses or clinical text. See `docs/guides/CALIBRATION_GUIDE.md`.

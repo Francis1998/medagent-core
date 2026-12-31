@@ -16,7 +16,7 @@ checks them against cases whose correct diagnosis is known:
 
 `python -m medagent.evals calibration` reads saved results. It makes no network or model calls.
 
-![Demo on 40 synthetic cases: at the 0.6 threshold the tool answers 15 cases and 6 of them are wrong](../../assets/calibration_demo.gif)
+![Demo on 40 synthetic cases: the 0.6 threshold alone would let 15 cases through, and 6 of them are wrong](../../assets/calibration_demo.gif)
 
 ## Contents
 
@@ -134,11 +134,15 @@ as adding up the absolute value of the last column per bin and dividing by the n
 
 - *Equal-width bins* (0–0.2, 0.2–0.4, …): the first is empty, the others hold two rows each:
   −0.6, 0, +1.0 and −0.9 + 3.7 = +2.8. ECE = (0.6 + 0 + 1.0 + 2.8) / 40 = 4.4 / 40 = **0.110**.
-- *Equal-count bins* aim at 40 / 5 = 8 cases each. 0.85 and 0.95 now fall into different bins:
-  −0.6, 0, +1.0, −0.9, +3.7. ECE = (0.6 + 0 + 1.0 + 0.9 + 3.7) / 40 = 6.2 / 40 = **0.155**.
+- *Equal-count bins* aim at 40 / 5 = 8 cases each, so the ideal cuts are after 8, 16, 24 and 32
+  cases. Equal scores stay together, so each cut moves to the nearest place where the score changes:
+  after 8, 18, 23 and 34 cases. The bins are 0.25–0.35, 0.45–0.55, 0.65, 0.75–0.85 and 0.95 with
+  −0.6, 0, +0.25, 0.75 − 0.9 = −0.15 and +3.7.
+  ECE = (0.6 + 0 + 0.25 + 0.15 + 3.7) / 40 = 4.7 / 40 = **0.1175**.
 
-The equal-width bin hides something: answers at 0.85 were always right and answers at 0.95 mostly
-wrong, and the two errors cancel. This is why both are reported.
+The last equal-width bin hides something: answers at 0.85 were always right and answers at 0.95
+mostly wrong, and the two errors partly cancel. Equal-count bins show 0.95 on its own. This is why
+both are reported, and why the bins matter more than the single number.
 
 **Brier score** is the average of (score − outcome)², where the outcome is 1 for right and 0 for
 wrong. For the six cases at 0.95: 2 × 0.05² + 4 × 0.95² = 3.615. All 40 cases add up to 10.94, and
@@ -175,7 +179,8 @@ middle 95%. The seed is fixed, so the same file gives the same interval.
 **Bins.** Number of cases, mean confidence, number right, accuracy with a 95% Wilson interval (an
 interval for proportions that also works for few cases) and the gap between confidence and
 accuracy. Empty bins are left out. An equal-width bin includes its upper edge, so 0.2 belongs to
-the first bin. An equal-count bin never separates equal scores, so bins can differ in size.
+the first bin. Equal-count bins never separate equal scores: a cut that would do so moves to the
+nearest change of score, so bins can differ in size and there can be fewer of them.
 
 **Maximum calibration error.** The largest gap of any bin with at least 10 cases. In smaller bins
 the largest gap is mostly luck, so they do not count here. They are still in the table. In the
@@ -184,12 +189,16 @@ example the largest gap of all, 0.617, comes from 6 cases.
 **Selective answering.** For each threshold `t`: how many cases are answered (`coverage`) and what
 share of the answered cases is wrong (`risk`). The row marked `(escalation)` is the threshold the
 tool uses. It is read from `AGENT_CONFIDENCE_THRESHOLD` (environment or `.env`, default 0.6),
-exactly as the API reads it. The lines below the table say what it means here:
+exactly as the API reads it. The lines below the table keep two things apart:
 
-- *Wrong but answered* names the cases a human would not have been asked about. Read these first.
-- *Escalated … right* is the price: cases sent to a human although the first diagnosis was right.
-- *As recorded by the tool* appears when every record has `escalated`. medagent also escalates on
-  contradictory evidence, so it can answer fewer cases than the threshold alone would let through.
+- *Confidence threshold alone* is a calculation: what would happen if this threshold were the only
+  rule. It names the wrong cases that would get through. *It would escalate … right* is the price:
+  cases sent to a human although the first diagnosis was right.
+- *As recorded* is what the tool did, and names the wrong cases it really answered. It appears when
+  every record has `escalated`. medagent also escalates on contradictory evidence, so this list can
+  be shorter. In the example, `case-24` is wrong and above the threshold, but the tool escalated it.
+
+Read the wrong cases in both lists first.
 
 To see another threshold in detail, set the variable for one run:
 
@@ -207,10 +216,19 @@ scores, draws right or wrong at random with exactly those probabilities, compute
 repeats this 1,000 times. The first number is the average, the second is the value that 95% of the
 repetitions stay below.
 
-In the example, an ECE of 0.110 looks bad, but a perfectly calibrated tool would get 0.104 on
-average with these 40 cases. **This data does not show that the tool is miscalibrated**, and it
-does not show that it is calibrated either. The bootstrap interval of the ECE has the same upward
-bias, so do not read it as "the true ECE is between these values".
+In the example the ECE is 0.110, and a perfectly calibrated tool would get 0.104 on average with
+these 40 cases. So **the overall ECE does not detect a problem here. That does not mean there is
+none.** One number for all cases can miss a large error in a few of them. Look at the bins: answers
+with a score of 0.95 were right 2 times out of 6. If 0.95 were the true probability, a result this
+bad or worse would have a chance of 0.0086%, about 1 in 11,600. The example was built with that
+error in it, and the ECE overlooks it.
+
+So use the ECE in one direction only. Above the range it is a warning. Inside the range it says
+nothing, and you have to read the bins: is the mean confidence outside the interval of the
+accuracy? With several bins, one of them can be outside by luck, so confirm it with new cases.
+
+The bootstrap interval of the ECE has the same upward bias, so do not read it as "the true ECE is
+between these values".
 
 **Rates are uncertain.** "6 of 15 wrong" is 40%, with an interval from 20% to 64%. If **no**
 answered case is wrong, the true rate can still be up to about 3 / n (95% confidence). For 15
@@ -253,7 +271,9 @@ system you compare.
 | No cases, more than 10,000 cases, or a line above 5 MB | Refused |
 
 A refusal exits with code 2 and names the file, the line and the field, never the content. No case
-is ever skipped to make a file work.
+is ever skipped to make a file work. `--svg` is refused when it points to the predictions file, also
+through a link. The command loads medagent's configuration like the API does, so any invalid setting
+in the environment or `.env`, not only the threshold, stops it with code 2 and the setting's name.
 
 ## Use it as a CI gate
 
@@ -265,7 +285,10 @@ python -m medagent.evals calibration predictions.jsonl --max-ece 0.15 --max-sele
 - `--max-selective-risk X` fails when more than the share `X` of the cases answered at the
   escalation threshold is wrong.
 
-A value equal to the limit passes. Both use the full-precision value, not the interval. When a
+A value equal to the limit passes, any value above it fails. Both use the full-precision value, not
+the interval. Scores are added as the decimal numbers they are written as, so rounding inside the
+program cannot move an ECE across the limit. Passing `--max-ece` does not show that every bin is
+fine. When a
 value cannot be computed because no case is answered or no case has a hypothesis, the gate fails.
 On small data set `--max-ece` above the second number in `if calibrated`. Otherwise chance alone can
 fail the build.
@@ -274,7 +297,7 @@ fail the build.
 |---:|---|
 | 0 | The report was produced and every requested limit holds. This is not clinical approval. |
 | 1 | A limit is exceeded. The report is still printed; the reason is on stderr. |
-| 2 | Invalid arguments or input. Nothing is printed on stdout; the reason is on stderr. |
+| 2 | Invalid arguments, input or medagent configuration. Nothing is printed on stdout; the reason is on stderr. |
 
 ## Options, JSON and Python API
 
@@ -298,8 +321,8 @@ JSON fields. A share is always `count`, `n`, `value`, `ci_low`, `ci_high`; an es
 | `calibration` | `cases`, `accuracy`, `mean_confidence`, `overconfidence`, `brier_top_1`, `equal_width`, `equal_count`; `null` when no case has a hypothesis |
 | `calibration.equal_width`, `.equal_count` | `ece`, `chance_mean` and `chance_high` (the `if calibrated` column), `max_error`, `max_error_bins`, `bins` |
 | `escalation_threshold`, `selective` | The configured threshold; one row per threshold with `coverage` and `risk` |
-| `wrong_but_answered` | All case IDs, not only the first ten |
-| `recorded` | `coverage` and `risk` from the recorded `escalated` values, or `null` |
+| `wrong_at_threshold` | IDs of all wrong cases that the confidence threshold alone would let through |
+| `recorded` | `coverage`, `risk` and the IDs of the `wrong` cases that the tool answered, from the recorded `escalated` values; `null` when a record lacks the value |
 | `notes`, `disclaimer` | The same notes as in the text output |
 | `bins`, `min_bin_cases`, `bootstrap_samples`, `seed`, `confidence` | Settings |
 

@@ -267,7 +267,8 @@ never prompt or answer text.
 | `--fail-under SCORE` | off | 0-1; exit 1 when any configuration scores below it or has no score |
 
 Exit codes: `0` success; `1` a score or regression gate failed; `2` invalid arguments,
-input files or an unwritable output (`error: <file>:<line>: <field>: <problem>` on stderr).
+input files or medagent configuration, an unwritable output, or an output path that is one of the
+input files (`error: <file>:<line>: <field>: <problem>` on stderr).
 
 ## Reports
 
