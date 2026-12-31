@@ -203,16 +203,18 @@ def check_medications(
         if three_drug_rules := active & THREE_DRUG_RULES:
             # Two medications can be enough when one is a combination product. A third
             # one that adds no new ingredient would only repeat that finding.
-            by_pair = [
-                (set(pair), _ingredients(finding))
+            by_pair = {
+                pair: {_ingredients(f) for f in findings if f["check_id"] in THREE_DRUG_RULES}
                 for pair, findings in found
-                for finding in findings
-                if finding["check_id"] in THREE_DRUG_RULES
-            ]
+                if findings
+            }
             for group in combinations(entries, 3):
-                known = [ingredients for pair, ingredients in by_pair if pair <= set(group)]
                 findings = _findings_about(group, three_drug_rules)
-                found.append((group, [f for f in findings if _ingredients(f) not in known]))
+                if findings:
+                    # Both combinations() calls keep list order, so the keys agree.
+                    known = set().union(*(by_pair.get(p, ()) for p in combinations(group, 2)))
+                    findings = [f for f in findings if _ingredients(f) not in known]
+                found.append((group, findings))
 
     warnings = [_warning(group, findings) for group, findings in found if findings]
     unchecked = [

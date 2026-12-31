@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import time
 from itertools import combinations
 from typing import get_args, get_type_hints
 
 import pytest
 
+from medagent.config import Settings
 from medagent.mcp.tools import interaction_checks, run_interaction_rules
 from medagent.models import Medication
 from medagent.retrieval.drug_interaction import (
+    MAX_MEDICATIONS,
     THREE_DRUG_RULES,
     check_medications,
     medication_pairs,
@@ -140,3 +143,16 @@ def test_a_combination_product_does_not_hide_another_three_drug_match() -> None:
         frozenset({"ibuprofen", product}),
         frozenset({"ibuprofen", "lisinopril", product}),
     }
+
+
+def test_the_longest_dense_list_stays_within_the_retrieval_deadline() -> None:
+    names = [
+        f"ibuprofen {i} mg" if i % 2 else f"losartan {i} mg / hydrochlorothiazide"
+        for i in range(MAX_MEDICATIONS)
+    ]
+
+    started = time.perf_counter()
+    reported = _reported(*names)
+
+    assert len(reported) == (MAX_MEDICATIONS // 2) ** 2
+    assert time.perf_counter() - started < Settings.model_fields["agent_retrieval_timeout"].default
