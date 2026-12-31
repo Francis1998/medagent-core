@@ -15,6 +15,7 @@ from typing import Final
 
 from medagent.logging_config import get_logger
 from medagent.models import Medication, Severity, SpironolactonePotassiumRisk
+from medagent.safety.potassium_salts import without_potassium_salts
 
 logger = get_logger(__name__)
 
@@ -78,7 +79,9 @@ class SpironolactonePotassiumChecker:
             if primary_agent is not None:
                 primary_matches.append((index, medication, primary_agent))
 
-            partner_agent = self._match_agent(medication.name, _PARTNER_AGENTS)
+            partner_agent = self._match_agent(
+                without_potassium_salts(medication.name), _PARTNER_AGENTS
+            )
             if partner_agent is not None:
                 partner_matches.append((index, medication, partner_agent))
 
