@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+import re
 import time
 from typing import Any
 
@@ -9,6 +11,8 @@ import pytest
 
 from medagent.extraction.fhir_parser import (
     FHIRParseError,
+    _base_redaction,
+    _email_spans,
     parse_fhir_bundle,
     sanitise_clinical_text,
 )
@@ -512,7 +516,40 @@ class TestSanitiseClinicalText:
             ("MRN: H-7729-041 seen", "[REDACTED-MRN] seen"),
             ("MRN 12-345", "[REDACTED-MRN]"),
             ("MRN 12345-B, seen", "[REDACTED-MRN], seen"),
-            ("MRN AB12-chest pain/BP 120", "[REDACTED-MRN]-chest pain/BP 120"),
+            ("MRN: AB12-chest pain/BP 120", "[REDACTED-MRN]-chest pain/BP 120"),
+            ("MRN H7729041 seen", "[REDACTED-MRN] seen"),
+            ("MRN 12345-ABC seen", "[REDACTED-MRN] seen"),
+            ("MRN 12-34-5678-9", "[REDACTED-MRN]"),
+            # An address or number is taken whole, whatever it contains
+            ("to jane.doe1980-01-16@example.com.", "to [REDACTED-EMAIL]."),
+            ("to jane.415-555-0133@example.com.", "to [REDACTED-EMAIL]."),
+            ("to jane2024-05-06@example.com.", "to [REDACTED-EMAIL]."),
+            ("to first.+447700900312@example.com.", "to [REDACTED-EMAIL]."),
+            ("to mrnAB12345@mail.example.org.", "to [REDACTED-EMAIL]."),
+            ("(415) 555-0134.jo@example.com", "[REDACTED-EMAIL]"),
+            ("+1 202 555 0150 415 555 0112", "[REDACTED-PHONE] [REDACTED-PHONE]"),
+            ("+1 212 555 0101 78 years old", "[REDACTED-PHONE] 78 years old"),
+            ("+44 7700 900461 78 M", "[REDACTED-PHONE] 78 M"),
+            ("+61 491 570 156 78 M", "[REDACTED-PHONE] 78 M"),
+            ("Phone: 212-555-0103x42", "Phone: [REDACTED-PHONE]"),
+            ("Phone 2125550187x55 or", "Phone [REDACTED-PHONE] or"),
+            ("+44 20 7946 0817x12 or", "[REDACTED-PHONE] or"),
+            ("Tel: (020) 7946 0817", "Tel: [REDACTED-PHONE]"),
+            ("Call +49 172 555\n0123", "Call [REDACTED-PHONE]"),
+            ("Phone: 2125550187 98 bpm", "Phone: [REDACTED-PHONE] 98 bpm"),
+            ("Phone: 555-0118 78 M", "Phone: [REDACTED-PHONE] 78 M"),
+            ("Phone: 2125550187 78 M", "Phone: [REDACTED-PHONE] 78 M"),
+            (
+                "212-555-0103 x42, 212-555-0104 x10 days",
+                "[REDACTED-PHONE], [REDACTED-PHONE] x10 days",
+            ),
+            # A number that belongs to the words before a date
+            ("GA 34+5 March 14", "GA 34+5 [REDACTED-DOB]"),
+            ("ratio 1:2 March 14", "ratio 1:2 [REDACTED-DOB]"),
+            ("INR 2 March 14, K: 4 March 2024", "INR 2 [REDACTED-DOB], K: 4 [REDACTED-DOB]"),
+            ("vaccine dose 2 March 14", "vaccine dose 2 [REDACTED-DOB]"),
+            ("last visit 3 March.", "last visit [REDACTED-DOB]."),
+            ("DOB:9 June 1971", "DOB:[REDACTED-DOB]"),
             ("Medical Record Number: 00482913", "[REDACTED-MRN]"),
             ("MRN 12/17/2020", "MRN [REDACTED-DOB]"),
         ],
@@ -528,8 +565,10 @@ class TestSanitiseClinicalText:
         [
             "Symptoms may 5 times a week; she may 10 mg",
             "May 10 mg be given? May 2.5 mg? May 5-10 mg?",
-            "MAY 2 TABS PRN; MAR 14 reviewed",
+            "MAY 2 TABS PRN; MAR 14 reviewed; May 10 MG be given?",
             "Take 2 May repeat in 4 hours",
+            "May 1 g acetaminophen be given? May 1 to 2 tablets? May 1 L NS? May 1 unit PRBC?",
+            "Moderna mRNA-1273 and mRNA-1345 vaccines, mRNA 1273, MRN mRNA-1273",
             "Dec 10 mg weekly, Dec 2000 mL fluids",
             "Marching 14 steps, Mayo 2010 score",
             "Strength 4/5, BP 142/88, 1/2 tablet, 12/7 course",
@@ -547,6 +586,58 @@ class TestSanitiseClinicalText:
     def test_date_phone_and_record_rules_leave_clinical_text_alone(self, text: str) -> None:
         """Doses, ratios, pressures, bare years and the verb 'may' are not identifiers."""
         assert sanitise_clinical_text(text) == text
+
+    @pytest.mark.parametrize("blank", [" " * 21, " " * 500, "\n\t "])
+    @pytest.mark.parametrize("label", ["MRN", "MRN:", "mrn #"])
+    def test_any_blank_run_between_mrn_and_number(self, label: str, blank: str) -> None:
+        """Column layouts put many blanks between the label and the number."""
+        assert sanitise_clinical_text(f"{label}{blank}00482913 seen") == "[REDACTED-MRN] seen"
+
+    @pytest.mark.parametrize("unit", ["1-", "A-", "a.", "a@", "a.b@", "a@b.c-", ".", "@-."])
+    def test_long_runs_around_email_characters_stay_fast(self, unit: str) -> None:
+        """The email rule used to take quadratic time on runs such as ``1-1-1-``."""
+        started = time.perf_counter()
+        sanitise_clinical_text(unit * 100_000)
+        assert time.perf_counter() - started < 5
+
+    def test_base_rules_remove_what_they_did_as_separate_substitutions(self) -> None:
+        """The other rules only add to the base rules, so these must stay as they were."""
+        rules = [
+            (r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b", "DOB"),
+            (r"\b\d{4}-\d{2}-\d{2}\b", "DOB"),
+            (r"\b\d{1,2}-[A-Za-z]{3}-\d{4}\b", "DOB"),
+            (r"(?i:\bMRN\s*[:#]?\s*\d{1,12}\b)", "MRN"),
+            (r"(?i:\bMR:?\s*\d{6,12}\b)", "MRN"),
+            (r"\b\d{3}-\d{2}-\d{4}\b", "SSN"),
+            (
+                r"(?<!\w)(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]?\d{4}(?!\w)",
+                "PHONE",
+            ),
+            (r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", "EMAIL"),
+        ]
+        parts = "MRN MRN: mr #12 1980-01-16 3/4/24 15-Jan-2020 312-555-0142 (312) 555-0142 +1 "
+        parts += "987-65-4320 00482913 jo.a @example.com @b.example.org 2024-05-06T03:12Z x é"
+        rng = random.Random(3)
+        for _ in range(20_000):
+            words = rng.choices(parts.split(), k=rng.randint(1, 7))
+            text = "".join(
+                word + rng.choice(["", " ", " ", "-", ".", ":", "\n  "]) for word in words
+            )
+            expected = text
+            for pattern, kind in rules:
+                expected = re.sub(pattern, f"[REDACTED-{kind}]", expected)
+            expected = re.sub(r"(\[REDACTED-\w+\])\1+", r"\1", expected)
+            assert _base_redaction(text).render() == expected
+
+    def test_email_rule_finds_the_same_addresses_as_the_plain_pattern(self) -> None:
+        """The linear search equals the regular expression that defines an address."""
+        pattern = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+        rng = random.Random(5)
+        for _ in range(20_000):
+            text = "".join(
+                rng.choices("ab1é_.-+@ ,", weights=[3, 2, 2, 1, 1, 4, 2, 1, 4, 1, 1], k=24)
+            )
+            assert _email_spans(text) == [match.span() for match in pattern.finditer(text)]
 
     @pytest.mark.parametrize("label", ["MRN", "SSN", "Phone", "March 14", "+44 77", "Fax no."])
     def test_long_blank_runs_after_a_label_stay_fast(self, label: str) -> None:
