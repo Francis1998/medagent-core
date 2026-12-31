@@ -224,15 +224,16 @@ async def test_a_check_that_exceeds_the_deadline_leaves_every_pair_unchecked() -
 async def test_identifiers_in_a_medication_name_reach_neither_response_nor_audit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    names = ("warfarin (MRN: 987654)", "aspirin", "loratadine (MRN: 987654)")
+    names = ("warfarin (MRN: 987654)", "aspirin\nName: Jane Canary", "loratadine (MRN: 987654)")
     checked = (await _check(*names)).json()
 
     result, audited = await _analyze(monkeypatch, *names)
 
     assert (checked["interactions_found"], len(checked["unchecked_pairs"])) == (1, 2)
-    assert "987654" not in str([checked["warnings"], checked["unchecked_pairs"]])
     assert len(result["drug_interactions_flagged"]) == 1
-    assert "987654" not in str(result) + audited.model_dump_json()
+    reported = str([checked["warnings"], checked["unchecked_pairs"], result])
+    for identifier in ("987654", "Canary"):
+        assert identifier not in reported + audited.model_dump_json()
 
 
 @pytest.mark.asyncio()

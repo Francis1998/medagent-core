@@ -116,3 +116,27 @@ def test_only_the_declared_rules_name_three_medications() -> None:
             three.add(check.id)
 
     assert three == THREE_DRUG_RULES
+
+
+def test_names_that_look_alike_once_cleaned_stay_separate() -> None:
+    names = ("Name: Warfarin", "Name: Aspirin")
+
+    warnings, incomplete = check_medications([Medication(name=name) for name in names])
+
+    assert warnings == []
+    assert incomplete is not None and len(incomplete.unchecked_pairs) == 1
+
+
+def test_a_blank_entry_does_not_disturb_the_other_pairs() -> None:
+    assert _reported("sotalol", "", "ondansetron") == {
+        frozenset({"sotalol", "ondansetron"}): "CRITICAL"
+    }
+
+
+def test_a_combination_product_does_not_hide_another_three_drug_match() -> None:
+    product = "losartan + hydrochlorothiazide"
+
+    assert set(_reported("ibuprofen", "lisinopril", "losartan", product)) == {
+        frozenset({"ibuprofen", product}),
+        frozenset({"ibuprofen", "lisinopril", product}),
+    }

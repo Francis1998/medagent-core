@@ -96,7 +96,7 @@ def _entries(medications: Sequence[Medication]) -> list[_Entry]:
     unless de-identification changed it. A name over MAX_NAME_LENGTH is not read at all
     and counts as an unnamed medication.
 
-    Repeats agree in name, apart from case and spacing. Entries with different RxNorm
+    Repeats agree in submitted name, apart from case and spacing. Entries with different RxNorm
     codes are always different medications, and unnamed entries are the same only when
     both carry the same code.
     """
@@ -104,18 +104,20 @@ def _entries(medications: Sequence[Medication]) -> list[_Entry]:
     codes_by_name: dict[str, set[str]] = {}
     for medication in medications:
         readable = len(medication.name) <= MAX_NAME_LENGTH
-        submitted = " ".join(medication.name.split()) if readable else "[name too long]"
-        text = " ".join(_clean_text(submitted).split()) if readable else ""
+        submitted = " ".join(medication.name.split()) if readable else ""
+        # Line breaks matter to the sanitiser, so spacing is normalised after it.
+        text = " ".join(_clean_text(medication.name).split()) if readable else ""
         code = (medication.rxnorm_code or "").strip()
-        codes = codes_by_name.setdefault(text.casefold(), set())
-        if text.casefold() in _UNNAMED:
+        # Two names can look alike once cleaned, so the submitted ones are compared.
+        codes = codes_by_name.setdefault(submitted.casefold(), set())
+        if submitted.casefold() in _UNNAMED:
             repeated = bool(code) and code in codes
         else:
             # A missing code agrees with any code, but must not join two different ones.
             repeated = code in codes or codes == {""} or (bool(codes) and not code)
         if not repeated:
             name = medication.name if text == submitted else text
-            entries.append(_Entry(text, name if readable else submitted))
+            entries.append(_Entry(text, name if readable else "[name too long]"))
         codes.add(code)
     return entries
 
@@ -167,6 +169,11 @@ def _findings_about(group: Sequence[_Entry], check_ids: frozenset[str]) -> list[
     return [finding for finding in findings if set(finding["medications"]) == texts]
 
 
+def _ingredients(finding: dict[str, Any]) -> frozenset[str]:
+    """Return the ingredients a rule matched."""
+    return frozenset(v for key, v in finding["details"].items() if key.endswith("_agent"))
+
+
 def check_medications(
     medications: Sequence[Medication],
 ) -> tuple[list[DrugInteractionWarning], InteractionCheckIncompleteError | None]:
@@ -194,17 +201,18 @@ def check_medications(
         ]
         total_pairs = len(found)
         if three_drug_rules := active & THREE_DRUG_RULES:
-            # Two medications can be enough when one is a combination product.
-            complete = [
-                set(pair)
+            # Two medications can be enough when one is a combination product. A third
+            # one that adds no new ingredient would only repeat that finding.
+            by_pair = [
+                (set(pair), _ingredients(finding))
                 for pair, findings in found
-                if any(finding["check_id"] in THREE_DRUG_RULES for finding in findings)
+                for finding in findings
+                if finding["check_id"] in THREE_DRUG_RULES
             ]
-            found += [
-                (group, _findings_about(group, three_drug_rules))
-                for group in combinations(entries, 3)
-                if not any(pair <= set(group) for pair in complete)
-            ]
+            for group in combinations(entries, 3):
+                known = [ingredients for pair, ingredients in by_pair if pair <= set(group)]
+                findings = _findings_about(group, three_drug_rules)
+                found.append((group, [f for f in findings if _ingredients(f) not in known]))
 
     warnings = [_warning(group, findings) for group, findings in found if findings]
     unchecked = [
