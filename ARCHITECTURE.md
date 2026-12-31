@@ -52,7 +52,7 @@ src/medagent/
 │
 ├── retrieval/
 │   ├── pubmed.py          # PubMed ESearch/EFetch async client (tenacity retries)
-│   ├── drug_interaction.py # DrugInteractionClient: RxNorm + OpenFDA dual-source validation
+│   ├── drug_interaction.py # DrugInteractionClient: reports which medication pairs could not be checked
 │   ├── local_kb.py        # LocalKnowledgeBase: BM25 + dense hybrid retrieval
 │   └── orchestrator.py    # RetrievalOrchestrator: parallel fan-out + deduplication
 │
@@ -144,9 +144,10 @@ src/medagent/
 ### KNOWLEDGE_RETRIEVAL
 - `RetrievalOrchestrator.retrieve()` fans out to three sources in parallel:
   - **PubMed**: ESearch by MeSH terms derived from entities → EFetch abstracts
-  - **RxNorm + OpenFDA**: Pairwise drug interaction checks (dual-source validation). When a source
-    does not answer, `retrieve()` raises `InteractionsUncheckedError` with everything it did
-    retrieve, and the run goes on to escalate ([SAFETY.md §3.7](SAFETY.md#37-drug-interaction-dual-source-validation))
+  - **Drug interactions**: no source is available at present, so a list with two or more
+    medications is unchecked. `retrieve()` then raises `InteractionsUncheckedError` with everything
+    it did retrieve, and the run goes on to escalate
+    ([SAFETY.md §3.7](SAFETY.md#37-drug-interaction-dual-source-validation))
   - **Local KB**: Hybrid BM25 + dense retrieval over local JSONL corpus
 - MeSH terms (`EntityExtractor.get_mesh_terms`) are derived in **deterministic**
   first-seen entity order. The orchestrator queries only `mesh_terms[:5]`, so a

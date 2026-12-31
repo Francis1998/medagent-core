@@ -22,8 +22,8 @@ Test file format (JSON array):
 If the test file is not found, the script runs in DEMO mode with a
 small synthetic test set.
 
-A pair that a data source gave no answer for is reported as not checked and
-left out of the metrics. The script exits with status 1 when no pair at all
+A pair that could not be checked is reported as not checked and left out of the
+metrics. The script exits with status 1 when no pair at all
 could be checked.
 """
 
@@ -40,7 +40,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from medagent.logging_config import configure_logging, get_logger
+from medagent.logging_config import configure_logging, exception_fields, get_logger
 from medagent.models import Medication
 from medagent.retrieval.drug_interaction import DrugInteractionClient
 
@@ -77,7 +77,7 @@ async def evaluate_pair(
         warnings = await client.check_interactions(meds)
         predicted = len(warnings) > 0
     except Exception as exc:
-        logger.warning("pair_eval_error", drug_a=drug_a, drug_b=drug_b, error=str(exc))
+        logger.warning("pair_eval_error", **exception_fields(exc))
         predicted = None
     elapsed = time.monotonic() - start
 
@@ -181,7 +181,7 @@ async def main(data_path: str, output_path: str) -> None:
     print(f"Results saved  : {output_path}")
     print(f"{'=' * 60}\n")
     if metrics is None:
-        sys.exit("No pair could be checked: a data source did not answer. There is no score.")
+        sys.exit("No pair could be checked, so there is no score.")
 
 
 def _synthetic_test_pairs() -> list[dict[str, Any]]:

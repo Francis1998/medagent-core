@@ -128,7 +128,7 @@ a medication on another.
 must leave an audit trail either way.
 
 **Step 1: start the API in one terminal.** To see the fail-safe path, leave every `*_API_KEY`
-unset. Knowledge retrieval still queries PubMed, RxNorm and OpenFDA when the network is available.
+unset. Knowledge retrieval still queries PubMed when the network is available.
 
 ```bash
 uvicorn medagent.api.main:app --port 8000    # terminal 1: keeps running in the foreground
@@ -171,7 +171,7 @@ answering. The second flag appears because the RxNorm interaction API
 aspirin with metoprolol:
 
 ```json
-{"state_reached":"ESCALATE","escalated":true,"overall_confidence":0.0,"uncertainty_flags":["No hypotheses generated — human review required","Drug interaction check incomplete: 1 of 1 medication pairs could not be checked (no answer from rxnorm) — human review required"]}
+{"state_reached":"ESCALATE","escalated":true,"overall_confidence":0.0,"uncertainty_flags":["No hypotheses generated — human review required","Drug interaction check incomplete: 1 of 1 medication pairs could not be checked (no interaction source is available) — human review required"]}
 ```
 
 **Step 3: inspect the durable audit record** written for the run (`DATABASE_URL` defaults to
@@ -236,15 +236,15 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{
 ```
 
 The 104 entries are a catalog, not 104 offline checks. The 8 `platform` entries are documented
-constraints of the agent, and some run only on the HTTP path: dual-source drug validation, for
-example, queries RxNorm and OpenFDA. The other 96 are the deterministic checks that run offline over
+constraints of the agent, and some apply only to the HTTP path, such as dual-source drug
+validation. The other 96 are the deterministic checks that run offline over
 MCP: 7 patient-context and 6 medication-list screening checks plus 83 interaction rules.
 
 **Step 3: attach the evidence.** Run the suites that enforce these controls and cite the
 corresponding [SAFETY.md](../../SAFETY.md) sections. The suites cover:
 - the MCP tools and safety library: `tests/unit/mcp`, `tests/unit/safety`;
 - the ESCALATE gate and audit log: `tests/unit/agent`;
-- dual-source drug validation: `tests/unit/retrieval`.
+- dual-source drug validation: `tests/unit/test_models.py`, `tests/unit/api`.
 
 ```bash
 pytest tests/unit/mcp tests/unit/safety tests/unit/agent tests/unit/retrieval -q

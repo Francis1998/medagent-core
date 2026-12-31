@@ -1,7 +1,7 @@
 """De-identify an analysis request before retrieval or any LLM call (SAFETY.md §3.5).
 
 The agent applies :func:`deidentify_query` at INTAKE, so every later stage —
-entity extraction, PubMed/RxNorm/OpenFDA retrieval, the LLM prompt, the result
+entity extraction, PubMed retrieval, the LLM prompt, the result
 and the audit record — only ever sees the de-identified copy.
 """
 

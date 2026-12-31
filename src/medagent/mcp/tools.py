@@ -1346,8 +1346,9 @@ _PLATFORM_CONTROLS: tuple[dict[str, Any], ...] = (
         "id": "drug_interaction_dual_source",
         "title": "Drug-interaction dual-source validation (HTTP API)",
         "safety_section": "3.7",
-        "description": "Network-sourced interaction warnings need two independent sources; "
-        "the MCP interaction tool uses offline rules only.",
+        "description": "HTTP interaction warnings need two independent sources; pairs that "
+        "could not be checked are reported as such. The MCP interaction tool uses offline "
+        "rules only.",
     },
     {
         "id": "hard_timeouts",

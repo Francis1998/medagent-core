@@ -61,7 +61,7 @@ class DrugInteractionResponse(BaseModel):
     unchecked_pairs: list[UncheckedDrugPair] = Field(
         default_factory=list,
         description=(
-            "Pairs a data source gave no answer for, so nothing is known about them; "
+            "Pairs that could not be checked, so nothing is known about them; "
             "empty when every pair was checked"
         ),
     )

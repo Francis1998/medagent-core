@@ -1,14 +1,13 @@
 """Retrieval orchestrator — fans out to PubMed, drug interaction, and local KB.
 
 Runs all three retrieval sources concurrently and merges results with
-deduplication. Each source has an independent timeout so that a slow
-external API cannot block the others.
+deduplication. PubMed and the local KB have independent timeouts so that a
+slow one cannot block the others.
 """
 
 from __future__ import annotations
 
 import asyncio
-from itertools import combinations
 
 from medagent.config import settings
 from medagent.logging_config import exception_fields, get_logger
@@ -17,11 +16,11 @@ from medagent.models import (
     DrugInteractionWarning,
     Medication,
     RetrievedDocument,
-    UncheckedDrugPair,
 )
 from medagent.retrieval.drug_interaction import (
     DrugInteractionClient,
     InteractionCheckIncompleteError,
+    medication_pairs,
 )
 from medagent.retrieval.local_kb import LocalKnowledgeBase
 from medagent.retrieval.pubmed import PubMedClient
@@ -35,7 +34,7 @@ class InteractionsUncheckedError(Exception):
     Args:
         docs: Retrieved documents.
         interactions: Validated warnings for the pairs that were checked.
-        reason: Counts and source names only, safe to log and to report.
+        reason: Counts only, safe to log and to report.
     """
 
     def __init__(
@@ -129,30 +128,22 @@ class RetrievalOrchestrator:
     async def _safe_interactions(
         self, medications: list[Medication]
     ) -> tuple[list[DrugInteractionWarning], InteractionCheckIncompleteError | None]:
-        """Run the drug interaction check with a timeout.
+        """Run the drug interaction check; it needs no network, so it has no timeout.
 
         Returns:
-            The validated warnings, and what was left unchecked (``None`` if nothing).
+            The warnings, and what was left unchecked (``None`` if nothing).
         """
-        if len(medications) < 2:
-            return [], None
         try:
-            warnings = await asyncio.wait_for(
-                self._drug_client.check_interactions(medications),
-                timeout=self._timeout,
-            )
-            return warnings, None
+            return await self._drug_client.check_interactions(medications), None
         except InteractionCheckIncompleteError as exc:
             return exc.warnings, exc
-        except asyncio.TimeoutError:
-            logger.warning("drug_interaction_timeout")
         except Exception as exc:
             logger.warning("drug_interaction_error", **exception_fields(exc))
-        unchecked = [
-            UncheckedDrugPair(drug_a=a.name, drug_b=b.name) for a, b in combinations(medications, 2)
-        ]
+        pairs = medication_pairs(medications)
+        if not pairs:
+            return [], None
         return [], InteractionCheckIncompleteError(
-            warnings=[], unchecked_pairs=unchecked, total_pairs=len(unchecked)
+            warnings=[], unchecked_pairs=pairs, total_pairs=len(pairs)
         )
 
     async def _safe_local_kb(self, entities: list[ClinicalEntity]) -> list[RetrievedDocument]:

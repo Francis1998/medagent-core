@@ -83,7 +83,7 @@ cards and feedback, and HTTP trial pre-screens, always are, with hashes, ids and
 flowchart LR
     subgraph FSM["ClinicalAgentStateMachine"]
         INTAKE["INTAKE<br/>de-identification<br/>scope enforcement"] --> EXTRACT["ENTITY_EXTRACTION<br/>scispaCy NER + regex"]
-        EXTRACT --> RETRIEVE["KNOWLEDGE_RETRIEVAL<br/>PubMed · RxNorm + OpenFDA · local KB"]
+        EXTRACT --> RETRIEVE["KNOWLEDGE_RETRIEVAL<br/>PubMed · local KB · interaction check"]
         RETRIEVE --> REASON["REASONING<br/>Bayesian ranking · LLM router<br/>prescription-language validator"]
         REASON --> CHECK{"SAFETY_CHECK<br/>confidence ≥ 0.6 and<br/>no contradictions?"}
         CHECK -- yes --> OUTPUT["OUTPUT<br/>+ mandatory disclaimer"]
@@ -219,7 +219,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | Explicit agent state machine | INTAKE → … → OUTPUT \| ESCALATE with per-stage timeouts | `src/medagent/agent/state_machine.py` | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Bayesian differential reasoning | Ranked hypotheses with an evidence chain; deterministic SOAP structuring | `src/medagent/reasoning/` | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Deterministic safety library | 300 modules covering allergy cross-reactivity, pregnancy and lactation, Beers and STOPP/START, renal and hepatic dosing, QTc DDIs, anticoagulant bleeding and boxed warnings, plus scorers and lab-trend bridges. The MCP tools run 13 screening checks and 83 interaction rules from it | `src/medagent/safety/` | [SAFETY.md](SAFETY.md), [panel catalog](docs/SAFETY_PANEL_CATALOG.md) |
-| Drug-interaction checks | 83 curated pairwise rules offline over MCP; dual-source RxNorm + OpenFDA on the HTTP path, where [RxNorm has been discontinued](SAFETY.md#37-drug-interaction-dual-source-validation), so pairs are reported as not checked | `src/medagent/retrieval/drug_interaction.py`, `src/medagent/mcp/` | [SAFETY.md](SAFETY.md) |
+| Drug-interaction checks | 83 curated rules offline over MCP and CDS Hooks. `/drug-interactions` and `/analyze` report every pair as not checked, because [their source was discontinued](SAFETY.md#37-drug-interaction-dual-source-validation) | `src/medagent/retrieval/drug_interaction.py`, `src/medagent/mcp/` | [SAFETY.md](SAFETY.md) |
 | FHIR R4 | Bundle parser and MedicationRequest adapter; de-identified screening input over MCP and CDS Hooks, patient facts for trial pre-screening, calculator inputs with provenance, and preventive care-gap screening (`POST /care-gaps/evaluate`) | `src/medagent/extraction/fhir_parser.py`, `src/medagent/care_gaps/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md), [Care-Gap guide](docs/CARE_GAPS_GUIDE.md) |
 | MCP server | Dual-era stdio server (2026-07-28, plus 2025-11-25 and 2025-06-18) with 11 tools | `src/medagent/mcp/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | HL7 CDS Hooks 2.0 service | `order-sign` and `order-select` services that screen draft orders against prefetched current medications, allergies, age and eGFR with the same checks; advisory cards only (no suggestions or system actions), info card when prefetch is missing, de-identified feedback; no FHIR server, LLM or network calls | `src/medagent/cds_hooks/`, `src/medagent/api/cds_hooks.py` | [CDS Hooks guide](docs/guides/CDS_HOOKS_GUIDE.md) |
@@ -553,15 +553,13 @@ Response includes `ranked_hypotheses`, `drug_interactions_flagged`, `overall_con
 
 ### `POST /drug-interactions` — Targeted interaction check
 
-Takes `{"medications": [{"name": "warfarin"}, {"name": "aspirin"}]}` (2–30 items) and returns the
-interactions that both RxNorm and OpenFDA confirm. If a source does not answer, the result is `502`,
-never "0 interactions". If only some pairs are affected and others were confirmed, the result is
-`200` with the affected pairs in `unchecked_pairs`.
+Takes `{"medications": [{"name": "warfarin"}, {"name": "aspirin"}]}` (2–30 items). It currently
+returns `502` for every list with two or more different medications, because NLM
+[discontinued the RxNorm interaction API in January 2024](https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html)
+and no other source is connected. It never answers "0 interactions" for pairs nobody checked.
 
-NLM [discontinued the RxNorm interaction API in January 2024](https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html),
-so this endpoint currently returns `502` for every list. For a working check, use the MCP tool
-`check_drug_interactions` or the CDS Hooks service below; both run the offline rules. Details:
-[SAFETY.md §3.7](SAFETY.md#37-drug-interaction-dual-source-validation).
+For a working check, use the MCP tool `check_drug_interactions` or the CDS Hooks service below; both
+run the offline rules. Details: [SAFETY.md §3.7](SAFETY.md#37-drug-interaction-dual-source-validation).
 
 ### `GET /health` — Readiness probe
 
@@ -697,7 +695,7 @@ medagent-core/
 ├── src/medagent/
 │   ├── agent/          # FSM state machine + durable SQLAlchemy audit log
 │   ├── extraction/     # scispaCy NER (regex fallback) + FHIR R4 parser
-│   ├── retrieval/      # PubMed + RxNorm/OpenFDA + local KB hybrid retrieval
+│   ├── retrieval/      # PubMed + local KB hybrid retrieval, interaction check
 │   ├── reasoning/      # Bayesian scorer + evidence chain builder + LLM engine
 │   ├── llm/            # OpenAI/Anthropic/Google/Kimi adapters + router + validator
 │   ├── safety/         # 300 deterministic safety modules + de-identification + scope enforcer

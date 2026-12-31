@@ -329,9 +329,9 @@ async def analyze(request: AnalyzeRequest) -> AnalyzeResponse:
 async def drug_interactions(request: DrugInteractionRequest) -> DrugInteractionResponse:
     """Check drug-drug interactions for a supplied medication list.
 
-    Each interaction is validated against at least 2 independent data sources
-    before being included in the response. Unvalidated interactions are silently
-    suppressed per the safety invariant.
+    A warning needs at least 2 independent data sources. None is available at
+    present, so every list with two or more different medications is answered with
+    502 (SAFETY.md §3.7).
 
     Args:
         request: List of medications to check.

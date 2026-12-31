@@ -212,7 +212,7 @@ class DrugInteractionWarning(BaseModel, frozen=True):
 
 
 class UncheckedDrugPair(BaseModel, frozen=True):
-    """A medication pair whose interaction check got no answer from at least one source."""
+    """A medication pair that could not be checked for interactions."""
 
     drug_a: str
     drug_b: str

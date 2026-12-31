@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
 from medagent.models import Medication
 from medagent.retrieval.drug_interaction import InteractionCheckIncompleteError
@@ -56,6 +57,23 @@ async def test_unchecked_pairs_are_left_out_of_the_metrics(
     assert (report["total_pairs"], report["pairs_not_checked"]) == (3, 2)
     assert (report["metrics"]["true_negatives"], report["metrics"]["false_negatives"]) == (1, 0)
     assert [r["correct"] for r in report["results"]] == [True, None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_is_logged_without_the_drug_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pairs = [
+        {"drug_a": "amoxicillin", "drug_b": "loratadine", "has_interaction": False},
+        {"drug_a": "warfarin", "drug_b": "unreachable", "has_interaction": True},
+    ]
+
+    with capture_logs() as logs:
+        await _evaluate(monkeypatch, tmp_path, pairs)
+
+    failures = [entry for entry in logs if entry["event"] == "pair_eval_error"]
+    assert [entry["error_type"] for entry in failures] == ["InteractionCheckIncompleteError"]
+    assert "warfarin" not in str(logs) and "unreachable" not in str(logs)
 
 
 @pytest.mark.asyncio

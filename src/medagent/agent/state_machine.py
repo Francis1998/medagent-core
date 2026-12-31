@@ -197,7 +197,7 @@ class ClinicalAgentStateMachine:
         self._transition(ctx, AgentState.KNOWLEDGE_RETRIEVAL)
 
     async def _handle_knowledge_retrieval(self, ctx: RunContext) -> None:
-        """KNOWLEDGE_RETRIEVAL: fetch relevant docs from PubMed, OpenFDA, local KB."""
+        """KNOWLEDGE_RETRIEVAL: fetch documents and check drug interactions."""
         entities = ctx.intermediate.get("entities", [])
         medications = ctx.query.patient_context.medications
         try:
@@ -242,7 +242,6 @@ class ClinicalAgentStateMachine:
         docs = ctx.intermediate.get("docs", [])
         entities = ctx.intermediate.get("entities", [])
         interactions = ctx.intermediate.get("interactions", [])
-        interactions_unchecked = ctx.intermediate.get("interactions_unchecked")
 
         # Compute overall confidence with entropy-penalized calibration
         top_scores = sorted([h.bayesian_score for h in hypotheses], reverse=True)[:3]
@@ -265,11 +264,9 @@ class ClinicalAgentStateMachine:
             uncertainty_flags.append("Contradictory evidence detected — automatic escalation")
             escalated = True
 
-        if interactions_unchecked:
-            uncertainty_flags.append(
-                f"Drug interaction check incomplete: {interactions_unchecked} — "
-                "human review required"
-            )
+        interaction_flags = self._interaction_flags(ctx)
+        if interaction_flags:
+            uncertainty_flags.extend(interaction_flags)
             escalated = True
 
         next_state = AgentState.ESCALATE if escalated else AgentState.OUTPUT
@@ -285,7 +282,7 @@ class ClinicalAgentStateMachine:
                 "Review ranked hypotheses with the clinical team.",
                 "Validate drug interaction warnings against the patient's current medication list.",
             ]
-        if interactions_unchecked:
+        if interaction_flags:
             next_steps.append(
                 "Check the medication list for drug interactions with another source; "
                 "missing warnings here are not a finding of no interactions."
@@ -322,8 +319,19 @@ class ClinicalAgentStateMachine:
                 return True
         return False
 
+    def _interaction_flags(self, ctx: RunContext) -> list[str]:
+        """Describe what the drug interaction check left open, if anything."""
+        unchecked = ctx.intermediate.get("interactions_unchecked")
+        if not unchecked:
+            return []
+        return [f"Drug interaction check incomplete: {unchecked} — human review required"]
+
     def _build_error_output(self, ctx: RunContext) -> ClinicalReasoning:
-        """Construct a safe error output when the state machine fails."""
+        """Construct a safe error output when the state machine fails.
+
+        What the interaction check found or left open is kept, because it does not
+        depend on the stage that failed.
+        """
         from medagent.safety.disclaimer import MANDATORY_DISCLAIMER
 
         return ClinicalReasoning(
@@ -332,7 +340,11 @@ class ClinicalAgentStateMachine:
             state_reached=AgentState.ERROR,
             overall_confidence=0.0,
             escalated=True,
-            uncertainty_flags=[f"Agent error: {e}" for e in ctx.errors],
+            drug_interactions_flagged=ctx.intermediate.get("interactions", []),
+            uncertainty_flags=[
+                *(f"Agent error: {e}" for e in ctx.errors),
+                *self._interaction_flags(ctx),
+            ],
             recommended_next_steps=["Contact support. Consult a clinician directly."],
             disclaimer=MANDATORY_DISCLAIMER,
         )
