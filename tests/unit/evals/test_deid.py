@@ -11,6 +11,7 @@ import pytest
 from medagent.evals.cli import main
 from medagent.evals.dataset import RubricDatasetError
 from medagent.evals.deid import (
+    CATEGORIES,
     AlignmentError,
     align,
     evaluate,
@@ -18,6 +19,9 @@ from medagent.evals.deid import (
     wilson_interval,
 )
 
+ROOT = Path(__file__).resolve().parents[3]
+SHIPPED = "examples/deid/synthetic_notes.jsonl"
+GUIDE = ROOT / "docs" / "guides" / "DEID_BENCHMARK_GUIDE.md"
 CANARY = "Zebulon-Quartz"
 
 
@@ -213,3 +217,17 @@ def test_gates_read_covered_categories_only(
     with pytest.raises(SystemExit) as error:
         main(["deid", only, "--max-leaks", "-1"])
     assert error.value.code == 2
+
+
+def test_the_guide_shows_the_current_result_on_the_shipped_notes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The numbers in the guide are the output of the shipped code on the shipped notes."""
+    monkeypatch.chdir(ROOT)
+    assert main(["deid", SHIPPED, "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ambiguous_spans"] == 0
+    assert all(report["categories"][name]["spans"] for name in CATEGORIES)
+    assert main(["deid", SHIPPED]) == 0
+    output = capsys.readouterr().out
+    assert output.split("\nLeaks in")[0].strip() in GUIDE.read_text("utf-8")

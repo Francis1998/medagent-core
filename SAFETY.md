@@ -107,16 +107,26 @@ Escalated runs produce a response with `escalated: true` and `recommended_next_s
 Every `/analyze` request is de-identified at INTAKE, before entity extraction, PubMed retrieval, any LLM call, the response and the audit record (`deidentify_query` in `src/medagent/safety/deidentify.py`). Exactly this is removed:
 
 - **Narrative fields:** the query, chief complaint, clinical notes, diagnoses and allergies pass through `sanitise_clinical_text` (`src/medagent/extraction/fhir_parser.py`), which redacts:
-  - dates (`MM/DD/YYYY`, ISO-8601 `YYYY-MM-DD`, which is the FHIR `birthDate` format, and `DD-Mon-YYYY`);
-  - `MRN`-labelled numbers of any length, and `MR`-labelled numbers of 6–12 digits (so `MR 2+`, mitral regurgitation, is kept);
-  - US Social Security numbers (`NNN-NN-NNNN`);
-  - phone numbers and email addresses;
+  - dates: `MM/DD/YYYY`, `DD.MM.YYYY`, ISO-8601 dates and timestamps (the FHIR `date` and `dateTime` formats), and English month names with a day or a year (`March 14, 2023`, `9 June`, `August 2023`);
+  - numbers and codes labelled `MRN` or `medical record number`, and `MR`-labelled numbers of 6–12 digits (so `MR 2+`, mitral regurgitation, is kept);
+  - US Social Security numbers (`NNN-NN-NNNN`, or nine digits after an SSN label);
+  - phone and fax numbers: North American with an area code, international with a leading `+`, and any grouping after `Tel`, `Phone`, `Mobile` or `Fax`;
+  - email addresses;
   - capitalised names (including initials and accented letters) introduced by an honorific (Mr, Mrs, Ms, Miss, Mx, Dr, Prof) or by a `Name:`/`Patient name:` label that starts the text, a line or a clause. A name run covers up to six words, including lower-case surname particles (van, der, de, la, …) and, after a label, the `Surname, Given` form. It stops at a lower-case word, at a known clinical term such as COPD, at another honorific, and at the end of the line.
 - **`patient_id_hash`** is HMAC-SHA256 hashed with `PII_HASH_SALT` unless it is already a 64-character hex digest.
 - **`raw_fhir`** has the Patient `name`, `birthDate`, `identifier`, `telecom` and `address` removed (`redact_fhir_pii`), and it is never placed in a prompt. Input that is not a Bundle (`resourceType` `Bundle`), or whose `entry` is not a list of objects with an object `resource`, is rejected with HTTP 400.
 - **Structured medication, lab and vital-sign records** are clinical content and pass unchanged.
 
-Not detected: personal names without an honorific or label, street addresses and other identifiers written in free text. Callers must leave them out. The FHIR parser and the MCP tools apply the same sanitiser to the text they export.
+Not detected, so callers must leave them out:
+
+- personal names without an honorific or a `Name:` label, including relatives, signatures and names in other scripts;
+- dates without a year in digits (`7/22`), `10/2019`, a month alone, holidays, and month names in other languages. The time of day after a date stays unless it is part of an ISO timestamp;
+- phone numbers without a label, unless they have a North American area code or a leading `+`; nine-digit SSNs without hyphens or a label; record numbers under another label; disguised email addresses;
+- every other HIPAA Safe Harbor category: addresses, towns and ZIP codes, ages over 89, health plan, account and licence numbers, vehicle and device identifiers, URLs, IP addresses, biometric identifiers and other unique codes.
+
+**Measured, not assumed.** `python -m medagent.evals deid` runs the sanitiser over 57 fictional notes with 142 annotated identifiers. It removes 48 of the 103 identifiers in the categories above that it claims to handle, and leaves 55, of which 34 are names. The other 39 identifiers are in categories without a rule. The rules were improved on the same notes, so real text can do worse. See the [de-identification benchmark guide](docs/guides/DEID_BENCHMARK_GUIDE.md). De-identified text is not anonymous, and none of this is a claim of HIPAA compliance.
+
+The FHIR parser and the MCP tools apply the same sanitiser to the text they export.
 
 Audit-path logs never carry clinical content or credentials: the audit engine is created with SQLAlchemy `hide_parameters=True`, audit persistence failures are logged as `audit_persist_failed` with only the session id, exception class, SQLAlchemy error code, and driver exception class (`safe_error_fields` in `src/medagent/agent/audit.py`), and the database URL is logged with its password masked and its query string (which can also carry credentials) removed.
 
@@ -2480,6 +2490,9 @@ HealthBench-style rubrics. It is a research benchmark, not a safety certificatio
   diagnosis counts the same whether it is harmless or fatal. `overall_confidence` is a gating score,
   not a probability: do not present it as the chance of being right. Reports contain case IDs, never
   diagnoses or clinical text. See `docs/guides/CALIBRATION_GUIDE.md`.
+- **De-identification recall.** `deid` measures §3.5 on annotated synthetic notes. Categories without
+  a rule are shown as "not covered" and are not part of recall. Reports carry offsets, not the leaked
+  text, unless `--show-text` is given. See `docs/guides/DEID_BENCHMARK_GUIDE.md`.
 - **Offline by default.** Grading and `--generate-offline` make no network calls and need no
   keys; the harness never calls an LLM itself.
 

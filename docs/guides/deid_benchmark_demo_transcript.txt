@@ -1,0 +1,50 @@
+# 57 fictional notes with 142 identifiers annotated by hand: how many get past the sanitiser?
+$ N=examples/deid/synthetic_notes.jsonl
+$ python -m medagent.evals deid $N | sed '/^Leaks in/,$d'
+De-identification recall
+
+examples/deid/synthetic_notes.jsonl: 57 notes
+
+category            spans  full  partial  missed                         recall
+name                   41     7        0      34  0.171 (95% CI 0.085 to 0.313)
+date                   31    18        2      11  0.581 (95% CI 0.408 to 0.736)
+phone                  15    10        0       5  0.667 (95% CI 0.417 to 0.848)
+fax                     2     2        0       0  1.000 (95% CI 0.342 to 1.000)
+email                   4     3        0       1  0.750 (95% CI 0.301 to 0.954)
+ssn                     4     3        0       1  0.750 (95% CI 0.301 to 0.954)
+mrn                     6     5        0       1  0.833 (95% CI 0.436 to 0.970)
+geographic              8     0        0       8                    not covered
+age_over_89             5     0        0       5                    not covered
+health_plan_id          3     1        0       2                    not covered
+account_number          3     0        0       3                    not covered
+license_number          4     0        0       4                    not covered
+vehicle_id              2     0        0       2                    not covered
+device_id               4     0        0       4                    not covered
+url                     3     0        0       3                    not covered
+ip_address              2     0        0       2                    not covered
+biometric_id            2     0        0       2                    not covered
+other_unique_id         3     0        0       3                    not covered
+COVERED CATEGORIES    103    48        2      53  0.466 (95% CI 0.373 to 0.562)
+ALL IDENTIFIERS       142    49        2      91  0.345 (95% CI 0.272 to 0.426)
+
+Recall = identifiers removed completely / identifiers annotated. A partial removal is a leak.
+Must-keep terms destroyed: 0 of 157
+Letters and digits removed outside identifiers: 38 of 4665 (0.8%)
+
+# where the leaks are: note, category and offsets, never the text
+$ python -m medagent.evals deid $N | grep -A4 '^Leaks in'
+Leaks in covered categories: 55
+  hdr-us-admission  name 24:47  missed
+  hdr-uk-clinic  mrn 97:106  missed
+  hdr-inline-mrn  name 3:22  missed
+  name-titles  name 48:61  missed
+--
+Leaks in not covered categories: 38
+  hdr-us-admission  geographic 179:227  missed
+  hdr-uk-clinic  geographic 107:142  missed
+  hdr-insurance  health_plan_id 23:36  missed
+  hdr-insurance  health_plan_id 58:70  missed
+# CI gate over the covered categories: exit 1 when recall falls or leaks rise
+$ python -m medagent.evals deid $N --min-recall 0.6 --max-leaks 55 > results/deid.txt; echo "exit $?"
+gate failed: recall 48/103 = 0.4660 is below --min-recall 0.6
+exit 1
