@@ -120,8 +120,8 @@ Every `/analyze` request is de-identified at INTAKE, before entity extraction, P
 Not detected, so callers must leave them out:
 
 - personal names without an honorific or a `Name:` label, including relatives, signatures and names in other scripts;
-- dates without a year in digits (`7/22`), `10/2019`, a month alone, holidays, and month names in other languages. The time of day after a date stays unless it is part of an ISO timestamp;
-- phone numbers without a label, unless they have a North American area code or a leading `+`; nine-digit SSNs without hyphens or a label; record numbers under another label; disguised email addresses;
+- dates without a year in digits (`7/22`), `10/2019`, `May 5` without a year, a month alone, holidays, and month names in other languages. In `3 March 2024` the day stays unless a word such as `on` or `born` comes before it, because it can be a result (`eGFR 25 March 2024`). The time of day after a date stays unless it is part of an ISO timestamp;
+- phone numbers without a label, unless they have a North American area code or a leading `+`; nine-digit SSNs without hyphens or a label; record numbers under another label, and letters after a hyphen in one (`MRN: 12345-HCTZ` can name an allergy); disguised email addresses;
 - every other HIPAA Safe Harbor category: addresses, towns and ZIP codes, ages over 89, health plan, account and licence numbers, vehicle and device identifiers, URLs, IP addresses, biometric identifiers and other unique codes.
 
 **Measured, not assumed.** `python -m medagent.evals deid` runs the sanitiser over 57 fictional notes with 142 annotated identifiers. It removes 48 of the 103 identifiers in the categories above that it claims to handle, and leaves 55, of which 34 are names. The other 39 identifiers are in categories without a rule. The rules were improved on the same notes, so real text can do worse. See the [de-identification benchmark guide](docs/guides/DEID_BENCHMARK_GUIDE.md). De-identified text is not anonymous, and none of this is a claim of HIPAA compliance.

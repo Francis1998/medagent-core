@@ -401,23 +401,30 @@ _BASE_RULES = tuple(
 )
 
 # --- Rules that add to them -------------------------------------------------------------
+# They act only on clear evidence. In doubt the text stays as the base rules leave it: a lost
+# dose, value or allergy is worse than a leak, and ``medagent.evals deid`` counts the leaks.
 # A number followed by one of these is a dose, a volume or a duration, never the end of a date
 # or phone number. Single letters and singular words count only where the next word settles it:
 # "March 14 L knee", "March 14 h/o", "March 14 CC:" and "March 14 day 3" do follow a date.
 _DOSE_UNIT = (
-    r"(?:%|y/o\b|cc\b|(?i:mg|mcg|µg|μg|ug|gm|grams?|kg|ml|mmol|meq|mmhg|iu|bpm|units|puffs?|drops"
-    r"|tabs?|tablets?|caps|capsules?|pills|patches|sprays|vials|doses|refills|lbs?|cm|mm|times"
+    r"(?:%|y/o\b|y\.[ \t]?o\b|cc\b|(?i:-?(?:year|month|week|day)s?-old"
+    r"|mg|mcg|µg|μg|ug|gm|grams?|kg|ml|mmol|meq|mmhg|iu|bpm|kcal|calories|units|puffs?|drops"
+    r"|tabs?|tablets?|caps|capsules?|pills?|patch(?:es)?|sprays?|vials?|doses?|refills?|tsp|tbsp"
+    r"|teaspoons?|tablespoons?|injections?|suppository|suppositories|lbs?|cm|mm|times|more"
     r"|mins?|minutes|hrs|hours|days|weeks|months|years|yrs|yo)\b"
     r"|g\b(?!-|[ \t]?tube)"
     r"|[Ll]\b(?=/min|[ \t]+(?:of|NS|LR|NC|D5W?|normal|saline|fluids?|bolus|IV|oxygen|O2)\b)"
     r"|(?:U|unit)\b(?=[ \t]+(?:of|[Pp]?RBCs?|FFP|platelets|packed|blood|insulin|regular|lispro"
     r"|aspart|glargine|NPH|SC|SQ|IV)\b))"
 )
+# Also as the start of a range: "5 to 10 mg", "5 - 10 mg".
 _NOT_A_DOSE = (
-    rf"(?![ \t]*(?:(?:to|or)[ \t]{{1,3}}\d{{1,4}}(?:\.\d{{1,3}})?[ \t]{{0,3}})?{_DOSE_UNIT})"
+    r"(?![ \t]*(?:(?:(?:to|or)[ \t]{1,3}|[-–—][ \t]{0,3})\d[\d.,]{0,8}[ \t]{0,3})?"
+    + _DOSE_UNIT
+    + ")"
 )
 # The number is complete: no further digit, decimal, range, ratio, blood pressure or percentage.
-_NUMBER_END = r"(?![\w%]|[/.,:–-]\d)" + _NOT_A_DOSE
+_NUMBER_END = r"(?![\w%+]|[/.,:–—-]\d)" + _NOT_A_DOSE
 _AT_NUMBER_END = re.compile(rf"(?=(?i:x|ext\.?)\d{{1,6}}(?!\w))|{_NUMBER_END}")
 
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
@@ -430,47 +437,46 @@ _MONTH_EXCEPT_MAY = (
 _MONTH = rf"(?:May\b|{_MONTH_EXCEPT_MAY})"
 _GAP = r"[ \t]{1,3}"
 # A day before a month name does not continue a decimal, a ratio, "34+5" or ">5".
-_DAY_FIRST = rf"(?<![\w.,/+<>=≤≥-])(?<!\d:)(?P<day>{_DAYS}){_GAP}(?:of{_GAP})?"
+_DAY_FIRST = rf"(?<![\w.,/+<>=≤≥–—-])(?<!\d:)(?P<day>{_DAYS}){_GAP}(?:of{_GAP})?"
 _DATE_RULES = tuple(
     re.compile(pattern)
     for pattern in (
         # The start of a range whose end is already removed: 1/28-2/3/2024.
         r"\b\d{1,2}/\d{1,2}[-–](?=\ue000)",
         # YYYY-MM-DD or YYYY/MM/DD next to a letter, and the FHIR dateTime format with its time.
-        r"(?<!\d)\d{4}(?P<sep>[-/])\d{2}(?P=sep)\d{2}(?!\d)"
+        rf"(?<!\d){_YEAR}(?P<sep>[-/])\d{{2}}(?P=sep)\d{{2}}(?!\d)"
         r"(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?",
         rf"(?<![\d.])\d{{1,2}}\.\d{{1,2}}\.{_YEAR}(?!\.?\d)",
         rf"(?i:\b\d{{1,2}}-{_MONTH}-(?:{_YEAR}|\d{{2}})\b)",
         # A day, a month name and a year, in any case.
         rf"(?i:\b{_MONTH}{_GAP}{_DAYS}(?:,|,?{_GAP}){_YEAR}){_NUMBER_END}",
-        rf"(?i:{_DAY_FIRST}{_MONTH},?{_GAP}{_YEAR}){_NUMBER_END}",
         # Without a full year the month must be capitalised, so that "may 5" and "MAR 14"
-        # (a medication record) stay. "2 May" alone stays too: "take 2 May repeat".
-        rf"{_DAY_FIRST}{_MONTH_EXCEPT_MAY}(?!\w)(?:{_GAP}['’]?\d{{2}}{_NUMBER_END})?",
-        rf"\b{_MONTH}{_GAP}{_DAYS}(?:,?{_GAP}['’]\d{{2}})?{_NUMBER_END}",
+        # (a medication record) stay. "May 5" and "2 May" alone stay too: "take 2 May repeat".
+        rf"(?i:{_DAY_FIRST})(?:(?i:{_MONTH},?{_GAP}{_YEAR}){_NUMBER_END}"
+        rf"|{_MONTH_EXCEPT_MAY}(?!\w)(?:{_GAP}['’]?\d{{2}}{_NUMBER_END})?)",
+        rf"\b(?:{_MONTH_EXCEPT_MAY}{_GAP}{_DAYS}|May{_GAP}\d{{1,2}}(?:st|nd|rd|th))"
+        rf"(?:,?{_GAP}['’]\d{{2}})?{_NUMBER_END}",
         rf"(?<![\w.,/-])\d{{1,2}}(?:st|nd|rd|th){_GAP}(?:of{_GAP})?May\b",
         rf"\b{_MONTH},?{_GAP}(?:of{_GAP})?{_YEAR}{_NUMBER_END}",
     )
 )
-# Between one of these words and a month name with a number after it, a whole number is the
-# value of the word, not the day: "INR 2 March 14", "stage 3 June 2020", "dose 2 March 14".
-_TAKES_A_NUMBER = frozenset(
-    "inr k na cl co2 hco3 bun cr creatinine glucose wbc hgb hb hct plt platelets ast alt alp tsh"
-    " t3 t4 ft4 a1c hba1c crp esr bnp troponin lactate potassium sodium calcium ca mg magnesium"
-    " phos phosphate albumin bilirubin ldl hdl ph bmi hr rr gcs apgar ecog kps nyha asa mmse moca"
-    " phq-9 gad-7 nihss fev1 peep pain level value score stage grade class type ckd para gravida"
-    " day week month cycle dose visit times size weight height age aged".split()
+# A bare number before a month name is a day only after one of these, or after another date.
+# Otherwise it can be a value: "INR 2 March 14", "eGFR 25 March 2024", "stage 3 June 2020".
+_DAY_CUE = re.compile(
+    r"(?:^|\n|[;(\[]|\b(?:on|since|until|till|before|after|dated?|born|dob|d\.o\.b|the|seen"
+    r"|admitted|discharged)\b\.?[ \t]*[:,]?)[ \t]*$",
+    re.IGNORECASE,
 )
-_WORD_BEFORE = re.compile(r"([^\W\d_][\w-]*)[ \t]*[:=]?[ \t]*$")
-_NUMBER_AFTER = re.compile(r",?[ \t]{1,3}\d")
+_BETWEEN_DATES = re.compile(r"[ \t]*(?:to|and|or|until|till|[-–—,;/&])[ \t]*")
 
-# An MRN may mix letters, digits and hyphens. A "medical record number" label counts as MRN.
-# The label must end before a value that starts with a letter: "mRNA-1273" is a vaccine.
+# An MRN may have hyphens between digits and start with one or two letters. A "medical record
+# number" label counts as MRN. Letters after a hyphen are not part of it, because they can be an
+# allergy that must be screened: "MRN: 12345-HCTZ (rash)", "MRN: 12345-5-FU". So are codes with
+# few digits ("MRN: B12 allergy") and "mRNA-1273".
 _MRN_CODE = re.compile(
-    r"\b(?:MRN|medical[ \t]+record[ \t]+(?:number|no\b\.?))"
-    r"(?:(?=\d)|[ \t]*[:#][ \t]*(?=[A-Z-]{0,20}\d)|[ \t]+(?=(?:[A-Z-]{0,20}\d){3}))"
-    r"(?!mRNA\b)[A-Z\d]{1,40}(?:-(?:(?=[A-Z]{0,20}\d)[A-Z\d]{1,40}|[A-Z]{1,2}\b|(?-i:[A-Z]{1,6})\b)){0,8}"
-    r"(?!\w|/\d)",
+    r"\b(?:MRN|medical[ \t]+record[ \t]+(?:number|no\b\.?))(?:(?=\d)|[ \t]*[:#][ \t]*|[ \t]+)"
+    r"(?:[A-Z]{1,2}-?(?=(?:-?\d){4})|(?=(?:-?\d){3}))\d{1,40}(?:-\d{2,40}(?!\d|-?[A-Z])){0,8}"
+    r"(?!\w|/\d)" + _NOT_A_DOSE,
     re.IGNORECASE,
 )
 # Without hyphens only after a label: "138 24 1250" can be a row of lab values.
@@ -482,8 +488,8 @@ _SSN_LABELLED = re.compile(
 
 _US_PHONE_EXTENSION = re.compile(_US_PHONE + r"(?i:x|ext\.?)\d{1,6}(?!\w)")
 _EXTENSION = re.compile(
-    r"(?<=\ue003)(?i:x\d{1,6}|,?[ \t]{0,3}(?:ext(?:ension)?\.?[ \t]{0,3}\d{1,6}|x\d{2,6}))(?!\w)"
-    + _NOT_A_DOSE
+    r"(?<=\ue003)(?i:x\d{1,6}|,?[ \t]{0,3}(?:ext(?:ension)?\.?[ \t]{0,3}\d{1,6}|x\d{3,6}))"
+    r"(?![\w+/])" + _NOT_A_DOSE
 )
 _DIGIT_GROUPS = r"(?:[-. \t]?(?:\(\d{1,5}\)|\d+)){0,8}"
 _PHONE_INTERNATIONAL = re.compile(
@@ -491,9 +497,7 @@ _PHONE_INTERNATIONAL = re.compile(
     rf"(?P<number>{_DIGIT_GROUPS})"
 )
 # The country code in front of digits that the North American rule removed: "+49 (0)".
-_COUNTRY_CODE = re.compile(
-    r"(?<![\w+])\+\d{1,3}(?:[-. \t]\(?\d{1,4}\)?|\(\d{1,4}\)){0,2}[-. \t]?(?=\ue003)"
-)
+_COUNTRY_CODE = re.compile(r"(?<![\w+])\+\d{1,3}[-. \t]?\(\d{1,4}\)[-. \t]?(?=\ue003)")
 # Digits after the country code (fewest, most), so that a following age or value stays.
 _NATIONAL_DIGITS = {
     "1": (10, 10), "7": (10, 10), "31": (9, 9), "33": (9, 9), "34": (9, 9), "41": (9, 9),
@@ -501,6 +505,15 @@ _NATIONAL_DIGITS = {
     "61": (9, 9), "65": (8, 8), "81": (9, 10), "82": (8, 10), "86": (10, 11), "91": (10, 10),
 }  # fmt: skip
 _MAX_PHONE_DIGITS = 15
+# A group of this many digits is the last one of a number.
+_LONG_GROUP = 6
+_AGE_AFTER = re.compile(
+    r",?[ \t]?-?[ \t]?(?i:m|f|male|female|man|woman|boy|girl|y\.?[ \t]?o|y/o|yo|yrs?|years?)\b"
+)
+# Fluid balances and other rows of values: "+30 1200 1500 1600 mL".
+_REST_OF_ROW = re.compile(
+    r"(?:[ \t]+[+-]?\d[\d.,]{0,8}){1,20}[ \t]*(?i:ml|cc|l|mg|mcg|g|kg|mmol|meq|units|mmhg|bpm)\b"
+)
 _PHONE_LABELLED = re.compile(
     r"\b(?i:tel(?:ephone)?|phone|mobile|fax)\b\.?(?:[ \t]+(?i:no\b\.?|number\b))?"
     rf"[ \t]*(?:[:#][ \t]*)?(?P<number>(?:\(\d{{1,5}}\)|\d+){_DIGIT_GROUPS})"
@@ -604,14 +617,16 @@ def _name_spans(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]
 
 
 def _date_spans(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
-    """Yield dates, except those whose day is the value of the word before it."""
+    """Yield dates; a bare day before a month name needs a cue (see ``_DAY_CUE``)."""
+    last_end = -1
     for match in pattern.finditer(text):
         day = match.groupdict().get("day")
-        numbered = match.group(0)[-1].isdigit() or _NUMBER_AFTER.match(text, match.end())
-        if day and day[-1].isdigit() and numbered:
-            word = _WORD_BEFORE.search(text[max(0, match.start() - 24) : match.start()])
-            if word and word.group(1).lower() in _TAKES_A_NUMBER:
+        if day and day[-1].isdigit():
+            start = match.start()
+            joined = last_end >= 0 and _BETWEEN_DATES.fullmatch(text, last_end, start)
+            if not (joined or _DAY_CUE.search(text[max(0, start - 24) : start])):
                 continue
+        last_end = match.end()
         yield match.span()
 
 
@@ -619,7 +634,7 @@ def _number_ends(match: re.Match[str]) -> list[tuple[int, int, int]]:
     """Return (digits so far, group length, offset) for each digit group that can be the last.
 
     A trunk prefix in parentheses, as in ``+44 (0)20``, is not counted. The group length is 0
-    for a group after which the number cannot end.
+    for a group after which the number cannot end, and for a following age ("78 M").
     """
     ends = []
     total = 0
@@ -627,37 +642,55 @@ def _number_ends(match: re.Match[str]) -> list[tuple[int, int, int]]:
         digits = group.group(1) or group.group(0)
         total += len(digits) if group.group(0) != "(0)" else 0
         end = match.start("number") + group.end()
-        ends.append((total, len(digits) if _AT_NUMBER_END.match(match.string, end) else 0, end))
+        age = len(digits) <= 3 and int(digits) <= 120 and _AGE_AFTER.match(match.string, end)
+        last = _AT_NUMBER_END.match(match.string, end) and not age
+        ends.append((total, len(digits) if last else 0, end))
     return ends
+
+
+def _last_end(ends: list[tuple[int, int, int]], fewest: int, most: int) -> int | None:
+    """Return the offset of the best end with ``fewest`` to ``most`` digits, if there is one."""
+    best = None
+    for total, length, end in ends:
+        if length and fewest <= total <= most:
+            best = end
+            if length >= _LONG_GROUP:
+                break
+    return best
 
 
 def _international_spans(text: str) -> Iterator[tuple[int, int]]:
     for match in _PHONE_INTERNATIONAL.finditer(text):
-        country = match.group("country")
+        country, number = match.group("country"), match.group("number")
         fewest, most = _NATIONAL_DIGITS.get(country, (7, 13 - len(country)))
-        ends = [(total, end) for total, length, end in _number_ends(match) if length]
-        fitting = [end for total, end in ends if fewest <= total <= most]
-        # A number that is longer than its country allows is still not clinical content.
-        longer = [end for total, end in ends if most < total <= _MAX_PHONE_DIGITS - len(country)]
-        if fitting or longer:
-            yield match.start(), fitting[-1] if fitting else longer[0]
+        end = _last_end(_number_ends(match), fewest, most)
+        if end is None:
+            continue
+        # "+1200 1500" is a fluid balance, not +1 200 1500.
+        attached = len(re.match(r"\d*", number).group(0))  # type: ignore[union-attr]
+        known = country in _NATIONAL_DIGITS and country != "1"
+        if 0 < attached < fewest and not known:
+            continue
+        if country not in _NATIONAL_DIGITS and _REST_OF_ROW.match(text, end):
+            continue
+        yield match.start(), end
 
 
 def _labelled_phone_spans(text: str) -> Iterator[tuple[int, int]]:
     for match in _PHONE_LABELLED.finditer(text):
-        groups = _number_ends(match)
+        ends = _number_ends(match)
         number = match.group("number").lstrip("(")
         lengths = [len(group) for group in re.findall(r"\d+", number)]
         most = 11 if number[0] == "0" and number[:2] != "00" else _MAX_PHONE_DIGITS
-        fitting = [end for total, length, end in groups if length and 7 <= total <= most]
+        end = _last_end(ends, 7, most)
         if number[0] != "0":
             for shape in _US_GROUPS:
                 last = len(shape) - 1
-                if tuple(lengths[: last + 1]) == shape and groups[last][1]:
-                    fitting = [groups[last][2]]
+                if tuple(lengths[: last + 1]) == shape and ends[last][1]:
+                    end = ends[last][2]
                     break
-        if fitting:
-            yield match.start("number"), fitting[-1]
+        if end is not None:
+            yield match.start("number"), end
 
 
 def _base_redaction(text: str) -> _Redaction:

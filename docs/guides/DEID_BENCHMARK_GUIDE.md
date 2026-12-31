@@ -107,12 +107,15 @@ In categories that are covered (55 leaks in the shipped notes):
 | Names without a title or a `Name:` label (34 of 41) | `Rosalind Achterberg`, `jerome castellano`, `王小明`, signatures, relatives | There is no name detector. Only `Mr`, `Mrs`, `Ms`, `Miss`, `Mx`, `Dr`, `Prof` and `Name:` start a name |
 | Day and month without a year | `7/22` | Looks like a strength of `4/5` or half a tablet |
 | Month and year in digits | `10/2019` | Looks like a dilution such as `1/2000` |
+| `May 5` or `2 May` without a year | Not in the notes | `May 5 - 10 mg be given` is an order |
+| The day in `3 March 2024`, unless a word such as `on`, `since` or `born` comes before it | Not in the notes | In `eGFR 25 March 2024` the number is a result. The month and year are removed |
 | A month alone, and holidays | `in May`, `Christmas Eve` | `may` is a common verb; there is no holiday list |
 | Dates in other languages | `3. März 2024`, `12 de octubre de 1966`, `2024年3月5日` | Only English month names are known |
 | The time after a date | ` 03:41` in `2024-05-06 03:41` | The date is removed. The time is annotated as part of the timestamp, so this counts as partial |
 | Phone numbers without a label, unless North American with an area code or starting with `+` | `555-0118`, `2125550187`, `06 39 98 14 27` | Looks like a dose range or a count |
 | Nine digits split by spaces, without an SSN label | `987 65 4321` | Looks like a row of lab values |
 | Record numbers under another label | `Hospital No: RX0091827` | Only `MRN`, `MR` and `medical record number` are known |
+| Letters after a hyphen in a record number | Not in the notes | `MRN: 12345-HCTZ (rash)` can name an allergy, which must be screened |
 | Disguised email addresses | `castellano (at) example (dot) com` | Only `user@domain` is known |
 
 In categories that are not covered (38 leaks): addresses, towns and ZIP codes, ages over 89, health
@@ -120,6 +123,9 @@ plan numbers, account numbers, licence numbers, vehicle identifiers, device seri
 addresses, biometric identifiers and any other unique code.
 
 ## What the benchmark already fixed
+
+The rules are cautious on purpose. A lost dose, result or allergy can hide a safety warning, so in
+doubt the text stays and the benchmark counts a leak.
 
 The first run found formats that were clearly meant to be covered. They were fixed in the same
 change, each with a regression test. The notes and their annotations were written and committed
@@ -247,10 +253,8 @@ The recorded commands in the GIF are in `scripts/deid_benchmark_demo.sh`, and th
 - Only `sanitise_clinical_text` is measured. For FHIR input, medagent-core also removes the
   Patient's name, birth date, identifiers, telecom and address as fields. That step is not measured.
 - Removing dates also removes clinical timing, such as when a symptom started.
-- A whole number before a month name can be a day or a value. After a common lab name or a word such
-  as `stage`, `score` or `dose` it is kept when another number follows the month: `INR 2 March 14`
-  keeps the `2`, and so `last INR 3 March 2024` keeps the `3`. Otherwise it is removed as the day:
-  `INR was 2 March 14` loses the `2`.
+- The rules for dates and phone numbers read the words around a number, so unusual wording can still
+  lose a clinical value or keep an identifier. The must-keep terms cover only what the notes contain.
 - Weekdays, jobs, hospital names and rare diagnoses are not annotated. They can identify a person in
   combination.
 
