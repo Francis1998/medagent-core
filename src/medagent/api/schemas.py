@@ -15,6 +15,7 @@ from medagent.models import (
     DrugInteractionWarning,
     FHIRPatientContext,
     Medication,
+    UncheckedDrugPair,
 )
 
 
@@ -57,6 +58,13 @@ class DrugInteractionResponse(BaseModel):
     medications_checked: list[str]
     interactions_found: int
     warnings: list[DrugInteractionWarning]
+    unchecked_pairs: list[UncheckedDrugPair] = Field(
+        default_factory=list,
+        description=(
+            "Pairs that could not be checked, so nothing is known about them; "
+            "empty when every pair was checked"
+        ),
+    )
     disclaimer: str
     generated_at: datetime = Field(default_factory=datetime.utcnow)
 

@@ -67,8 +67,7 @@ only, released 2026-11-24). This opt-in vendor option is bound by these rules
   the router falls back to the next provider.
 - **No web search, no tools.** When the model uses web search, the configuration searches a
   dedicated index of medical sources; medagent never sends tools, so that search never runs.
-  Evidence comes only from medagent's own retrieval (PubMed, RxNorm/OpenFDA with dual-source
-  validation (§3.7), the local knowledge base), which is deterministic, source-attributed and
+  Evidence comes only from medagent's own retrieval (PubMed and the local knowledge base), which is deterministic, source-attributed and
   recorded in the audit trail. Vendor search results would be neither reproducible nor visible to
   those checks, and the system prompt above forbids browsing anyway.
 - **No stored response state.** Requests set `store: false`, so the Responses API does not keep
@@ -97,6 +96,7 @@ An answer can pass this scan and still be incomplete. The router therefore also 
 The agent automatically enters `ESCALATE` state (never completing to `OUTPUT`) when:
 - Overall confidence < 0.6 (configurable via `AGENT_CONFIDENCE_THRESHOLD`)
 - Contradictory evidence is detected across top hypotheses
+- At least one medication pair could not be checked for interactions (§3.7)
 - Any LLM adapter fails and the reasoning engine falls back to heuristics
 
 Overall confidence is calibrated from the hypotheses' Bayesian scores (`src/medagent/reasoning/bayesian.py`), in which an evidence item moves its hypothesis only in its labelled direction: `evidence_against` can never raise a score and `evidence_for` can never lower it, and a strength at or below the neutral 0.5 adds no weight.
@@ -104,7 +104,7 @@ Overall confidence is calibrated from the hypotheses' Bayesian scores (`src/meda
 Escalated runs produce a response with `escalated: true` and `recommended_next_steps` that direct users to consult a clinician.
 
 ### 3.5 PII De-identification
-Every `/analyze` request is de-identified at INTAKE, before entity extraction, PubMed/RxNorm/OpenFDA retrieval, any LLM call, the response and the audit record (`deidentify_query` in `src/medagent/safety/deidentify.py`). Exactly this is removed:
+Every `/analyze` request is de-identified at INTAKE, before entity extraction, PubMed retrieval, any LLM call, the response and the audit record (`deidentify_query` in `src/medagent/safety/deidentify.py`). Exactly this is removed:
 
 - **Narrative fields:** the query, chief complaint, clinical notes, diagnoses and allergies pass through `sanitise_clinical_text` (`src/medagent/extraction/fhir_parser.py`), which redacts:
   - dates (`MM/DD/YYYY`, ISO-8601 `YYYY-MM-DD`, which is the FHIR `birthDate` format, and `DD-Mon-YYYY`);
@@ -126,15 +126,22 @@ Application logs carry safe metadata only (`exception_fields` in `src/medagent/l
 - the LLM adapters, whose `LLMAdapterError` messages name only the exception class (or, for a Responses API reply without a usable answer, its documented status, error code or incomplete reason, with any other value reported as `unknown`);
 - the output validator, which logs only the matched rule and whose error message does not repeat model output, plus the router and the reasoning engine;
 - scope checks, which log only the matched rule and never query text;
-- the PubMed, RxNorm/OpenFDA and local-KB retrieval paths, including interactions suppressed for lack of a second source, which log only the source names.
+- the PubMed and local-KB retrieval paths and the drug interaction check, which logs only how many pairs it could not check.
 
 ### 3.6 Scope Enforcement
 The `ScopeEnforcer` (`src/medagent/safety/scope_enforcer.py`) rejects queries requesting internet access, code execution, or clearly non-clinical topics. `POST /analyze` returns HTTP 400 for such a query before the agent state machine starts, so no LLM call, retrieval or audit record follows; the scope check logs only the matched rule. For direct (library) callers, the state machine's own INTAKE check turns a violation into an escalated `ERROR` result.
 
 ### 3.7 Drug Interaction Dual-Source Validation
-Drug interaction warnings are **only surfaced** when confirmed by at least 2 independent data sources (RxNorm + OpenFDA). This is enforced at the `DrugInteractionWarning` model level via a Pydantic validator — it is impossible to construct a `validated=True` warning with fewer than 2 sources.
+On the HTTP path, a drug interaction warning needs at least 2 independent data sources. The `DrugInteractionWarning` model enforces this with a Pydantic validator, so a warning with fewer sources cannot be constructed.
 
-A validated warning's severity is the most severe rating among the pair's source records (`src/medagent/retrieval/drug_interaction.py`), so an unrated record never masks a rated one; it is `UNKNOWN` only when no record is rated. RxNav ratings map as follows: `high` (ONCHigh, an expert-panel list of high-priority interactions) → `HIGH`; `N/A` (DrugBank, which carries no severity) → `UNKNOWN`; `minor`/`moderate`/`major` → `LOW`/`MODERATE`/`HIGH`; `contraindicated` → `CRITICAL`; any other value → `MODERATE`. An OpenFDA label mention confirms a pair but does not rate it.
+**No pair can be checked at present.** The two sources were NLM's RxNav interaction API and OpenFDA label text. NLM [discontinued its API on January 2, 2024](https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html), and OpenFDA alone can neither confirm an interaction nor rule one out. Neither service is called any more.
+
+**A pair that could not be checked is never reported as free of interactions.** Until another source is added:
+
+- `POST /drug-interactions` returns HTTP 502 for every list with two or more different medications. A response that does carry warnings names the pairs it could not check in `unchecked_pairs`.
+- `POST /analyze` ends in `ESCALATE` (§3.4) for every such patient, and `uncertainty_flags` states how many pairs were not checked. If a later stage fails, the `ERROR` result and its audit record keep that flag and any warnings.
+
+Names that differ only in case or spacing count as one medication, unless their RxNorm codes differ. The offline interaction rules (MCP tool `check_drug_interactions`, CDS Hooks) never used these services and are not affected.
 
 ### 3.8 Hard Timeouts
 | Stage | Timeout |

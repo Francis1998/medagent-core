@@ -92,7 +92,6 @@ class Settings(BaseSettings):
     # --- External APIs ---
     pubmed_api_key: str = Field(default="")
     pubmed_email: str = Field(default="medagent@example.com")
-    openfda_api_key: str = Field(default="")
 
     # --- Database ---
     database_url: str = Field(default="sqlite+aiosqlite:///./data/audit.db")

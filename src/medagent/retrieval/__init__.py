@@ -1,4 +1,4 @@
-"""Retrieval module — PubMed, DrugBank/OpenFDA, and local knowledge base."""
+"""Retrieval module — PubMed, drug interactions, and local knowledge base."""
 
 from medagent.retrieval.drug_interaction import DrugInteractionClient
 from medagent.retrieval.local_kb import LocalKnowledgeBase, build_sample_index

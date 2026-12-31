@@ -128,7 +128,7 @@ a medication on another.
 must leave an audit trail either way.
 
 **Step 1: start the API in one terminal.** To see the fail-safe path, leave every `*_API_KEY`
-unset. Knowledge retrieval still queries PubMed, RxNorm and OpenFDA when the network is available.
+unset. Knowledge retrieval still queries PubMed when the network is available.
 
 ```bash
 uvicorn medagent.api.main:app --port 8000    # terminal 1: keeps running in the foreground
@@ -166,10 +166,12 @@ curl -s -X POST localhost:8000/analyze -H 'Content-Type: application/json' -d '{
 ```
 
 Without an LLM key, no hypothesis can be generated, so the state machine escalates instead of
-answering:
+answering. The second flag appears because the RxNorm interaction API
+[no longer exists](../../SAFETY.md#37-drug-interaction-dual-source-validation), so nobody checked
+aspirin with metoprolol:
 
 ```json
-{"state_reached":"ESCALATE","escalated":true,"overall_confidence":0.0,"uncertainty_flags":["No hypotheses generated — human review required"]}
+{"state_reached":"ESCALATE","escalated":true,"overall_confidence":0.0,"uncertainty_flags":["No hypotheses generated — human review required","Drug interaction check incomplete: 1 of 1 medication pairs could not be checked (no interaction source is available) — human review required"]}
 ```
 
 **Step 3: inspect the durable audit record** written for the run (`DATABASE_URL` defaults to
@@ -190,7 +192,8 @@ d0f298af-4959-40fc-be9a-5ca4159a3c0e  ESCALATE       1          0.0
 the current default models). Restart the API, because settings and provider keys are read at
 startup, then repeat step 2. The response then carries ranked hypotheses, an
 evidence chain and the mandatory disclaimer. It reaches `OUTPUT` only when overall confidence is at
-least 0.6 and the evidence is not contradictory; otherwise it escalates.
+least 0.6, the evidence is not contradictory and every medication pair was checked for
+interactions; otherwise it escalates.
 
 **What this demonstrates:**
 - The explicit state machine never fabricates an answer: `ESCALATE` is a first-class outcome.
@@ -233,15 +236,15 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{
 ```
 
 The 104 entries are a catalog, not 104 offline checks. The 8 `platform` entries are documented
-constraints of the agent, and some run only on the HTTP path: dual-source drug validation, for
-example, queries RxNorm and OpenFDA. The other 96 are the deterministic checks that run offline over
+constraints of the agent, and some apply only to the HTTP path, such as dual-source drug
+validation. The other 96 are the deterministic checks that run offline over
 MCP: 7 patient-context and 6 medication-list screening checks plus 83 interaction rules.
 
 **Step 3: attach the evidence.** Run the suites that enforce these controls and cite the
 corresponding [SAFETY.md](../../SAFETY.md) sections. The suites cover:
 - the MCP tools and safety library: `tests/unit/mcp`, `tests/unit/safety`;
 - the ESCALATE gate and audit log: `tests/unit/agent`;
-- dual-source drug validation: `tests/unit/retrieval`.
+- dual-source drug validation: `tests/unit/test_models.py`, `tests/unit/api`.
 
 ```bash
 pytest tests/unit/mcp tests/unit/safety tests/unit/agent tests/unit/retrieval -q

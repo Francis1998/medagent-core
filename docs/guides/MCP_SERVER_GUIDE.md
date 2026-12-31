@@ -38,7 +38,7 @@ them give the agent a deterministic way to *check a medication regimen* before i
 medagent already has that layer (allergy, pregnancy, renal/hepatic dosing, Beers, QT, serotonergic
 and anticholinergic burden, boxed warnings and 80+ pairwise interaction rules), but it was only
 reachable through medagent's own HTTP API, where `/analyze` needs LLM keys and `/drug-interactions`
-calls RxNorm/OpenFDA over the network.
+called RxNorm/OpenFDA over the network.
 
 **Gap closed:** an agent can now pull a patient's FHIR R4 Bundle from any FHIR source, normalise and
 de-identify it with `parse_fhir_bundle`, and run `screen_medications` on the result — offline,
@@ -322,8 +322,9 @@ Argument: `medications`, 2–100 items in the same shapes as above. Output: `med
 }}
 ```
 
-The HTTP endpoint `POST /drug-interactions` is a different, network-backed path (RxNorm + OpenFDA
-with dual-source validation, SAFETY.md §3.7). The MCP tool never touches the network.
+The HTTP endpoint `POST /drug-interactions` does not use these rules. Its source, RxNorm's
+interaction API, was discontinued, so it currently reports every pair as not checked (SAFETY.md
+§3.7). The MCP tool never touches the network.
 
 ### `parse_fhir_bundle`
 

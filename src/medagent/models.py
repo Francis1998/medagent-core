@@ -211,6 +211,13 @@ class DrugInteractionWarning(BaseModel, frozen=True):
         return v
 
 
+class UncheckedDrugPair(BaseModel, frozen=True):
+    """A medication pair that could not be checked for interactions."""
+
+    drug_a: str
+    drug_b: str
+
+
 class AllergyConflict(BaseModel, frozen=True):
     """A conflict between a prescribed medication and a documented allergy."""
 

@@ -321,7 +321,9 @@ async def test_retrieval_errors_log_only_metadata(rendered_logs: io.StringIO) ->
     medications = [Medication(name="warfarin"), Medication(name="amiodarone")]
 
     assert await retrieval._safe_pubmed(["Chest Pain"]) == []
-    assert await retrieval._safe_interactions(medications) == []
+    warnings, incomplete = await retrieval._safe_interactions(medications)
+    assert warnings == []
+    assert str(incomplete).startswith("1 of 1 medication pairs could not be checked")
     assert await retrieval._safe_local_kb([]) == []
 
     for event in ("pubmed_retrieval_error", "drug_interaction_error", "local_kb_error"):
@@ -345,20 +347,17 @@ class _ExplodingSession:
 
 
 @pytest.mark.asyncio()
-async def test_drug_interaction_client_errors_log_only_metadata(
-    rendered_logs: io.StringIO, monkeypatch: pytest.MonkeyPatch
+async def test_unchecked_interactions_are_reported_without_medication_names(
+    rendered_logs: io.StringIO,
 ) -> None:
     client = drug_interaction.DrugInteractionClient()
-    monkeypatch.setattr(drug_interaction.aiohttp, "ClientSession", _ExplodingSession)
+    medications = [Medication(name=f"warfarin ({CANARY})"), Medication(name="amiodarone")]
 
-    assert await client._query_rxnorm("warfarin", "amiodarone") is None
-    assert await client._query_openfda("warfarin", "amiodarone") is None
-    monkeypatch.setattr(client, "_check_pair", AsyncMock(side_effect=RuntimeError(CANARY)))
-    medications = [Medication(name="warfarin"), Medication(name="amiodarone")]
-    assert await client.check_interactions(medications) == []
+    with pytest.raises(drug_interaction.InteractionCheckIncompleteError) as unchecked:
+        await client.check_interactions(medications)
 
-    for event in ("rxnorm_query_failed", "openfda_query_failed", "interaction_check_error"):
-        assert_logged_without_canary(rendered_logs, event)
+    assert CANARY not in str(unchecked.value)
+    assert_logged_without_canary(rendered_logs, "interaction_check_incomplete")
 
 
 @pytest.mark.asyncio()
@@ -403,23 +402,6 @@ def test_exception_fields_keep_http_status_from_common_clients() -> None:
         "status_code": 429,
     }
     assert exception_fields(httpx_error) == {"error_type": "HTTPStatusError", "status_code": 503}
-
-
-@pytest.mark.asyncio()
-async def test_single_source_interactions_are_suppressed_without_logging_names(
-    rendered_logs: io.StringIO, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client = drug_interaction.DrugInteractionClient()
-    monkeypatch.setattr(client, "_query_rxnorm", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        client,
-        "_query_openfda",
-        AsyncMock(return_value=[{"description": "bleeding risk", "severity": "MODERATE"}]),
-    )
-    medications = [Medication(name=f"warfarin ({CANARY})"), Medication(name="amiodarone")]
-
-    assert await client.check_interactions(medications) == []
-    assert_logged_without_canary(rendered_logs, "interaction_suppressed_insufficient_sources")
 
 
 def test_validator_never_logs_or_repeats_matched_model_output(rendered_logs: io.StringIO) -> None:

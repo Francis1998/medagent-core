@@ -256,7 +256,6 @@ included) and Gemini's own finish reason (`max_tokens` when the budget cut the a
 |---|---|---|
 | `PUBMED_API_KEY` | Optional | NCBI API key (raises rate limit from 3 to 10 req/s) |
 | `PUBMED_EMAIL` | Optional | Required by NCBI ToS for unauthenticated requests |
-| `OPENFDA_API_KEY` | Optional | OpenFDA API key (extends rate limits) |
 
 ## Database
 
