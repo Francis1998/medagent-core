@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -379,3 +382,60 @@ def test_debug_logging_never_contains_prompt_or_answer_text(
     assert code == 0
     captured = capfd.readouterr()
     assert CANARY not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    ("dataset", "responses", "options"),
+    [
+        ("report.json", "answers.jsonl", ["run", "--output", "report"]),
+        ("cases.jsonl", "report.md", ["run", "--output", "report"]),
+        (
+            "cases.jsonl",
+            "report.medagent-offline.responses.jsonl",
+            ["run", "--output", "report", "--generate-offline"],
+        ),
+        ("cases.jsonl", None, ["generate", "--output", "link.jsonl"]),
+    ],
+)
+def test_outputs_never_overwrite_an_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dataset: str,
+    responses: str | None,
+    options: list[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    inputs = {dataset: Path(DATASET).read_bytes()}
+    args = [*options, "--dataset", dataset]
+    if responses:
+        inputs[responses] = (SAMPLE / "responses_careful.jsonl").read_bytes()
+        args += ["--responses", f"careful={responses}"]
+    for name, content in inputs.items():
+        Path(name).write_bytes(content)
+    Path("link.jsonl").symlink_to(dataset)
+    assert main(args) == 2
+    output = capsys.readouterr()
+    assert not output.out and "would overwrite the input" in output.err
+    assert {name: Path(name).read_bytes() for name in inputs} == inputs
+    assert not Path("report.json").exists() or dataset == "report.json"
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (["validate", "--dataset", DATASET], 0),
+        (["generate", "--dataset", DATASET, "--output", os.devnull], 2),
+    ],
+)
+def test_only_commands_that_need_the_configuration_check_it(args: list[str], code: int) -> None:
+    completed = subprocess.run(
+        [sys.executable, "-m", "medagent.evals", *args],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "API_PORT": CANARY},
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == code
+    assert completed.stderr == ("error: invalid configuration: API_PORT\n" if code else "")

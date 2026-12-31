@@ -489,6 +489,7 @@ flowchart LR
     scoring --> report["report.py<br/>results/*.json + *.md"]
     report --> compare["compare.py<br/>two runs, paired by prompt ID"]
     report --> worst["worst_at_k.py<br/>repeated runs, expected lowest score"]
+    analyze["saved POST /analyze responses<br/>+ reference diagnosis"] --> calibration["calibration.py<br/>confidence vs accuracy<br/>effect of AGENT_CONFIDENCE_THRESHOLD"]
 ```
 
 Generation reuses the real state machine (INTAKE de-identification and scope checks, SAFETY_CHECK

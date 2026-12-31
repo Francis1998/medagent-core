@@ -18,6 +18,8 @@ Submodules:
 * :mod:`medagent.evals.report` — JSON + Markdown reports.
 * :mod:`medagent.evals.compare` — paired regression checks on saved JSON reports.
 * :mod:`medagent.evals.worst_at_k` — score consistency across repeated runs (saved reports).
+* :mod:`medagent.evals.calibration` — stated confidence against accuracy, and the effect of the
+  escalation threshold, from saved ``/analyze`` results.
 * :mod:`medagent.evals.cli` — ``python -m medagent.evals`` entry point.
 
 RESEARCH USE ONLY. A rubric score is a benchmark signal, not evidence that an

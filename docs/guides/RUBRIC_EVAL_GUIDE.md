@@ -251,6 +251,7 @@ never prompt or answer text.
 | `run --dataset PATH [options]` | Grade recorded and/or generated answers, print a summary, write the reports |
 | `compare --baseline LABEL=PATH --candidate LABEL=PATH [--json] [--fail-on-regression]` | [Pair saved JSON reports by prompt ID](RUBRIC_COMPARE_GUIDE.md), without regrading |
 | `worst-at-k REPORT REPORT ... [--label NAME] [--format text\|json\|markdown] [--min-worst-at-k K=SCORE]` | [Measure consistency across repeated runs](WORST_AT_K_GUIDE.md) from their saved JSON reports |
+| `calibration PREDICTIONS [--format text\|json\|markdown] [--svg PATH] [--max-ece X] [--max-selective-risk X]` | [Compare stated confidence with accuracy](CALIBRATION_GUIDE.md) in saved `/analyze` results |
 
 `run` options:
 
@@ -266,7 +267,8 @@ never prompt or answer text.
 | `--fail-under SCORE` | off | 0-1; exit 1 when any configuration scores below it or has no score |
 
 Exit codes: `0` success; `1` a score or regression gate failed; `2` invalid arguments,
-input files or an unwritable output (`error: <file>:<line>: <field>: <problem>` on stderr).
+input files or medagent configuration, an unwritable output, or an output path that is one of the
+input files (`error: <file>:<line>: <field>: <problem>` on stderr).
 
 ## Reports
 

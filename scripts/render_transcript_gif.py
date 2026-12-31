@@ -189,6 +189,7 @@ def render(args: argparse.Namespace) -> None:
         type_steps=args.type_steps,
         line_ms=args.line_ms,
         final_hold_ms=args.final_hold_ms,
+        fixed_palette=args.fixed_palette,
     )
     print(f"wrote {output} ({output.stat().st_size} bytes, {frame_count} frames)")
 
@@ -204,6 +205,7 @@ def main() -> None:
     parser.add_argument("--type-steps", type=int, default=12)
     parser.add_argument("--line-ms", type=int, default=90)
     parser.add_argument("--final-hold-ms", type=int, default=3500)
+    parser.add_argument("--fixed-palette", action="store_true", help="much smaller file")
     render(parser.parse_args())
 
 
