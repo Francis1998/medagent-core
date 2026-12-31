@@ -81,7 +81,7 @@ def test_example_matches_the_hand_calculation_in_the_guide() -> None:
     ]
     assert measured.equal_width.max_error == pytest.approx(0.9 - 8 / 12)
     # Bins of equal count give 0.95 (2 of 6 right) a bin of its own.
-    assert measured.equal_count.ece.value == 0.1175
+    assert (measured.equal_count.ece.value, measured.equal_count.ece_exact) == (0.1175, "47/400")
     assert [(item.accuracy.count, item.accuracy.n) for item in measured.equal_count.bins] == [
         (3, 8),
         (5, 10),
@@ -312,6 +312,17 @@ def test_ece_gate_is_exact_on_both_sides(
     # 0.1 + 0.2 is above 0.3 in binary arithmetic, but the ECE is exactly 0.15.
     equal = str(_pairs(tmp_path, [(0.1, 0), (0.2, 0)]))
     assert main(["calibration", equal, "--max-ece", "0.15"]) == 0
+
+
+def test_gates_tell_a_third_from_the_nearest_float(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records = [_record(str(k), [1.0], right_at=1 if k else None, overall=1.0) for k in range(3)]
+    path = str(_write(tmp_path, records))
+    limit = "0.3333333333333333"
+    assert main(["calibration", path, "--max-ece", limit, "--max-selective-risk", limit]) == 1
+    errors = capsys.readouterr().err.splitlines()
+    assert len(errors) == 3 and all("exactly 1/3" in line for line in errors)
 
 
 @pytest.mark.parametrize("limit", [float("nan"), float("inf"), -0.1, 1.1])

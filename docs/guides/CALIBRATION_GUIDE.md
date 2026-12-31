@@ -228,7 +228,7 @@ nothing, and you have to read the bins: is the mean confidence outside the inter
 accuracy? With several bins, one of them can be outside by luck, so confirm it with new cases.
 
 The bootstrap interval of the ECE has the same upward bias, so do not read it as "the true ECE is
-between these values".
+between these values". With many bins the whole interval can lie above the measured ECE.
 
 **Rates are uncertain.** "6 of 15 wrong" is 40%, with an interval from 20% to 64%. If **no**
 answered case is wrong, the true rate can still be up to about 3 / n (95% confidence). For 15
@@ -285,13 +285,13 @@ python -m medagent.evals calibration predictions.jsonl --max-ece 0.15 --max-sele
 - `--max-selective-risk X` fails when more than the share `X` of the cases answered at the
   escalation threshold is wrong.
 
-A value equal to the limit passes, any value above it fails. Both use the full-precision value, not
-the interval. Scores are added as the decimal numbers they are written as, so rounding inside the
-program cannot move an ECE across the limit. Passing `--max-ece` does not show that every bin is
-fine. When a
-value cannot be computed because no case is answered or no case has a hypothesis, the gate fails.
-On small data set `--max-ece` above the second number in `if calibrated`. Otherwise chance alone can
-fail the build.
+A value equal to the limit passes, any value above it fails. Both compare the exact fraction with
+the limit, not the rounded value and not the interval. Scores are added as the decimal numbers they
+are written as, so rounding inside the program cannot move a value across the limit. When a value
+cannot be computed because no case is answered or no case has a hypothesis, the gate fails.
+
+Passing `--max-ece` does not show that every bin is fine. On small data set it above the second
+number in `if calibrated`. Otherwise chance alone can fail the build.
 
 | Exit code | Meaning |
 |---:|---|
@@ -319,7 +319,7 @@ JSON fields. A share is always `count`, `n`, `value`, `ci_low`, `ci_high`; an es
 | `source`, `dataset_sha256`, `cases`, `cases_without_hypotheses` | What was measured. `source` is the file name without its folder |
 | `top_1`, `top_3` | Accuracy over all cases |
 | `calibration` | `cases`, `accuracy`, `mean_confidence`, `overconfidence`, `brier_top_1`, `equal_width`, `equal_count`; `null` when no case has a hypothesis |
-| `calibration.equal_width`, `.equal_count` | `ece`, `chance_mean` and `chance_high` (the `if calibrated` column), `max_error`, `max_error_bins`, `bins` |
+| `calibration.equal_width`, `.equal_count` | `ece`, `ece_exact` (the same as a fraction, for example `47/400`), `chance_mean` and `chance_high` (the `if calibrated` column), `max_error`, `max_error_bins`, `bins` |
 | `escalation_threshold`, `selective` | The configured threshold; one row per threshold with `coverage` and `risk` |
 | `wrong_at_threshold` | IDs of all wrong cases that the confidence threshold alone would let through |
 | `recorded` | `coverage`, `risk` and the IDs of the `wrong` cases that the tool answered, from the recorded `escalated` values; `null` when a record lacks the value |
@@ -333,7 +333,7 @@ from pathlib import Path
 from medagent.evals.calibration import calibration_report
 
 report = calibration_report(Path("examples/calibration/predictions.jsonl"), threshold=0.7)
-print(report.calibration.equal_width.ece.value)  # 0.11, up to float rounding
+print(report.calibration.equal_width.ece.value)  # 0.11
 print(report.at_escalation.risk.count, "of", report.at_escalation.risk.n)  # 2 of 9
 ```
 

@@ -148,7 +148,7 @@ class _Case:
 
 def _exact_sum(values: Sequence[float]) -> Fraction:
     """Add the numbers as they are written in decimal: 0.1 + 0.2 is exactly 0.3."""
-    return sum((Fraction(repr(value)) for value in values), Fraction(0))
+    return sum(map(_decimal, values), Fraction(0))
 
 
 def _case(record: _Record) -> _Case:
@@ -278,9 +278,11 @@ class Binning:
     ``chance_mean`` and ``chance_high`` describe the ECE of a perfectly calibrated tool with the
     same confidences: its average, and the value that it stays below with probability
     ``confidence``. ``max_error`` covers only the ``max_error_bins`` bins with enough cases.
+    ``ece_exact`` is the ECE as a fraction, such as ``47/400``, before rounding to a float.
     """
 
     ece: Estimate
+    ece_exact: str
     chance_mean: float | None
     chance_high: float | None
     max_error: float | None
@@ -372,8 +374,9 @@ class CalibrationReport:
                 failures.append("ECE cannot be computed: no case has a hypothesis")
             else:
                 for name, binning in self._binnings(self.calibration):
-                    if binning.ece.value > max_ece:
-                        failures.append(f"ECE ({name}) {binning.ece.value} is above {max_ece}")
+                    ece = Fraction(binning.ece_exact)
+                    if ece > _decimal(max_ece):
+                        failures.append(f"ECE ({name}) {_shown(ece, max_ece)} is above {max_ece}")
         if max_selective_risk is not None:
             row = self.at_escalation
             if row.risk.value is None:
@@ -381,11 +384,11 @@ class CalibrationReport:
                     "selective risk cannot be computed: no case is answered at "
                     f"{_plain(row.threshold)}"
                 )
-            elif row.risk.value > max_selective_risk:
+            elif (risk := Fraction(row.risk.count, row.risk.n)) > _decimal(max_selective_risk):
                 failures.append(
-                    f"selective risk {row.risk.value} at threshold {_plain(row.threshold)} "
-                    f"({row.risk.count} of {row.risk.n} answered cases wrong) is above "
-                    f"{max_selective_risk}"
+                    f"selective risk {_shown(risk, max_selective_risk)} at threshold "
+                    f"{_plain(row.threshold)} ({row.risk.count} of {row.risk.n} answered cases "
+                    f"wrong) is above {max_selective_risk}"
                 )
         return failures
 
@@ -521,6 +524,17 @@ class CalibrationReport:
         return lines
 
 
+def _decimal(number: float) -> Fraction:
+    """The number as it is written in decimal: 0.1 is one tenth, not the nearest binary value."""
+    return Fraction(repr(float(number)))
+
+
+def _shown(value: Fraction, limit: float) -> str:
+    """``value`` as a float, with the fraction when the float looks equal to ``limit``."""
+    rounded = float(value)
+    return f"{rounded} (exactly {value})" if rounded == limit else str(rounded)
+
+
 def _plain(number: float) -> str:
     """Shortest text that reads back as ``number``, so different numbers never look equal."""
     return repr(number).removesuffix(".0")
@@ -643,7 +657,7 @@ def _binning(
     confidence: float,
 ) -> Binning:
     bins: list[Bin] = []
-    # Exact until the one rounding to a float, so a gate needs no tolerance.
+    # Exact, so a gate needs no tolerance.
     distance = Fraction(0)
     for number in sorted({int(value) for value in index}):
         inside = index == number
@@ -659,8 +673,10 @@ def _binning(
     large = [abs(item.gap) for item in bins if item.accuracy.n >= MIN_BIN_CASES]
     low_high = resampled.intervals[name] if resampled else (None, None)
     chance = resampled.chance[name] if resampled else (None, None)
+    ece = distance / len(scores)
     return Binning(
-        ece=Estimate(float(distance / len(scores)), *low_high),
+        ece=Estimate(float(ece), *low_high),
+        ece_exact=str(ece),
         chance_mean=chance[0],
         chance_high=chance[1],
         max_error=max(large) if large else None,
