@@ -411,8 +411,24 @@ def format_validation_error(
     return summary
 
 
-def _read_jsonl(path: str | Path) -> tuple[str, str, list[tuple[int, dict[str, Any]]]]:
-    """Return (source label, sha256, [(line number, object)]) for a JSONL file."""
+class _RepeatedKeyError(ValueError):
+    """A JSON object names a key twice."""
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise _RepeatedKeyError
+    return fields
+
+
+def _read_jsonl(
+    path: str | Path, *, unique_keys: bool = False
+) -> tuple[str, str, list[tuple[int, dict[str, Any]]]]:
+    """Return (source label, sha256, [(line number, object)]) for a JSONL file.
+
+    With ``unique_keys`` a repeated key is an error; otherwise its last value counts.
+    """
     source = str(path)
     try:
         raw = Path(path).read_bytes()
@@ -429,10 +445,14 @@ def _read_jsonl(path: str | Path) -> tuple[str, str, list[tuple[int, dict[str, A
         if not line.strip():
             continue
         try:
-            obj = json.loads(line)
+            obj = json.loads(line, object_pairs_hook=_unique_keys if unique_keys else None)
         except json.JSONDecodeError as exc:
             detail = f"invalid JSON ({exc.msg} at column {exc.colno})"
             raise RubricDatasetError(source, lineno, detail) from None
+        except _RepeatedKeyError:
+            raise RubricDatasetError(source, lineno, "an object repeats a key") from None
+        except RecursionError:
+            raise RubricDatasetError(source, lineno, "invalid JSON (nested too deeply)") from None
         except ValueError:
             # Integers longer than sys.get_int_max_str_digits() (4,300 digits by default).
             raise RubricDatasetError(source, lineno, "invalid JSON (number too long)") from None
