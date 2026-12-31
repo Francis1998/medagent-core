@@ -20,8 +20,9 @@ import json
 import math
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import accumulate
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any
@@ -42,6 +43,7 @@ from medagent.extraction.fhir_parser import sanitise_clinical_text
 REPORT_VERSION = "1.0"
 MAX_NOTE_CHARS = 100_000
 MAX_SPANS = 2_000
+MAX_PLACEMENTS = 1_000_000
 CONFIDENCE = 0.95
 DISCLAIMER = (
     "RESEARCH USE ONLY. Recall on synthetic notes does not show that real text is anonymous "
@@ -83,7 +85,7 @@ class _Span(BaseModel):
 
     start: int = Field(ge=0, le=MAX_NOTE_CHARS)
     end: int = Field(ge=1, le=MAX_NOTE_CHARS)
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, repr=False)
 
 
 class Identifier(_Span):
@@ -105,7 +107,7 @@ class Note(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     note_id: str = Field(pattern=ID_PATTERN)
-    text: str = Field(min_length=1, max_length=MAX_NOTE_CHARS)
+    text: str = Field(min_length=1, max_length=MAX_NOTE_CHARS, repr=False)
     identifiers: list[Identifier] = Field(max_length=MAX_SPANS)
     must_keep: list[_Span] = Field(default_factory=list, max_length=MAX_SPANS)
 
@@ -117,14 +119,15 @@ class Note(BaseModel):
             (span, f"identifiers[{i}]") for i, span in enumerate(self.identifiers)
         ]
         spans += [(span, f"must_keep[{i}]") for i, span in enumerate(self.must_keep)]
-        for span, field in spans:
-            if self.text[span.start : span.end] != span.text or span.end <= span.start:
+        for span, where in spans:
+            fits = span.start < span.end <= len(self.text)
+            if not fits or self.text[span.start : span.end] != span.text:
                 raise ValueError(
-                    f"{field}: the text at these offsets is not the quoted text "
+                    f"{where}: the text at these offsets is not the quoted text "
                     "(offsets count Unicode characters from 0, end is exclusive)"
                 )
             if not any(map(str.isalnum, span.text)):
-                raise ValueError(f"{field}: the span has no letter or digit")
+                raise ValueError(f"{where}: the span has no letter or digit")
         spans.sort(key=lambda item: item[0].start)
         for (left, first), (right, second) in itertools.pairwise(spans):
             if right.start < left.end:
@@ -178,34 +181,15 @@ def load_notes(path: str | Path) -> NoteSet:
 class AlignmentError(ValueError):
     """The output is not the input with stretches replaced by placeholders."""
 
+    def __init__(self, detail: str = "text changed outside a [REDACTED-*] placeholder") -> None:
+        super().__init__(detail)
 
-def align(text: str, output: str) -> tuple[list[bool], list[bool]]:
-    """Find which characters of ``text`` are still in ``output`` and which were removed.
 
-    The pieces of ``output`` between placeholders must occur in ``text`` in the same order,
-    the first at its start, the last at its end, with at least one character removed between
-    neighbours. Usually only one placement is possible. When several are, a character can be
-    marked both as possibly kept and as possibly removed, and the caller decides.
-
-    Args:
-        text: The note before de-identification.
-        output: The note after de-identification.
-
-    Returns:
-        Two flags per character of ``text``: may have been kept, may have been removed.
-
-    Raises:
-        AlignmentError: No placement exists, so the output cannot be scored.
-    """
-    pieces = _PLACEHOLDER.split(output)
+def _windows(text: str, pieces: list[str]) -> list[tuple[int, int]]:
+    """Return the earliest and latest start of each piece over all possible placements."""
+    if not (text.startswith(pieces[0]) and text.endswith(pieces[-1])):
+        raise AlignmentError
     last = len(pieces) - 1
-    if last == 0:
-        if output != text:
-            raise AlignmentError("text changed outside a [REDACTED-*] placeholder")
-        return [True] * len(text), [False] * len(text)
-
-    if not (text.startswith(pieces[0]) and text.endswith(pieces[last])):
-        raise AlignmentError("text changed outside a [REDACTED-*] placeholder")
     final = len(text) - len(pieces[last])
     earliest = [0]
     for index in range(1, last + 1):
@@ -213,22 +197,86 @@ def align(text: str, output: str) -> tuple[list[bool], list[bool]]:
         # The last piece has one possible place: the end of the note.
         place = final if index == last else text.find(pieces[index], gap_from)
         if place < gap_from:
-            raise AlignmentError("text changed outside a [REDACTED-*] placeholder")
+            raise AlignmentError
         earliest.append(place)
     latest = [0] * last + [final]
     for index in range(last - 1, 0, -1):
         latest[index] = text.rfind(pieces[index], 0, latest[index + 1] - 1)
+    return list(zip(earliest, latest, strict=True))
 
-    kept, removed = [False] * len(text), [False] * len(text)
-    for index, piece in enumerate(pieces):
-        place = earliest[index]
-        while piece and place != -1 and place <= latest[index]:
-            kept[place : place + len(piece)] = [True] * len(piece)
+
+def align(text: str, output: str, cost: Sequence[int]) -> tuple[list[bool], list[bool]]:
+    """Find which characters of ``text`` are still in ``output``.
+
+    The pieces of ``output`` between placeholders must occur in ``text`` in the same order,
+    the first at its start, the last at its end, with at least one character removed between
+    neighbours. Usually only one placement is possible. When several are, the one with the
+    highest total ``cost`` of kept characters is used, and the leftmost of equal ones.
+
+    Args:
+        text: The note before de-identification.
+        output: The note after de-identification.
+        cost: For each character of ``text``, how bad it is that the character is kept.
+
+    Returns:
+        Two flags per character: is kept, and differs between the possible placements.
+
+    Raises:
+        AlignmentError: No placement exists, or far too many, so the output cannot be scored.
+    """
+    pieces = _PLACEHOLDER.split(output)
+    if len(pieces) == 1:
+        if output != text:
+            raise AlignmentError
+        return [True] * len(text), [False] * len(text)
+
+    windows = _windows(text, pieces)
+    totals = [0, *accumulate(cost)]
+    # Per piece: its possible starts, and for each the best start of the piece before it.
+    starts: list[list[int]] = [[0]]
+    previous: list[list[int]] = [[0]]
+    best = [totals[len(pieces[0])]]
+    maybe_kept, maybe_removed = [False] * len(text), [False] * len(text)
+    maybe_kept[: len(pieces[0])] = [True] * len(pieces[0])
+    placements = 0
+    for index, piece in enumerate(pieces[1:], 1):
+        low, high = windows[index]
+        before, before_length = starts[-1], len(pieces[index - 1])
+        gap_from = windows[index - 1][0] + before_length
+        maybe_removed[gap_from:high] = [True] * (high - gap_from)
+        places: list[int] = []
+        links: list[int] = []
+        scores: list[int] = []
+        cursor, link, marked = 0, 0, 0
+        place = low
+        while place != -1 and place <= high:
+            placements += 1
+            if placements > MAX_PLACEMENTS:
+                raise AlignmentError("too many ways to match the output with the note")
+            while cursor < len(before) and before[cursor] + before_length < place:
+                if best[cursor] > best[link]:
+                    link = cursor
+                cursor += 1
+            places.append(place)
+            links.append(link)
+            scores.append(best[link] + totals[place + len(piece)] - totals[place])
+            # Placements can overlap: mark only what the one before did not.
+            marked, end = max(marked, place), place + len(piece)
+            maybe_kept[marked:end] = [True] * (end - marked)
+            marked = end
             place = text.find(piece, place + 1)
-        if index:
-            start, stop = earliest[index - 1] + len(pieces[index - 1]), latest[index]
-            removed[start:stop] = [True] * (stop - start)
-    return kept, removed
+        starts.append(places)
+        previous.append(links)
+        best = scores
+
+    kept = [False] * len(text)
+    choice = 0
+    for index in range(len(pieces) - 1, -1, -1):
+        place = starts[index][choice]
+        kept[place : place + len(pieces[index])] = [True] * len(pieces[index])
+        choice = previous[index][choice]
+    unsure = [both == (True, True) for both in zip(maybe_kept, maybe_removed, strict=True)]
+    return kept, unsure
 
 
 def wilson_interval(successes: int, total: int) -> tuple[float, float] | None:
@@ -253,7 +301,7 @@ class Leak:
     end: int
     outcome: str
     left: tuple[tuple[int, int], ...]
-    text: str
+    text: str = field(repr=False)
 
     @property
     def covered(self) -> bool:
@@ -318,7 +366,7 @@ class DestroyedTerm:
     note_id: str
     start: int
     end: int
-    text: str
+    text: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -438,7 +486,8 @@ class DeidReport:
         ]
         if self.ambiguous_spans:
             facts.append(
-                f"{self.ambiguous_spans} spans could be read two ways and count as the worse one"
+                f"{self.ambiguous_spans} spans could be left or removed, because the output fits "
+                "the note in several ways; the worst way counts"
             )
         lines = [f"# {title}" if markdown else title, "", source, ""]
         lines += table(["category", "spans", "full", "partial", "missed", "recall"], self._rows())
@@ -521,8 +570,9 @@ def _runs(positions: list[int], kept: list[bool]) -> tuple[tuple[int, int], ...]
 def evaluate(notes: NoteSet, sanitise: Callable[[str], str] = sanitise_clinical_text) -> DeidReport:
     """Run ``sanitise`` over every note and score it against the annotations.
 
-    Only letters and digits count: a leftover comma identifies nobody. Where the alignment of
-    output and input is ambiguous, an identifier counts as left and a must-keep term as removed.
+    Only letters and digits count: a leftover comma identifies nobody. Where the output fits the
+    note in several ways, the one that leaves the most letters and digits of identifiers counts,
+    and among equal ones the one that destroys the most must-keep letters and digits.
 
     Args:
         notes: Annotated notes from :func:`load_notes`.
@@ -539,17 +589,23 @@ def evaluate(notes: NoteSet, sanitise: Callable[[str], str] = sanitise_clinical_
     destroyed: list[DestroyedTerm] = []
     other = other_removed = ambiguous = 0
     for note in notes.notes:
+        cost = [0] * len(note.text)
+        for span in [*note.identifiers, *note.must_keep]:
+            # One identifier character outweighs all must-keep characters of the note.
+            value = len(cost) + 1 if isinstance(span, Identifier) else -1
+            for index in range(span.start, span.end):
+                cost[index] = value * note.text[index].isalnum()
         try:
-            kept, removed = align(note.text, sanitise(note.text))
+            kept, unsure = align(note.text, sanitise(note.text), cost)
         except AlignmentError as exc:
             raise RubricDatasetError(notes.source, None, f"note {note.note_id}: {exc}") from None
         solid = [index for index, char in enumerate(note.text) if char.isalnum()]
         inside: set[int] = set()
         for span in [*note.identifiers, *note.must_keep]:
             positions = solid[bisect_left(solid, span.start) : bisect_left(solid, span.end)]
-            ambiguous += any(kept[i] and removed[i] for i in positions)
+            ambiguous += any(unsure[i] for i in positions)
             if not isinstance(span, Identifier):
-                if any(removed[i] for i in positions):
+                if not all(kept[i] for i in positions):
                     term = DestroyedTerm(note.note_id, span.start, span.end, span.text)
                     destroyed.append(term)
                 continue
@@ -571,7 +627,7 @@ def evaluate(notes: NoteSet, sanitise: Callable[[str], str] = sanitise_clinical_
                 )
         outside = [index for index in solid if index not in inside]
         other += len(outside)
-        other_removed += sum(removed[index] for index in outside)
+        other_removed += sum(not kept[index] for index in outside)
     return DeidReport(
         notes=notes,
         categories={name: Tally(**tally) for name, tally in counts.items() if any(tally.values())},

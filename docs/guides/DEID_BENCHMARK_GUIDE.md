@@ -160,9 +160,9 @@ these rules shows which characters were removed.
 - Only letters and digits count. A comma that is left behind identifies nobody.
 - Sometimes a piece fits in two places. For example, `A1 Rose B2 Rose C3` can become
   `[REDACTED-NAME] Rose [REDACTED-NAME]`, and either `Rose` could be the one that is left. The
-  benchmark then assumes the worse case for the sanitiser: an identifier counts as left, and a
-  must-keep term as destroyed. The report states how many spans were affected (0 in the shipped
-  notes).
+  benchmark then uses the possible placement that is worst for the sanitiser: the one that leaves
+  the most letters and digits of identifiers and, among equal ones, destroys the most of the
+  must-keep terms. The report states how many spans were affected (0 in the shipped notes).
 - If the output differs from the note in any other way, the pieces do not fit. The run stops with
   exit code 2 instead of guessing.
 - The type of the placeholder is not scored. A phone number that is replaced by `[REDACTED-DOB]`
@@ -247,8 +247,10 @@ The recorded commands in the GIF are in `scripts/deid_benchmark_demo.sh`, and th
 - Only `sanitise_clinical_text` is measured. For FHIR input, medagent-core also removes the
   Patient's name, birth date, identifiers, telecom and address as fields. That step is not measured.
 - Removing dates also removes clinical timing, such as when a symptom started.
-- The date rules read a whole number directly before a month as the day. In `INR 2 March 14` the
-  `2` is removed too. `stage`, `grade`, `class`, `type`, `score` and `CKD` are exceptions.
+- A whole number before a month name can be a day or a value. After a common lab name or a word such
+  as `stage`, `score` or `dose` it is kept when another number follows the month: `INR 2 March 14`
+  keeps the `2`, and so `last INR 3 March 2024` keeps the `3`. Otherwise it is removed as the day:
+  `INR was 2 March 14` loses the `2`.
 - Weekdays, jobs, hospital names and rare diagnoses are not annotated. They can identify a person in
   combination.
 

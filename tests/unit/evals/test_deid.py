@@ -84,20 +84,67 @@ def test_an_ambiguous_alignment_counts_against_the_sanitiser(tmp_path: Path) -> 
     assert (report.covered.missed, len(report.destroyed), report.ambiguous_spans) == (1, 1, 2)
 
 
-def test_alignment_never_misses_what_was_kept_or_removed() -> None:
+def test_only_one_of_two_equal_identifiers_can_be_the_one_that_is_left(tmp_path: Path) -> None:
+    text = "MRN: 1234 1234 MRN: 5678"
+    ids = [
+        _span(text, "1234", "mrn"),
+        _span(text, "1234", "mrn", nth=1),
+        _span(text, "5678", "mrn"),
+    ]
+    report = evaluate(
+        load_notes(_file(tmp_path, _note(text, ids))),
+        lambda _: "[REDACTED-MRN] 1234 [REDACTED-MRN]",
+    )
+    assert (report.covered.full, report.covered.missed, report.ambiguous_spans) == (2, 1, 2)
+
+
+def _every_alignment(text: str, pieces: list[str], start: int = 0) -> list[list[bool]]:
+    """Enumerate the kept flags of all placements of ``pieces`` in ``text[start:]``."""
+    head, rest = pieces[0], pieces[1:]
+    if not text.startswith(head, start):
+        return []
+    end = start + len(head)
+    if not rest:
+        return [[True] * len(head)] if end == len(text) else []
+    return [
+        [True] * len(head) + [False] * (place - end) + tail
+        for place in range(end + 1, len(text) + 1)
+        for tail in _every_alignment(text, rest, place)
+    ]
+
+
+def test_alignment_is_the_worst_of_all_possible_placements() -> None:
     rng = random.Random(7)
-    for _ in range(2000):
-        text = "".join(rng.choices("ab 1", k=rng.randint(1, 14)))
-        output, truth, index = "", [], 0
+    ambiguous = 0
+    for _ in range(3000):
+        text = "".join(rng.choices("ab ", k=rng.randint(1, 10)))
+        cost = [rng.choice([0, 100, -1]) for _ in text]
+        output, index = "", 0
         while index < len(text):
             size = min(rng.randint(1, 3), len(text) - index)
-            gone = rng.random() < 0.4
-            output += "[REDACTED-X]" if gone else text[index : index + size]
-            truth += [gone] * size
+            output += "[REDACTED-X]" if rng.random() < 0.4 else text[index : index + size]
             index += size
-        kept, removed = align(text, output)
-        for position, gone in enumerate(truth):
-            assert removed[position] if gone else kept[position]
+        options = _every_alignment(text, output.split("[REDACTED-X]"))
+        kept, unsure = align(text, output, cost)
+        assert kept in options
+
+        def total(flags: list[bool], cost: list[int] = cost) -> int:
+            return sum(value for value, flag in zip(cost, flags, strict=True) if flag)
+
+        assert total(kept) == max(map(total, options))
+        assert unsure == [len(set(flags)) == 2 for flags in zip(*options, strict=True)]
+        ambiguous += len(options) > 1
+    assert ambiguous > 500
+
+
+def test_printing_a_result_does_not_print_the_notes(tmp_path: Path) -> None:
+    text = f"pt {CANARY} took iron"
+    note = _note(text, [_span(text, CANARY, "name")], ("iron",))
+    notes = load_notes(_file(tmp_path, note))
+    report = evaluate(notes, lambda note: note.replace("iron", "[REDACTED-NAME]"))
+    assert report.leaks and report.destroyed
+    for shown in (repr(notes), repr(report), str(notes.notes[0]), f"{report.leaks}"):
+        assert CANARY not in shown and "iron" not in shown
 
 
 @pytest.mark.parametrize(
@@ -107,7 +154,7 @@ def test_alignment_never_misses_what_was_kept_or_removed() -> None:
 def test_output_that_is_not_the_note_with_gaps_is_refused(tmp_path: Path, output: str) -> None:
     text = f"seen by {CANARY}"
     with pytest.raises(AlignmentError):
-        align(text, output)
+        align(text, output, [0] * len(text))
     notes = load_notes(_file(tmp_path, _note(text, [_span(text, CANARY, "name")])))
     with pytest.raises(RubricDatasetError, match="note n1: text changed") as error:
         evaluate(notes, lambda _: output)
@@ -133,6 +180,8 @@ TEXT = f"Mr {CANARY} takes iron"
         ({"identifiers": [_span(TEXT, CANARY, "name"), _span(TEXT, "Quartz", "name")]}, "overlap"),
         ({"identifiers": [_span(TEXT, CANARY, "name") | {"start": True}]}, "valid integer"),
         ({"identifiers": [_span(TEXT, " ", "name")]}, "no letter or digit"),
+        ({"must_keep": [_span(TEXT, "iron") | {"end": len(TEXT) + 1}]}, "offsets"),
+        ({"must_keep": [_span(TEXT, "iron") | {"end": 100_000}]}, "offsets"),
         ({"must_keep": [_span(TEXT, "Zebulon")]}, "overlap"),
         ({"text": TEXT + " [REDACTED-NAME]"}, "placeholder"),
         ({"text": TEXT + "\ud800"}, "text: invalid value"),
