@@ -17,6 +17,7 @@ from medagent.models import (
     Medication,
     UncheckedDrugPair,
 )
+from medagent.retrieval.drug_interaction import MAX_NAME_LENGTH
 
 
 class AnalyzeRequest(BaseModel):
@@ -54,9 +55,9 @@ class DrugInteractionRequest(BaseModel):
     @field_validator("medications")
     @classmethod
     def _names_must_not_be_blank(cls, medications: list[Medication]) -> list[Medication]:
-        """Refuse a blank name: nothing could be said about its pairs."""
-        if any(not medication.name.strip() for medication in medications):
-            raise ValueError("every medication needs a name")
+        """Refuse a blank or overlong name: nothing could be said about its pairs."""
+        if any(not 0 < len(m.name.strip()) <= MAX_NAME_LENGTH for m in medications):
+            raise ValueError(f"every medication needs a name of 1 to {MAX_NAME_LENGTH} characters")
         return medications
 
 

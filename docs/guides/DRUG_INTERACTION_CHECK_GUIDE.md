@@ -55,7 +55,7 @@ The request takes 2 to 30 medications. The rules read only `name`, which may car
 |---|---|
 | `200` | At least one rule matched. Read `warnings`, then `unchecked_pairs`. The other case is a list with only one different medication, which has no pair to check |
 | `502` | No rule matched any pair. The check has no answer, so it does not say "0 interactions" |
-| `422` | The request is malformed, for example with fewer than 2 medications or a blank name |
+| `422` | The request is malformed, for example with fewer than 2 medications, a blank name or a name over 500 characters |
 
 ## Response
 
@@ -94,7 +94,7 @@ warning has no second source or when a pair is unchecked, and `uncertainty_flags
 practice every patient with two or more different medications is escalated. If a later stage fails,
 the `ERROR` result keeps the warnings and flags. The audit record stores what the response shows.
 
-A blank medication name leaves its pairs unchecked. A list of more than 100 different medications is
+A blank medication name, or one over 500 characters, leaves its pairs unchecked. A list of more than 100 different medications is
 not checked at all; the run escalates and says so.
 
 ## Why a pair stays unchecked

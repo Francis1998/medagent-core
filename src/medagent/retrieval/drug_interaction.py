@@ -35,6 +35,7 @@ logger = get_logger(__name__)
 THREE_DRUG_RULES = frozenset({"triple_whammy"})
 # The same limit as the MCP tools. Pairs grow with the square of the list.
 MAX_MEDICATIONS = 100
+MAX_NAME_LENGTH = 500
 
 
 class InteractionCheckIncompleteError(Exception):
@@ -47,6 +48,7 @@ class InteractionCheckIncompleteError(Exception):
         warnings: Warnings for the combinations that a rule reported.
         unchecked_pairs: Pairs without a warning of their own.
         total_pairs: Number of different pairs in the medication list.
+        reason: Why they could not be checked, without any medication name.
     """
 
     def __init__(
@@ -55,10 +57,11 @@ class InteractionCheckIncompleteError(Exception):
         warnings: Sequence[DrugInteractionWarning],
         unchecked_pairs: Sequence[UncheckedDrugPair],
         total_pairs: int,
+        reason: str = "no offline rule matches them, which does not rule out an interaction",
     ) -> None:
         super().__init__(
             f"{len(unchecked_pairs)} of {total_pairs} medication pairs could not be checked "
-            "(no offline rule matches them, which does not rule out an interaction)"
+            f"({reason})"
         )
         self.warnings = list(warnings)
         self.unchecked_pairs = list(unchecked_pairs)
@@ -90,7 +93,8 @@ def _entries(medications: Sequence[Medication]) -> list[_Entry]:
     """Return the medications without certain repeats, in list order.
 
     Rules read de-identified text with single spaces. The submitted name is reported
-    unless de-identification changed it.
+    unless de-identification changed it. A name over MAX_NAME_LENGTH is not read at all
+    and counts as an unnamed medication.
 
     Repeats agree in name, apart from case and spacing. Entries with different RxNorm
     codes are always different medications, and unnamed entries are the same only when
@@ -99,8 +103,9 @@ def _entries(medications: Sequence[Medication]) -> list[_Entry]:
     entries: list[_Entry] = []
     codes_by_name: dict[str, set[str]] = {}
     for medication in medications:
-        submitted = " ".join(medication.name.split())
-        text = " ".join(_clean_text(submitted).split())
+        readable = len(medication.name) <= MAX_NAME_LENGTH
+        submitted = " ".join(medication.name.split()) if readable else "[name too long]"
+        text = " ".join(_clean_text(submitted).split()) if readable else ""
         code = (medication.rxnorm_code or "").strip()
         codes = codes_by_name.setdefault(text.casefold(), set())
         if text.casefold() in _UNNAMED:
@@ -109,7 +114,8 @@ def _entries(medications: Sequence[Medication]) -> list[_Entry]:
             # A missing code agrees with any code, but must not join two different ones.
             repeated = code in codes or codes == {""} or (bool(codes) and not code)
         if not repeated:
-            entries.append(_Entry(text, medication.name if text == submitted else text))
+            name = medication.name if text == submitted else text
+            entries.append(_Entry(text, name if readable else submitted))
         codes.add(code)
     return entries
 
@@ -153,8 +159,9 @@ def _warning(
 def _findings_about(group: Sequence[_Entry], check_ids: frozenset[str]) -> list[dict[str, Any]]:
     """Return the rule findings that name every medication of ``group``, and no fewer."""
     texts = {entry.text for entry in group}
-    # Two entries with one name and different codes look the same to every rule.
-    if not check_ids or len({text.casefold() for text in texts}) < len(group):
+    # Two entries with one name and different codes look the same to every rule, and a
+    # rule about a single drug can name an unnamed entry as its partner.
+    if "" in texts or len({text.casefold() for text in texts}) < len(group) or not check_ids:
         return []
     findings = run_interaction_rules([Medication(name=entry.text) for entry in group], check_ids)
     return [finding for finding in findings if set(finding["medications"]) == texts]
@@ -222,7 +229,10 @@ def unchecked_error(medications: Sequence[Medication]) -> InteractionCheckIncomp
     if not pairs:
         return None
     return InteractionCheckIncompleteError(
-        warnings=[], unchecked_pairs=pairs, total_pairs=len(pairs)
+        warnings=[],
+        unchecked_pairs=pairs,
+        total_pairs=len(pairs),
+        reason="the check failed or took too long",
     )
 
 

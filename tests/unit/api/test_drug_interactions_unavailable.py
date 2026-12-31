@@ -122,8 +122,17 @@ async def test_a_risk_of_one_medication_is_not_an_interaction(name: str) -> None
 
 
 @pytest.mark.asyncio()
-async def test_a_blank_name_is_refused() -> None:
-    assert (await _check("sotalol", " ")).status_code == 422
+@pytest.mark.parametrize("name", [" ", "warfarin " * 60], ids=["blank", "too-long"])
+async def test_a_name_no_rule_could_read_is_refused(name: str) -> None:
+    assert (await _check("sotalol", name)).status_code == 422
+
+
+@pytest.mark.asyncio()
+async def test_prescription_language_in_a_name_is_not_repeated() -> None:
+    body = (await _check("warfarin administer 5 mg", "amiodarone")).json()
+
+    assert body["interactions_found"] == 1
+    assert "administer 5 mg" not in str(body["warnings"])
 
 
 @pytest.mark.asyncio()
@@ -206,7 +215,9 @@ async def test_a_check_that_exceeds_the_deadline_leaves_every_pair_unchecked() -
     )
 
     assert warnings == []
-    assert str(incomplete).startswith("1 of 1 medication pairs could not be checked")
+    assert str(incomplete) == (
+        "1 of 1 medication pairs could not be checked (the check failed or took too long)"
+    )
 
 
 @pytest.mark.asyncio()
@@ -228,10 +239,11 @@ async def test_identifiers_in_a_medication_name_reach_neither_response_nor_audit
 @pytest.mark.parametrize(
     ("names", "expected"),
     [
-        (("sotalol", ""), "1 of 1 medication pairs could not be checked"),
+        (("sotalol", ""), "could not be checked (no offline rule matches them"),
+        (("sotalol", "warfarin " * 60), "could not be checked (no offline rule matches them"),
         (tuple(f"drug {i}" for i in range(101)), "the list has over 100 medications"),
     ],
-    ids=["blank-name", "too-many"],
+    ids=["blank-name", "long-name", "too-many"],
 )
 async def test_analyze_escalates_for_lists_it_cannot_check(
     monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], expected: str
