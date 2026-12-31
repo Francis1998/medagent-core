@@ -1,0 +1,25 @@
+# three medications: one pair matches an offline rule, two pairs match none
+$ API=${MEDAGENT_URL:-localhost:8000}; H='Content-Type: application/json'
+$ MEDS='[{"name": "warfarin 5 mg"}, {"name": "aspirin 81 mg"}, {"name": "loratadine"}]'
+$ check() { curl -s -w '\nHTTP %{http_code}\n' -X POST "$API/drug-interactions" -H "$H" -d "{\"medications\": $1}"; }
+$ check "$MEDS" | sed '$d' | jq -r '.warnings[] | "\(.severity)  \(.drug_a) + \(.drug_b)", "  \(.clinical_consequence)", "  sources: \(.sources | join(", ")), validated: \(.validated)", (.rule_findings[] | "  rule: \(.check_id)")'
+CRITICAL  warfarin 5 mg + aspirin 81 mg
+  major GI bleeding, intracranial hemorrhage, or life-threatening hemorrhage
+  sources: medagent_rules, validated: false
+  rule: anticoag_bleeding
+  rule: warfarin_nsaid
+$ check "$MEDS" | sed '$d' | jq -c '.unchecked_pairs[]'
+{"drug_a":"warfarin 5 mg","drug_b":"loratadine"}
+{"drug_a":"aspirin 81 mg","drug_b":"loratadine"}
+# no rule matches: an error, never "0 interactions"
+$ check '[{"name": "amoxicillin"}, {"name": "loratadine"}]'
+{"detail":"Drug interaction check incomplete: 1 of 1 medication pairs could not be checked (no offline rule matches them, which does not rule out an interaction). This is not a finding of no interactions."}
+HTTP 502
+# /analyze reports the same warning, escalates, and writes both to the audit record
+$ jq -n --argjson m "$MEDS" '{query: "What is the differential diagnosis?", patient_context: {patient_id_hash: "demo", chief_complaint: "Black stools for two days", medications: $m}}' | curl -s -X POST "$API/analyze" -H "$H" -d @- | jq -r '.result | .state_reached, (.uncertainty_flags[] | "  - \(.)")'
+ESCALATE
+  - No hypotheses generated — human review required
+  - Drug interaction warnings: 1 reported by offline rules and not confirmed by a second source — human review required
+  - Drug interaction check incomplete: 2 of 3 medication pairs could not be checked (no offline rule matches them, which does not rule out an interaction) — human review required
+$ sleep 1; sqlite3 data/audit.db "select state_reached, json_extract(interactions_json, '\$[0].drug_a'), json_extract(interactions_json, '\$[0].severity') from audit_log order by id desc limit 1"
+ESCALATE|warfarin 5 mg|CRITICAL

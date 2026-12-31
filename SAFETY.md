@@ -96,7 +96,7 @@ An answer can pass this scan and still be incomplete. The router therefore also 
 The agent automatically enters `ESCALATE` state (never completing to `OUTPUT`) when:
 - Overall confidence < 0.6 (configurable via `AGENT_CONFIDENCE_THRESHOLD`)
 - Contradictory evidence is detected across top hypotheses
-- At least one medication pair could not be checked for interactions (§3.7)
+- At least one medication pair could not be checked for interactions, or an interaction warning has no second source (§3.7)
 - Any LLM adapter fails and the reasoning engine falls back to heuristics
 
 Overall confidence is calibrated from the hypotheses' Bayesian scores (`src/medagent/reasoning/bayesian.py`), in which an evidence item moves its hypothesis only in its labelled direction: `evidence_against` can never raise a score and `evidence_for` can never lower it, and a strength at or below the neutral 0.5 adds no weight.
@@ -114,7 +114,7 @@ Every `/analyze` request is de-identified at INTAKE, before entity extraction, P
   - capitalised names (including initials and accented letters) introduced by an honorific (Mr, Mrs, Ms, Miss, Mx, Dr, Prof) or by a `Name:`/`Patient name:` label that starts the text, a line or a clause. A name run covers up to six words, including lower-case surname particles (van, der, de, la, …) and, after a label, the `Surname, Given` form. It stops at a lower-case word, at a known clinical term such as COPD, at another honorific, and at the end of the line.
 - **`patient_id_hash`** is HMAC-SHA256 hashed with `PII_HASH_SALT` unless it is already a 64-character hex digest.
 - **`raw_fhir`** has the Patient `name`, `birthDate`, `identifier`, `telecom` and `address` removed (`redact_fhir_pii`), and it is never placed in a prompt. Input that is not a Bundle (`resourceType` `Bundle`), or whose `entry` is not a list of objects with an object `resource`, is rejected with HTTP 400.
-- **Structured medication, lab and vital-sign records** are clinical content and pass unchanged.
+- **Structured medication, lab and vital-sign records** are clinical content and pass unchanged. The interaction check cleans medication names itself (§3.7).
 
 Not detected: personal names without an honorific or label, street addresses and other identifiers written in free text. Callers must leave them out. The FHIR parser and the MCP tools apply the same sanitiser to the text they export.
 
@@ -126,22 +126,22 @@ Application logs carry safe metadata only (`exception_fields` in `src/medagent/l
 - the LLM adapters, whose `LLMAdapterError` messages name only the exception class (or, for a Responses API reply without a usable answer, its documented status, error code or incomplete reason, with any other value reported as `unknown`);
 - the output validator, which logs only the matched rule and whose error message does not repeat model output, plus the router and the reasoning engine;
 - scope checks, which log only the matched rule and never query text;
-- the PubMed and local-KB retrieval paths and the drug interaction check, which logs only how many pairs it could not check.
+- the PubMed and local-KB retrieval paths and the drug interaction check, which logs one line with counts instead of one line per rule.
 
 ### 3.6 Scope Enforcement
 The `ScopeEnforcer` (`src/medagent/safety/scope_enforcer.py`) rejects queries requesting internet access, code execution, or clearly non-clinical topics. `POST /analyze` returns HTTP 400 for such a query before the agent state machine starts, so no LLM call, retrieval or audit record follows; the scope check logs only the matched rule. For direct (library) callers, the state machine's own INTAKE check turns a violation into an escalated `ERROR` result.
 
 ### 3.7 Drug Interaction Dual-Source Validation
-On the HTTP path, a drug interaction warning needs at least 2 independent data sources. The `DrugInteractionWarning` model enforces this with a Pydantic validator, so a warning with fewer sources cannot be constructed.
+`POST /drug-interactions` and `/analyze` report the combinations that medagent's offline interaction rules match, the same rules that the MCP tool `check_drug_interactions` and CDS Hooks run. The [Drug Interaction Check Guide](docs/guides/DRUG_INTERACTION_CHECK_GUIDE.md) describes the response.
 
-**No pair can be checked at present.** The two sources were NLM's RxNav interaction API and OpenFDA label text. NLM [discontinued its API on January 2, 2024](https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html), and OpenFDA alone can neither confirm an interaction nor rule one out. Neither service is called any more.
+**A rule match is reported, but not as validated.** `validated: true` requires at least 2 independent data sources. A warning from one source is accepted only from the offline rules (`sources: ["medagent_rules"]`), only with the matching rule attached, and only with `validated: false`. The rule finding must name exactly the medications of the warning, at least two. The `DrugInteractionWarning` model enforces this with a Pydantic validator. Medication names pass through the sanitiser of §3.5 before the rules read them, so identifiers it recognises do not reach the warnings or the audit record. No second source is connected: NLM [discontinued the RxNav interaction API on January 2, 2024](https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html), and an OpenFDA label often does not name the other drug.
 
-**A pair that could not be checked is never reported as free of interactions.** Until another source is added:
+**A pair without a warning is never reported as free of interactions.** A rule that does not match only shows that no rule covers the pair:
 
-- `POST /drug-interactions` returns HTTP 502 for every list with two or more different medications. A response that does carry warnings names the pairs it could not check in `unchecked_pairs`.
-- `POST /analyze` ends in `ESCALATE` (§3.4) for every such patient, and `uncertainty_flags` states how many pairs were not checked. If a later stage fails, the `ERROR` result and its audit record keep that flag and any warnings.
+- `POST /drug-interactions` lists every such pair in `unchecked_pairs`. If no rule matches at all, it returns HTTP 502 instead of "0 interactions".
+- `POST /analyze` ends in `ESCALATE` (§3.4) when a pair is unchecked or a warning is not validated, and `uncertainty_flags` states how many. If a later stage fails, the `ERROR` result and its audit record keep the warnings and flags.
 
-Names that differ only in case or spacing count as one medication, unless their RxNorm codes differ. The offline interaction rules (MCP tool `check_drug_interactions`, CDS Hooks) never used these services and are not affected.
+Names that differ only in case or spacing count as one medication, unless their RxNorm codes differ.
 
 ### 3.8 Hard Timeouts
 | Stage | Timeout |
