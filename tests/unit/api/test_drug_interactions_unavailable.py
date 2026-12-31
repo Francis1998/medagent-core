@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -109,6 +110,16 @@ async def test_validated_warnings_are_kept_and_unchecked_pairs_are_named(
     assert body["unchecked_pairs"] == [{"drug_a": "warfarin", "drug_b": "sertraline"}]
 
 
+@pytest.mark.asyncio()
+async def test_unnamed_medications_with_different_codes_are_not_merged() -> None:
+    medications = [{"name": "Unknown", "rxnorm_code": code} for code in ("11289", "1191")]
+
+    response = await _post("/drug-interactions", {"medications": medications})
+
+    assert response.status_code == 502
+    assert "1 of 1 medication pairs" in response.json()["detail"]
+
+
 async def _analyze(
     monkeypatch: pytest.MonkeyPatch, *names: str, reasoning_error: Exception | None = None
 ) -> tuple[dict[str, Any], Any]:
@@ -164,6 +175,21 @@ async def test_analyze_escalates_when_interactions_could_not_be_checked(
         "(no interaction source is available) — human review required"
     )
     assert result["uncertainty_flags"] == audited.uncertainty_flags == [expected]
+
+
+@pytest.mark.asyncio()
+async def test_a_check_that_exceeds_the_deadline_leaves_every_pair_unchecked() -> None:
+    client = MagicMock(check_interactions=lambda _: asyncio.sleep(60))
+    retriever = RetrievalOrchestrator(
+        pubmed=MagicMock(), local_kb=MagicMock(), drug_client=client, timeout=1
+    )
+
+    warnings, incomplete = await retriever._safe_interactions(
+        [Medication(name="warfarin"), Medication(name="aspirin")]
+    )
+
+    assert warnings == []
+    assert str(incomplete).startswith("1 of 1 medication pairs could not be checked")
 
 
 @pytest.mark.asyncio()

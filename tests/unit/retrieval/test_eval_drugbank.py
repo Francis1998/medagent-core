@@ -60,6 +60,21 @@ async def test_unchecked_pairs_are_left_out_of_the_metrics(
 
 
 @pytest.mark.asyncio
+async def test_a_drug_paired_with_itself_is_not_scored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pairs = [
+        {"drug_a": "aspirin", "drug_b": " Aspirin ", "has_interaction": False},
+        {"drug_a": "amoxicillin", "drug_b": "loratadine", "has_interaction": False},
+    ]
+
+    report = json.loads((await _evaluate(monkeypatch, tmp_path, pairs)).read_text())
+
+    assert report["pairs_not_checked"] == 1
+    assert [r["predicted"] for r in report["results"]] == [None, False]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_check_is_logged_without_the_drug_names(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

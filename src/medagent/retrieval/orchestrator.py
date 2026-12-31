@@ -1,8 +1,8 @@
 """Retrieval orchestrator — fans out to PubMed, drug interaction, and local KB.
 
 Runs all three retrieval sources concurrently and merges results with
-deduplication. PubMed and the local KB have independent timeouts so that a
-slow one cannot block the others.
+deduplication. Each source has an independent timeout so that a slow one
+cannot block the others.
 """
 
 from __future__ import annotations
@@ -128,13 +128,16 @@ class RetrievalOrchestrator:
     async def _safe_interactions(
         self, medications: list[Medication]
     ) -> tuple[list[DrugInteractionWarning], InteractionCheckIncompleteError | None]:
-        """Run the drug interaction check; it needs no network, so it has no timeout.
+        """Run the drug interaction check with a timeout.
 
         Returns:
             The warnings, and what was left unchecked (``None`` if nothing).
         """
         try:
-            return await self._drug_client.check_interactions(medications), None
+            warnings = await asyncio.wait_for(
+                self._drug_client.check_interactions(medications), timeout=self._timeout
+            )
+            return warnings, None
         except InteractionCheckIncompleteError as exc:
             return exc.warnings, exc
         except Exception as exc:

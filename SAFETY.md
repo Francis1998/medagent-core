@@ -141,7 +141,7 @@ On the HTTP path, a drug interaction warning needs at least 2 independent data s
 - `POST /drug-interactions` returns HTTP 502 for every list with two or more different medications. A response that does carry warnings names the pairs it could not check in `unchecked_pairs`.
 - `POST /analyze` ends in `ESCALATE` (§3.4) for every such patient, and `uncertainty_flags` states how many pairs were not checked. If a later stage fails, the `ERROR` result and its audit record keep that flag and any warnings.
 
-Names that differ only in case or spacing count as one medication. The offline interaction rules (MCP tool `check_drug_interactions`, CDS Hooks) never used these services and are not affected.
+Names that differ only in case or spacing count as one medication, unless their RxNorm codes differ. The offline interaction rules (MCP tool `check_drug_interactions`, CDS Hooks) never used these services and are not affected.
 
 ### 3.8 Hard Timeouts
 | Stage | Timeout |

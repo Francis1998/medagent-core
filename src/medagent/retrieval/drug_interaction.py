@@ -48,16 +48,40 @@ class InteractionCheckIncompleteError(Exception):
         self.unchecked_pairs = list(unchecked_pairs)
 
 
-def medication_pairs(medications: Sequence[Medication]) -> list[UncheckedDrugPair]:
-    """Return every pair of different medications once, in list order.
+# Placeholders that stand for a medication nobody named, so two of them may differ.
+_UNNAMED = frozenset({"", "unknown"})
 
-    Names that differ only in case or spacing are the same medication, so a drug listed
-    twice gives no repeated pair and no pair with itself.
+
+def distinct_medications(medications: Sequence[Medication]) -> list[Medication]:
+    """Return the medications without certain repeats, in list order.
+
+    Names must agree, apart from case and spacing. Entries with different RxNorm codes
+    are always different medications, and unnamed entries are the same only when both
+    carry the same code.
     """
-    distinct: dict[str, str] = {}
+    distinct: list[Medication] = []
+    codes_by_name: dict[str, set[str]] = {}
     for medication in medications:
-        distinct.setdefault(" ".join(medication.name.split()).casefold(), medication.name)
-    return [UncheckedDrugPair(drug_a=a, drug_b=b) for a, b in combinations(distinct.values(), 2)]
+        name = " ".join(medication.name.split()).casefold()
+        code = (medication.rxnorm_code or "").strip()
+        codes = codes_by_name.setdefault(name, set())
+        if name in _UNNAMED:
+            repeated = bool(code) and code in codes
+        else:
+            # A missing code agrees with any code, but must not join two different ones.
+            repeated = code in codes or codes == {""} or (bool(codes) and not code)
+        if not repeated:
+            distinct.append(medication)
+        codes.add(code)
+    return distinct
+
+
+def medication_pairs(medications: Sequence[Medication]) -> list[UncheckedDrugPair]:
+    """Return every pair of different medications once, in list order."""
+    return [
+        UncheckedDrugPair(drug_a=a.name, drug_b=b.name)
+        for a, b in combinations(distinct_medications(medications), 2)
+    ]
 
 
 class DrugInteractionClient:
