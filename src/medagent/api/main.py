@@ -329,19 +329,19 @@ async def analyze(request: AnalyzeRequest) -> AnalyzeResponse:
 async def drug_interactions(request: DrugInteractionRequest) -> DrugInteractionResponse:
     """Check drug-drug interactions for a supplied medication list.
 
-    A warning needs at least 2 independent data sources. None is available at
-    present, so every list with two or more different medications is answered with
-    502 (SAFETY.md §3.7).
+    Runs medagent's offline interaction rules, the ones behind the MCP tools and CDS
+    Hooks. A pair without a warning is listed in ``unchecked_pairs``: a rule that does
+    not match cannot rule an interaction out (SAFETY.md §3.7).
 
     Args:
         request: List of medications to check.
 
     Returns:
-        Validated drug interaction warnings, plus any pair that could not be checked.
+        Drug interaction warnings, plus every pair that could not be checked.
 
     Raises:
-        HTTPException 502: If a pair could not be checked and no warning was
-            validated, because "0 interactions found" would be false.
+        HTTPException 502: If no rule matches any pair, because "0 interactions
+            found" would be false.
     """
     client = DrugInteractionClient()
     unchecked_pairs: list[UncheckedDrugPair] = []
@@ -370,7 +370,7 @@ async def drug_interactions(request: DrugInteractionRequest) -> DrugInteractionR
         warnings=warnings,
         unchecked_pairs=unchecked_pairs,
         disclaimer=(
-            "Drug interaction data is sourced from public APIs and has NOT been reviewed "
+            "Drug interaction data comes from offline rules and has NOT been reviewed "
             "by a pharmacist. Always verify with a clinical pharmacist before any "
             "clinical decision."
         ),

@@ -322,9 +322,8 @@ Argument: `medications`, 2–100 items in the same shapes as above. Output: `med
 }}
 ```
 
-The HTTP endpoint `POST /drug-interactions` does not use these rules. Its source, RxNorm's
-interaction API, was discontinued, so it currently reports every pair as not checked (SAFETY.md
-§3.7). The MCP tool never touches the network.
+The HTTP endpoint `POST /drug-interactions` runs the same rules and also lists the pairs that no
+rule covers ([guide](DRUG_INTERACTION_CHECK_GUIDE.md)). Neither touches the network.
 
 ### `parse_fhir_bundle`
 

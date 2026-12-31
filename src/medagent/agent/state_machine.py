@@ -321,10 +321,17 @@ class ClinicalAgentStateMachine:
 
     def _interaction_flags(self, ctx: RunContext) -> list[str]:
         """Describe what the drug interaction check left open, if anything."""
+        flags: list[str] = []
+        unconfirmed = sum(not w.validated for w in ctx.intermediate.get("interactions", []))
+        if unconfirmed:
+            flags.append(
+                f"Drug interaction warnings: {unconfirmed} reported by offline rules and not "
+                "confirmed by a second source — human review required"
+            )
         unchecked = ctx.intermediate.get("interactions_unchecked")
-        if not unchecked:
-            return []
-        return [f"Drug interaction check incomplete: {unchecked} — human review required"]
+        if unchecked:
+            flags.append(f"Drug interaction check incomplete: {unchecked} — human review required")
+        return flags
 
     def _build_error_output(self, ctx: RunContext) -> ClinicalReasoning:
         """Construct a safe error output when the state machine fails.

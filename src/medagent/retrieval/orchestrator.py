@@ -20,7 +20,7 @@ from medagent.models import (
 from medagent.retrieval.drug_interaction import (
     DrugInteractionClient,
     InteractionCheckIncompleteError,
-    medication_pairs,
+    unchecked_error,
 )
 from medagent.retrieval.local_kb import LocalKnowledgeBase
 from medagent.retrieval.pubmed import PubMedClient
@@ -142,12 +142,7 @@ class RetrievalOrchestrator:
             return exc.warnings, exc
         except Exception as exc:
             logger.warning("drug_interaction_error", **exception_fields(exc))
-        pairs = medication_pairs(medications)
-        if not pairs:
-            return [], None
-        return [], InteractionCheckIncompleteError(
-            warnings=[], unchecked_pairs=pairs, total_pairs=len(pairs)
-        )
+        return [], unchecked_error(medications)
 
     async def _safe_local_kb(self, entities: list[ClinicalEntity]) -> list[RetrievedDocument]:
         """Run local KB search with timeout and error suppression."""

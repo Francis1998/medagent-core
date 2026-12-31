@@ -220,7 +220,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | Explicit agent state machine | INTAKE → … → OUTPUT \| ESCALATE with per-stage timeouts | `src/medagent/agent/state_machine.py` | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Bayesian differential reasoning | Ranked hypotheses with an evidence chain; deterministic SOAP structuring | `src/medagent/reasoning/` | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Deterministic safety library | 300 modules covering allergy cross-reactivity, pregnancy and lactation, Beers and STOPP/START, renal and hepatic dosing, QTc DDIs, anticoagulant bleeding and boxed warnings, plus scorers and lab-trend bridges. The MCP tools run 13 screening checks and 83 interaction rules from it | `src/medagent/safety/` | [SAFETY.md](SAFETY.md), [panel catalog](docs/SAFETY_PANEL_CATALOG.md) |
-| Drug-interaction checks | 83 curated rules offline over MCP and CDS Hooks. `/drug-interactions` and `/analyze` report every pair as not checked, because [their source was discontinued](SAFETY.md#37-drug-interaction-dual-source-validation) | `src/medagent/retrieval/drug_interaction.py`, `src/medagent/mcp/` | [SAFETY.md](SAFETY.md) |
+| Drug-interaction checks | 83 curated offline rules over MCP, CDS Hooks, `POST /drug-interactions` and `/analyze`. A pair that no rule covers is listed as unchecked, never as safe | `src/medagent/retrieval/drug_interaction.py`, `src/medagent/mcp/` | [Interaction check guide](docs/guides/DRUG_INTERACTION_CHECK_GUIDE.md), [SAFETY.md](SAFETY.md) |
 | FHIR R4 | Bundle parser and MedicationRequest adapter; de-identified screening input over MCP and CDS Hooks, patient facts for trial pre-screening, calculator inputs with provenance, and preventive care-gap screening (`POST /care-gaps/evaluate`) | `src/medagent/extraction/fhir_parser.py`, `src/medagent/care_gaps/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md), [Care-Gap guide](docs/CARE_GAPS_GUIDE.md) |
 | MCP server | Dual-era stdio server (2026-07-28, plus 2025-11-25 and 2025-06-18) with 11 tools | `src/medagent/mcp/` | [MCP guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | HL7 CDS Hooks 2.0 service | `order-sign` and `order-select` services that screen draft orders against prefetched current medications, allergies, age and eGFR with the same checks; advisory cards only (no suggestions or system actions), info card when prefetch is missing, de-identified feedback; no FHIR server, LLM or network calls | `src/medagent/cds_hooks/`, `src/medagent/api/cds_hooks.py` | [CDS Hooks guide](docs/guides/CDS_HOOKS_GUIDE.md) |
@@ -253,6 +253,7 @@ End-to-end walkthroughs: [docs/guides/USE_CASES.md](docs/guides/USE_CASES.md) ·
 | [docs/guides/DEID_BENCHMARK_GUIDE.md](docs/guides/DEID_BENCHMARK_GUIDE.md) | How much identifying text gets past de-identification: result on 57 synthetic notes, what is still left in, how a leak is decided, CI gate, writing your own notes, limits |
 | [docs/guides/CLINICAL_CALCULATORS_GUIDE.md](docs/guides/CLINICAL_CALCULATORS_GUIDE.md) | Research-only clinical calculators: catalogue, units and validation, HTTP and MCP reference, how an LLM agent should call them, audit results and limits |
 | [docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md](docs/guides/FHIR_CALCULATOR_INPUTS_GUIDE.md) | Running the calculators from FHIR R4 data: every LOINC, SNOMED CT and ICD-10-CM code used, status, window, unit and absence rules, overrides, HTTP and MCP reference, provenance format, safety and limits |
+| [docs/guides/DRUG_INTERACTION_CHECK_GUIDE.md](docs/guides/DRUG_INTERACTION_CHECK_GUIDE.md) | Research-only drug interaction check over HTTP: status codes, response fields, why a pair stays unchecked, limits |
 | [docs/guides/CREATININE_TREND_GUIDE.md](docs/guides/CREATININE_TREND_GUIDE.md) | Research-only review of repeated creatinine results: which results are used, the KDIGO criteria with their source, when the answer is "not met", HTTP and MCP reference, limits |
 | [docs/guides/MEDICATION_RECONCILIATION_GUIDE.md](docs/guides/MEDICATION_RECONCILIATION_GUIDE.md) | Research-only medication reconciliation: discrepancy types, clinician decisions, FHIR conventions, HTTP and MCP reference, audit, safety and limits |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | State machine, retrieval, routing, MCP, CDS Hooks, trial pre-screening, FHIR calculator inputs and medication reconciliation design |
@@ -390,10 +391,10 @@ All controls are **technically enforced in code**, not just documented policy:
 | 1 | Mandatory disclaimer | `models.py` | Injected at construction time — cannot be overridden via API |
 | 2 | Medical system prompt | `safety/disclaimer.py` | Prohibits prescriptions, internet, code execution |
 | 3 | Output validation | `llm/validator.py` | Rejects prescription language before returning |
-| 4 | ESCALATE gate | `agent/state_machine.py` | Auto-escalates when confidence < threshold, evidence is contradictory or a medication pair could not be checked for interactions |
+| 4 | ESCALATE gate | `agent/state_machine.py` | Auto-escalates when confidence < threshold, evidence is contradictory, a medication pair could not be checked for interactions or an interaction warning has no second source |
 | 5 | PII de-identification | `safety/deidentify.py` | At INTAKE, before retrieval or any LLM call: dates, MRNs, SSNs, phones, emails and honorific/`Name:` names redacted; non-digest patient IDs HMAC-SHA256 hashed |
 | 6 | Scope enforcement | `safety/scope_enforcer.py` | Rejects 10 prohibited query patterns; `POST /analyze` returns HTTP 400 before the agent runs |
-| 7 | Dual-source drug validation | `models.py` | Pydantic enforces ≥2 sources at model construction |
+| 7 | Dual-source drug validation | `models.py` | Pydantic enforces ≥2 sources for `validated: true`; an offline rule may stand alone, marked as not validated |
 | 8 | Hard timeouts | `api/main.py` | 120s total, per-stage limits |
 | 9 | Drug-allergy conflict check | `safety/allergy_checker.py` | Flags medications conflicting with documented allergies (direct + intra-class cross-reactivity) |
 | 10 | Duplicate-therapy detection | `safety/duplicate_therapy.py` | Flags ≥2 distinct agents from one therapeutic class |
@@ -558,13 +559,13 @@ Response includes `ranked_hypotheses`, `drug_interactions_flagged`, `overall_con
 
 ### `POST /drug-interactions` — Targeted interaction check
 
-Takes `{"medications": [{"name": "warfarin"}, {"name": "aspirin"}]}` (2–30 items). It currently
-returns `502` for every list with two or more different medications, because NLM
-[discontinued the RxNorm interaction API in January 2024](https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html)
-and no other source is connected. It never answers "0 interactions" for pairs nobody checked.
+![medagent drug interaction check: a real curl session reporting warfarin with aspirin and naming the pairs no rule covers](assets/drug_interaction_demo.gif)
 
-For a working check, use the MCP tool `check_drug_interactions` or the CDS Hooks service below; both
-run the offline rules. Details: [SAFETY.md §3.7](SAFETY.md#37-drug-interaction-dual-source-validation).
+Takes `{"medications": [{"name": "warfarin"}, {"name": "aspirin"}]}` (2–30 items) and reports the
+combinations that the 83 offline interaction rules match, with severity, rationale and rule id. No
+LLM, API key or network is needed. Every pair without a warning is listed in `unchecked_pairs`. If no
+rule matches at all, the answer is `502`, never "0 interactions". See the
+[drug interaction check guide](docs/guides/DRUG_INTERACTION_CHECK_GUIDE.md).
 
 ### `GET /health` — Readiness probe
 
@@ -729,6 +730,7 @@ medagent-core/
 │   ├── eval_drugbank.py# Drug interaction F1 evaluator
 │   ├── eval_rubric.py  # HealthBench-style rubric evaluation (same CLI as python -m medagent.evals)
 │   ├── mcp_stdio_demo.py # Reference stdio MCP client (modern + legacy sessions)
+│   ├── drug_interaction_demo.sh # curl session against /drug-interactions and /analyze (source of its GIF)
 │   ├── cds_hooks_demo.sh # curl session against /cds-services (source of the CDS Hooks GIF)
 │   ├── trial_eligibility_demo.sh # curl + MCP session for trial pre-screening (source of its GIF)
 │   ├── rubric_eval_demo.sh # rubric evaluation CLI session (source of its GIF)

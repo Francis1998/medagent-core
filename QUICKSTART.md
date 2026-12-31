@@ -129,10 +129,9 @@ Results are saved to `results/medqa_eval.json`.
 python scripts/eval_drugbank.py
 ```
 
-Results are saved to `results/drugbank_eval.json`. Pairs that could not be checked are
-counted as `pairs_not_checked` and left out of the metrics. If no pair could be checked, there is no
-score and the exit status is 1. That is currently always the case, because
-[RxNorm's interaction API was discontinued](SAFETY.md#37-drug-interaction-dual-source-validation).
+Results are saved to `results/drugbank_eval.json`. A pair that no offline rule matches counts as "no
+interaction detected". The six built-in demo pairs only show that the script works; use your own
+labelled pairs with `--data-path` for a meaningful score.
 
 ### Rubric evaluation (free-text answer safety)
 
@@ -154,7 +153,7 @@ and `results/rubric_eval.md`. See [docs/guides/RUBRIC_EVAL_GUIDE.md](docs/guides
 |---|---|---|
 | `/health` | GET | Readiness probe |
 | `/analyze` | POST | Full clinical reasoning run |
-| `/drug-interactions` | POST | Drug-drug interaction check; currently `502`, because [RxNorm's interaction API was discontinued](SAFETY.md#37-drug-interaction-dual-source-validation) |
+| `/drug-interactions` | POST | Research-only drug-drug interaction check from the offline rules; names the pairs no rule covers (no LLM or API keys needed). See the [guide](docs/guides/DRUG_INTERACTION_CHECK_GUIDE.md) |
 | `/cds-services` | GET | HL7 CDS Hooks 2.0 discovery (`order-sign`, `order-select` medication-safety services) |
 | `/cds-services/{id}` | POST | CDS Hooks service call: screens draft orders, returns cards (no LLM or API keys needed) |
 | `/cds-services/{id}/feedback` | POST | CDS Hooks card feedback, recorded in the audit log |

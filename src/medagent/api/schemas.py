@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from medagent.models import (
     ClinicalReasoning,
@@ -17,6 +17,7 @@ from medagent.models import (
     Medication,
     UncheckedDrugPair,
 )
+from medagent.retrieval.drug_interaction import MAX_NAME_LENGTH
 
 
 class AnalyzeRequest(BaseModel):
@@ -48,21 +49,31 @@ class DrugInteractionRequest(BaseModel):
     medications: list[Medication] = Field(
         min_length=2,
         max_length=30,
-        description="List of medications to check (minimum 2 required)",
+        description="List of medications to check (minimum 2 required, each with a name)",
     )
+
+    @field_validator("medications")
+    @classmethod
+    def _names_must_not_be_blank(cls, medications: list[Medication]) -> list[Medication]:
+        """Refuse a blank or overlong name: nothing could be said about its pairs."""
+        if any(not m.name.strip() or len(m.name) > MAX_NAME_LENGTH for m in medications):
+            raise ValueError(f"every medication needs a name of 1 to {MAX_NAME_LENGTH} characters")
+        return medications
 
 
 class DrugInteractionResponse(BaseModel):
     """Response body for POST /drug-interactions."""
 
-    medications_checked: list[str]
+    medications_checked: list[str] = Field(
+        description="Every submitted medication; see unchecked_pairs for what is still open"
+    )
     interactions_found: int
     warnings: list[DrugInteractionWarning]
     unchecked_pairs: list[UncheckedDrugPair] = Field(
         default_factory=list,
         description=(
-            "Pairs that could not be checked, so nothing is known about them; "
-            "empty when every pair was checked"
+            "Pairs without a warning. No rule matches them, which does not rule out an "
+            "interaction, so nothing is known about them"
         ),
     )
     disclaimer: str

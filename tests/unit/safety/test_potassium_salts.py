@@ -105,10 +105,14 @@ def test_the_rest_of_the_name_is_kept() -> None:
 
 
 @pytest.mark.asyncio()
-async def test_http_check_does_not_take_a_salt_for_a_supplement() -> None:
-    medications = [{"name": "losartan potassium"}, {"name": "spironolactone"}]
+@pytest.mark.parametrize(
+    ("name", "reported"), [("losartan potassium", False), ("potassium chloride", True)]
+)
+async def test_http_check_does_not_take_a_salt_for_a_supplement(name: str, reported: bool) -> None:
+    medications = [{"name": name}, {"name": "spironolactone"}]
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://medagent.test") as client:
         response = await client.post("/drug-interactions", json={"medications": medications})
 
-    assert "spironolactone_potassium" not in response.text
+    assert response.status_code == 200
+    assert ("spironolactone_potassium" in response.text) is reported

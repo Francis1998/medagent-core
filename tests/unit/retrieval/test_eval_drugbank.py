@@ -1,4 +1,4 @@
-"""``scripts/eval_drugbank.py`` must not score a pair that could not be checked."""
+"""``scripts/eval_drugbank.py`` must not score a pair whose check failed."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ SCRIPT = Path(__file__).parents[3] / "scripts" / "eval_drugbank.py"
 
 
 class _Client:
-    """Answers with "no interaction" except for pairs with an unreachable drug."""
+    """Reports no rule match, and fails for pairs with an unreachable drug."""
 
     async def check_interactions(self, medications: list[Medication]) -> list[Any]:
         if any(m.name == "unreachable" for m in medications):
-            raise InteractionCheckIncompleteError(warnings=[], unchecked_pairs=[], total_pairs=1)
-        return []
+            raise RuntimeError("unreachable")
+        raise InteractionCheckIncompleteError(warnings=[], unchecked_pairs=[], total_pairs=1)
 
 
 async def _evaluate(
@@ -43,20 +43,21 @@ async def _evaluate(
 
 
 @pytest.mark.asyncio
-async def test_unchecked_pairs_are_left_out_of_the_metrics(
+async def test_failed_checks_are_left_out_of_the_metrics(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     pairs = [
         {"drug_a": "amoxicillin", "drug_b": "loratadine", "has_interaction": False},
         {"drug_a": "amoxicillin", "drug_b": "unreachable", "has_interaction": False},
         {"drug_a": "warfarin", "drug_b": "unreachable", "has_interaction": True},
+        {"drug_a": "levothyroxine", "drug_b": "calcium", "has_interaction": True},
     ]
 
     report = json.loads((await _evaluate(monkeypatch, tmp_path, pairs)).read_text())
 
-    assert (report["total_pairs"], report["pairs_not_checked"]) == (3, 2)
-    assert (report["metrics"]["true_negatives"], report["metrics"]["false_negatives"]) == (1, 0)
-    assert [r["correct"] for r in report["results"]] == [True, None, None]
+    assert (report["total_pairs"], report["pairs_not_checked"]) == (4, 2)
+    assert (report["metrics"]["true_negatives"], report["metrics"]["false_negatives"]) == (1, 1)
+    assert [r["correct"] for r in report["results"]] == [True, None, None, False]
 
 
 @pytest.mark.asyncio
@@ -87,7 +88,7 @@ async def test_a_failed_check_is_logged_without_the_drug_names(
         await _evaluate(monkeypatch, tmp_path, pairs)
 
     failures = [entry for entry in logs if entry["event"] == "pair_eval_error"]
-    assert [entry["error_type"] for entry in failures] == ["InteractionCheckIncompleteError"]
+    assert [entry["error_type"] for entry in failures] == ["RuntimeError"]
     assert "warfarin" not in str(logs) and "unreachable" not in str(logs)
 
 

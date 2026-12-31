@@ -12,7 +12,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
 # Enumerations
@@ -188,27 +188,68 @@ class Hypothesis(BaseModel, frozen=True):
     uncertainty_note: str | None = None
 
 
-class DrugInteractionWarning(BaseModel, frozen=True):
-    """A validated drug-drug or drug-condition interaction warning."""
+OFFLINE_RULES_SOURCE = "medagent_rules"
 
+
+class InteractionRuleFinding(BaseModel, frozen=True):
+    """An offline interaction rule that matched, with the fields the MCP tools report."""
+
+    check_id: str
+    checker: str = Field(description="Class name of the rule in medagent.safety")
+    safety_section: str | None = Field(description="SAFETY.md section on the rule, if it has one")
+    severity: Severity
+    medications: list[str]
+    rationale: str
+    details: dict[str, Any] = Field(description="Matched ingredients and rule-specific fields")
+
+
+class DrugInteractionWarning(BaseModel, frozen=True):
+    """A drug interaction reported by two sources, or by at least one offline rule."""
+
+    medications: list[str] = Field(
+        default_factory=list,
+        description="Every medication the offline rules name in this warning, in request order",
+    )
     drug_a: str
     drug_b: str
     severity: Severity
     mechanism: str
     clinical_consequence: str
-    sources: list[str] = Field(description="At least 2 source identifiers required")
+    sources: list[str] = Field(
+        description="At least 2 source identifiers, or only 'medagent_rules' for an offline rule"
+    )
     validated: bool = Field(
         default=False,
         description="True only when confirmed by ≥2 independent data sources",
     )
+    rule_findings: list[InteractionRuleFinding] = Field(
+        default_factory=list, description="Offline rules that matched, most severe first"
+    )
 
-    @field_validator("sources")
-    @classmethod
-    def require_multiple_sources(cls, v: list[str]) -> list[str]:
-        """Enforce the triple-validation safety invariant at model construction time."""
-        if len(v) < 2:
-            raise ValueError("Drug interaction warnings require ≥2 independent sources")
-        return v
+    @model_validator(mode="after")
+    def require_multiple_sources_or_a_rule(self) -> DrugInteractionWarning:
+        """Reject a warning that rests on one source, unless it is an unvalidated rule match.
+
+        Rule findings must be about exactly the medications of the warning.
+        """
+        if self.rule_findings:
+            named = set(self.medications)
+            if len(named) < 2 or not all(name.strip() for name in named):
+                raise ValueError("A rule match needs at least two different, named medications")
+            if any(set(finding.medications) != named for finding in self.rule_findings):
+                raise ValueError("A rule finding is about other medications than the warning")
+            if self.drug_a not in named or (
+                len(named) == 2 and {self.drug_a, self.drug_b} != named
+            ):
+                raise ValueError("drug_a and drug_b differ from the medications of the warning")
+        if len(set(self.sources)) >= 2:
+            return self
+        if self.sources == [OFFLINE_RULES_SOURCE] and self.rule_findings and not self.validated:
+            return self
+        raise ValueError(
+            "Drug interaction warnings require ≥2 independent sources, or a matching offline "
+            "rule that is not marked as validated"
+        )
 
 
 class UncheckedDrugPair(BaseModel, frozen=True):

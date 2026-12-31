@@ -74,6 +74,65 @@ class TestDrugInteractionWarning:
         assert warning.validated is False  # default
         assert len(warning.sources) == 2
 
+    @pytest.mark.parametrize(
+        ("changes", "accepted"),
+        [
+            ({}, True),
+            ({"validated": True}, False),
+            ({"rule_findings": []}, False),
+            ({"sources": ["openfda"]}, False),
+            ({"sources": ["openfda", "openfda"], "rule_findings": []}, False),
+            ({"medications": ["amoxicillin", "loratadine"]}, False),
+            (
+                {
+                    "drug_a": "amoxicillin",
+                    "drug_b": "loratadine",
+                    "medications": ["amoxicillin", "loratadine"],
+                },
+                False,
+            ),
+            ({"drug_b": "loratadine"}, False),
+        ],
+        ids=[
+            "rule",
+            "rule-as-validated",
+            "rule-without-finding",
+            "one-other-source",
+            "repeated",
+            "other-medications",
+            "finding-about-others",
+            "other-pair",
+        ],
+    )
+    def test_only_an_unvalidated_rule_match_may_stand_alone(
+        self, changes: dict[str, object], accepted: bool
+    ) -> None:
+        """One source is enough for an offline rule, and it never counts as validated."""
+        finding = {
+            "check_id": "warfarin_nsaid",
+            "checker": "WarfarinNsaidChecker",
+            "safety_section": None,
+            "severity": "HIGH",
+            "medications": ["warfarin", "aspirin"],
+            "rationale": "rationale",
+            "details": {},
+        }
+        fields: dict[str, object] = {
+            "medications": ["warfarin", "aspirin"],
+            "drug_a": "warfarin",
+            "drug_b": "aspirin",
+            "severity": "HIGH",
+            "mechanism": "mechanism",
+            "clinical_consequence": "consequence",
+            "sources": ["medagent_rules"],
+            "rule_findings": [finding],
+        }
+        if accepted:
+            assert DrugInteractionWarning.model_validate(fields | changes).validated is False
+        else:
+            with pytest.raises(ValidationError):
+                DrugInteractionWarning.model_validate(fields | changes)
+
 
 class TestClinicalQuery:
     """Tests for ClinicalQuery input model."""
