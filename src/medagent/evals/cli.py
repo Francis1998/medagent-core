@@ -9,6 +9,7 @@ Subcommands:
   JSON + Markdown reports.
 * ``compare`` — pair saved configurations by prompt ID and report regressions.
 * ``worst-at-k`` — how low scores can fall across repeated runs of the same dataset.
+* ``calibration`` — whether stated confidence matches accuracy in saved ``/analyze`` results.
 
 Exit codes: 0 success; 1 a requested score or regression gate failed;
 2 invalid arguments or input files. Errors name the file, line and field but
@@ -199,6 +200,33 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="K=SCORE",
         help="exit 1 when the worst-at-K score is below SCORE (repeatable, for CI gates)",
     )
+    calibration = commands.add_parser(
+        "calibration", help="compare stated confidence with accuracy in saved /analyze results"
+    )
+    calibration.add_argument(
+        "predictions", type=Path, help="JSONL: /analyze responses with case_id and reference"
+    )
+    calibration.add_argument(
+        "--format", choices=["text", "json", "markdown"], default="text", help="default: text"
+    )
+    calibration.add_argument("--bins", type=int, default=5, help="confidence bins (default: 5)")
+    calibration.add_argument(
+        "--svg", type=Path, metavar="PATH.svg", help="also write a reliability diagram"
+    )
+    bootstrap_args(calibration)
+    calibration.add_argument(
+        "--max-ece",
+        type=_unit_interval,
+        metavar="ECE",
+        help="exit 1 when the ECE is above this with either way of binning (for CI gates)",
+    )
+    calibration.add_argument(
+        "--max-selective-risk",
+        type=_unit_interval,
+        metavar="RISK",
+        help="exit 1 when more than this share of the cases answered at the escalation "
+        "threshold is wrong (for CI gates)",
+    )
     return parser
 
 
@@ -236,6 +264,32 @@ def _worst_at_k(args: argparse.Namespace) -> int:
     for line in below:
         print(line, file=sys.stderr)
     return EXIT_BELOW_THRESHOLD if below else EXIT_OK
+
+
+def _calibration(args: argparse.Namespace) -> int:
+    from medagent.evals.calibration import calibration_report, reliability_svg
+
+    if args.svg is not None and args.svg.suffix.lower() != ".svg":
+        raise EvalConfigError("--svg needs a path that ends in .svg")
+    result = calibration_report(
+        args.predictions,
+        bins=args.bins,
+        bootstrap_samples=args.bootstrap_samples,
+        seed=args.seed,
+        confidence=args.confidence,
+    )
+    if args.svg is not None:
+        args.svg.write_text(reliability_svg(result), "utf-8")
+    if args.format == "json":
+        print(json.dumps(asdict(result), allow_nan=False))
+    else:
+        print(result.render(markdown=args.format == "markdown"))
+    failures = result.gate_failures(
+        max_ece=args.max_ece, max_selective_risk=args.max_selective_risk
+    )
+    for line in failures:
+        print(line, file=sys.stderr)
+    return EXIT_BELOW_THRESHOLD if failures else EXIT_OK
 
 
 def _validate(dataset: RubricDataset, sources: Sequence[ResponseSource]) -> int:
@@ -310,6 +364,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _compare(args)
         if args.command == "worst-at-k":
             return _worst_at_k(args)
+        if args.command == "calibration":
+            return _calibration(args)
         dataset = load_dataset(args.dataset)
         if args.command == "validate":
             return _validate(dataset, args.responses)

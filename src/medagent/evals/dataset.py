@@ -370,14 +370,14 @@ _VALUE_FREE_ERRORS = frozenset(
 )
 
 
-def _format_location(loc: tuple[int | str, ...]) -> str:
+def _format_location(loc: tuple[int | str, ...], known: frozenset[str]) -> str:
     """Join a pydantic location; names that are not format fields (input keys) are masked."""
     parts: list[str] = []
     for part in loc:
         if isinstance(part, int):
             parts.append(f"[{part}]")
         else:
-            name = part if part in _KNOWN_FIELDS else "<unknown>"
+            name = part if part in known else "<unknown>"
             parts.append(f".{name}" if parts else name)
     return "".join(parts)
 
@@ -391,16 +391,18 @@ def _error_message(error: Any) -> str:
     return f"invalid value ({kind})"
 
 
-def format_validation_error(exc: ValidationError, limit: int = 3) -> str:
+def format_validation_error(
+    exc: ValidationError, limit: int = 3, *, known: frozenset[str] = _KNOWN_FIELDS
+) -> str:
     """Summarise a pydantic error by field path and message, without input values.
 
     Messages come from an allow-list of value-free pydantic templates and this
     module's own validators; location parts that are not format field names
-    (for example an unknown key) are shown as ``<unknown>``.
+    (``known``; for example an unknown key) are shown as ``<unknown>``.
     """
     messages = []
     for error in exc.errors(include_url=False, include_input=False, include_context=False):
-        location = _format_location(tuple(error["loc"]))
+        location = _format_location(tuple(error["loc"]), known)
         message = _error_message(error)
         messages.append(f"{location}: {message}" if location else message)
     summary = "; ".join(messages[:limit])
