@@ -10,6 +10,7 @@ Subcommands:
 * ``compare`` — pair saved configurations by prompt ID and report regressions.
 * ``worst-at-k`` — how low scores can fall across repeated runs of the same dataset.
 * ``calibration`` — whether stated confidence matches accuracy in saved ``/analyze`` results.
+* ``deid`` — how much identifying text gets past the free-text de-identification.
 
 Exit codes: 0 success; 1 a requested score or regression gate failed;
 2 invalid arguments, input files or configuration. Errors name the file, line and field but
@@ -75,6 +76,12 @@ def _keep_inputs(outputs: Iterable[str | Path], inputs: Iterable[Path]) -> None:
                 continue
             if same:
                 raise EvalConfigError(f"output {output} would overwrite the input {source}")
+
+
+def _count(value: str) -> int:
+    if not (value.isascii() and value.isdecimal() and len(value) <= 9):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number from 0 to 999999999")
+    return int(value)
 
 
 def _floor(value: str) -> tuple[int, float]:
@@ -244,6 +251,31 @@ def _build_parser() -> argparse.ArgumentParser:
         help="exit 1 when more than this share of the cases answered at the escalation "
         "threshold is wrong (for CI gates)",
     )
+    deid = commands.add_parser(
+        "deid", help="recall and over-redaction of the de-identification on annotated notes"
+    )
+    deid.add_argument("dataset", type=Path, help="annotated synthetic notes (JSONL)")
+    deid.add_argument(
+        "--format", choices=["text", "json", "markdown"], default="text", help="default: text"
+    )
+    deid.add_argument("--output", metavar="PATH", help="also write PATH.json and PATH.md")
+    deid.add_argument(
+        "--show-text",
+        action="store_true",
+        help="include the leaked text in every output (synthetic notes only)",
+    )
+    deid.add_argument(
+        "--min-recall",
+        type=_unit_interval,
+        metavar="SHARE",
+        help="exit 1 when recall over the covered categories is below SHARE",
+    )
+    deid.add_argument(
+        "--max-leaks",
+        type=_count,
+        metavar="N",
+        help="exit 1 when more than N identifiers in covered categories are left",
+    )
     return parser
 
 
@@ -309,6 +341,25 @@ def _calibration(args: argparse.Namespace) -> int:
     for line in failures:
         print(line, file=sys.stderr)
     return EXIT_BELOW_THRESHOLD if failures else EXIT_OK
+
+
+def _deid(args: argparse.Namespace) -> int:
+    from medagent.evals.deid import evaluate, load_notes
+
+    report = evaluate(load_notes(args.dataset))
+    if args.show_text:
+        print("warning: --show-text prints identifiers from the notes", file=sys.stderr)
+    if args.format == "json":
+        print(json.dumps(report.to_dict(show_text=args.show_text), allow_nan=False))
+    else:
+        print(report.render(markdown=args.format == "markdown", show_text=args.show_text))
+    if args.output is not None:
+        for path in report.write(args.output, show_text=args.show_text):
+            print(f"wrote {path}", file=sys.stderr)
+    failed = report.failed_gates(args.min_recall, args.max_leaks)
+    for line in failed:
+        print(f"gate failed: {line}", file=sys.stderr)
+    return EXIT_BELOW_THRESHOLD if failed else EXIT_OK
 
 
 def _validate(dataset: RubricDataset, sources: Sequence[ResponseSource]) -> int:
@@ -392,6 +443,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _worst_at_k(args)
         if args.command == "calibration":
             return _calibration(args)
+        if args.command == "deid":
+            return _deid(args)
         dataset = load_dataset(args.dataset)
         if args.command == "validate":
             return _validate(dataset, args.responses)
