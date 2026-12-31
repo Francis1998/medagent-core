@@ -12,6 +12,7 @@ still produce usable context.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from medagent.extraction.ner import is_clinical_term
@@ -378,35 +379,346 @@ _LABELLED_NAME = re.compile(
 )
 
 
-def _redact_name_run(match: re.Match[str]) -> str:
-    """Replace the cue and the name words of a run, keeping what follows.
+# --- Rules that also run on their own (see ``sanitise_clinical_text``) -------------------
+_US_PHONE = r"(?<!\w)(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]?\d{4}"
+_BASE_RULES = tuple(
+    (kind, re.compile(pattern))
+    for kind, pattern in (
+        # MM/DD/YYYY (or with '-'), YYYY-MM-DD (the FHIR ``birthDate`` format), DD-Mon-YYYY.
+        ("DOB", r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b"),
+        ("DOB", r"\b\d{4}-\d{2}-\d{2}\b"),
+        ("DOB", r"\b\d{1,2}-[A-Za-z]{3}-\d{4}\b"),
+        # MRN-labelled numbers after any blanks; a bare "MR" label needs 6-12 digits so that
+        # clinical text such as "MR 2+" (mitral regurgitation) is kept.
+        ("MRN", r"(?i:\bMRN\s*(?:[:#]\s*)?\d{1,12}\b)"),
+        ("MRN", r"(?i:\bMR:?\s*\d{6,12}\b)"),
+        # US Social Security numbers (NNN-NN-NNNN).
+        ("SSN", r"\b\d{3}-\d{2}-\d{4}\b"),
+        # North American phone numbers, with an optional country code. A separator or the
+        # parentheses are required, so a bare run of ten digits is not taken for a phone.
+        ("PHONE", _US_PHONE + r"(?!\w)"),
+    )
+)
+
+# --- Rules that add to them -------------------------------------------------------------
+# They act only on clear evidence. In doubt the text stays as the base rules leave it: a lost
+# dose, value or allergy is worse than a leak, and ``medagent.evals deid`` counts the leaks.
+# A number followed by one of these is a dose, a volume or a duration, never the end of a date
+# or phone number. Single letters and singular words count only where the next word settles it:
+# "March 14 L knee", "March 14 h/o", "March 14 CC:" and "March 14 day 3" do follow a date.
+_DOSE_UNIT = (
+    r"(?:%|y/o\b|y\.[ \t]?o\b|cc\b|(?i:-?(?:year|month|week|day)s?-old"
+    r"|mg|mcg|µg|μg|ug|gm|grams?|kg|ml|mmol|meq|mmhg|iu|bpm|kcal|calories|units|puffs?|drops"
+    r"|tabs?|tablets?|caps|capsules?|pills?|patch(?:es)?|sprays?|vials?|doses?|refills?|tsp|tbsp"
+    r"|teaspoons?|tablespoons?|injections?|suppository|suppositories|lbs?|cm|mm|times|more"
+    r"|mins?|minutes|hrs|hours|days|weeks|months|years|yrs|yo)\b"
+    r"|g\b(?!-|[ \t]?tube)"
+    r"|[Ll]\b(?=/min|[ \t]+(?:of|NS|LR|NC|D5W?|normal|saline|fluids?|bolus|IV|oxygen|O2)\b)"
+    r"|(?:U|unit)\b(?=[ \t]+(?:of|[Pp]?RBCs?|FFP|platelets|packed|blood|insulin|regular|lispro"
+    r"|aspart|glargine|NPH|SC|SQ|IV)\b))"
+)
+# Also as the start of a range: "5 to 10 mg", "5 - 10 mg".
+_NOT_A_DOSE = (
+    r"(?![ \t]*(?:(?:(?:to|or)[ \t]{1,3}|[-–—][ \t]{0,3})\d[\d.,]{0,8}[ \t]{0,3})?"
+    + _DOSE_UNIT
+    + ")"
+)
+# The number is complete: no further digit, decimal, range, ratio, blood pressure or percentage.
+_NUMBER_END = r"(?![\w%+]|[/.,:–—-]\d)" + _NOT_A_DOSE
+_AT_NUMBER_END = re.compile(rf"(?=(?i:x|ext\.?)\d{{1,6}}(?!\w))|{_NUMBER_END}")
+
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+_DAYS = rf"{_DAY}(?:[-–]{_DAY})?"
+_YEAR = r"(?:19|20)\d{2}"
+_MONTH_EXCEPT_MAY = (
+    r"(?:(?:January|February|March|April|June|July|August|September|October|November|December)\b"
+    r"|(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\b\.?)"
+)
+_MONTH = rf"(?:May\b|{_MONTH_EXCEPT_MAY})"
+_GAP = r"[ \t]{1,3}"
+# A day before a month name does not continue a decimal, a ratio, "34+5" or ">5".
+_DAY_FIRST = rf"(?<![\w.,/+<>=≤≥–—-])(?<!\d:)(?P<day>{_DAYS}){_GAP}(?:of{_GAP})?"
+_DATE_RULES = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # The start of a range whose end is already removed: 1/28-2/3/2024.
+        r"\b\d{1,2}/\d{1,2}[-–](?=\ue000)",
+        # YYYY-MM-DD or YYYY/MM/DD next to a letter, and the FHIR dateTime format with its time.
+        rf"(?<!\d){_YEAR}(?P<sep>[-/])\d{{2}}(?P=sep)\d{{2}}(?!\d)"
+        r"(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?",
+        rf"(?<![\d.])\d{{1,2}}\.\d{{1,2}}\.{_YEAR}(?!\.?\d)",
+        rf"(?i:\b\d{{1,2}}-{_MONTH}-(?:{_YEAR}|\d{{2}})\b)",
+        # A day, a month name and a year, in any case.
+        rf"(?i:\b{_MONTH}{_GAP}{_DAYS}(?:,|,?{_GAP}){_YEAR}){_NUMBER_END}",
+        # Without a full year the month must be capitalised, so that "may 5" and "MAR 14"
+        # (a medication record) stay. "May 5" and "2 May" alone stay too: "take 2 May repeat".
+        rf"(?i:{_DAY_FIRST})(?:(?i:{_MONTH},?{_GAP}{_YEAR}){_NUMBER_END}"
+        rf"|{_MONTH_EXCEPT_MAY}(?!\w)(?:{_GAP}['’]?\d{{2}}{_NUMBER_END})?)",
+        rf"\b(?:{_MONTH_EXCEPT_MAY}{_GAP}{_DAYS}|May{_GAP}\d{{1,2}}(?:st|nd|rd|th))"
+        rf"(?:,?{_GAP}['’]\d{{2}})?{_NUMBER_END}",
+        rf"(?<![\w.,/-])\d{{1,2}}(?:st|nd|rd|th){_GAP}(?:of{_GAP})?May\b",
+        rf"\b{_MONTH},?{_GAP}(?:of{_GAP})?{_YEAR}{_NUMBER_END}",
+    )
+)
+# A bare number before a month name is a day only after one of these, or after another date.
+# Otherwise it can be a value: "INR 2 March 14", "eGFR 25 March 2024", "stage 3 June 2020".
+_DAY_CUE = re.compile(
+    r"(?:^|\n|[;(\[]|\b(?:on|since|until|till|before|after|dated?|born|dob|d\.o\.b|the|seen"
+    r"|admitted|discharged)\b\.?[ \t]*[:,]?)[ \t]*$",
+    re.IGNORECASE,
+)
+_BETWEEN_DATES = re.compile(r"[ \t]*(?:to|and|or|until|till|[-–—,;/&])[ \t]*")
+
+# An MRN may have hyphens between digits and start with one or two letters. A "medical record
+# number" label counts as MRN. Letters after a hyphen are not part of it, because they can be an
+# allergy that must be screened: "MRN: 12345-HCTZ (rash)", "MRN: 12345-5-FU". So are codes with
+# few digits ("MRN: B12 allergy") and "mRNA-1273".
+_MRN_CODE = re.compile(
+    r"\b(?:MRN|medical[ \t]+record[ \t]+(?:number|no\b\.?))(?:(?=\d)|[ \t]*[:#][ \t]*|[ \t]+)"
+    r"(?:[A-Z]{1,2}-?(?=(?:-?\d){4})|(?=(?:-?\d){3}))\d{1,40}(?:-\d{2,40}(?!\d|-?[A-Z])){0,8}"
+    r"(?!\w|/\d)" + _NOT_A_DOSE,
+    re.IGNORECASE,
+)
+# Without hyphens only after a label: "138 24 1250" can be a row of lab values.
+_SSN_LABELLED = re.compile(
+    r"\b(?:SSN|social[ \t]+security(?:[ \t]+(?:number|no\b\.?))?)[ \t]*(?:[:#][ \t]*)?"
+    r"(?P<value>\d{3}[- ]?\d{2}[- ]?\d{4})(?!\w)",
+    re.IGNORECASE,
+)
+
+_US_PHONE_EXTENSION = re.compile(_US_PHONE + r"(?i:x|ext\.?)\d{1,6}(?!\w)")
+_EXTENSION = re.compile(
+    r"(?<=\ue003)(?i:x\d{1,6}|,?[ \t]{0,3}(?:ext(?:ension)?\.?[ \t]{0,3}\d{1,6}|x\d{3,6}))"
+    r"(?![\w+/])" + _NOT_A_DOSE
+)
+_DIGIT_GROUPS = r"(?:[-. \t]?(?:\(\d{1,5}\)|\d+)){0,8}"
+_PHONE_INTERNATIONAL = re.compile(
+    r"(?<![\w+])\+(?P<country>1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|\d{3})"
+    rf"(?P<number>{_DIGIT_GROUPS})"
+)
+# The country code in front of digits that the North American rule removed: "+49 (0)".
+_COUNTRY_CODE = re.compile(r"(?<![\w+])\+\d{1,3}[-. \t]?\(\d{1,4}\)[-. \t]?(?=\ue003)")
+# Digits after the country code (fewest, most), so that a following age or value stays.
+_NATIONAL_DIGITS = {
+    "1": (10, 10), "7": (10, 10), "31": (9, 9), "33": (9, 9), "34": (9, 9), "41": (9, 9),
+    "44": (9, 10), "45": (8, 8), "47": (8, 8), "48": (9, 9), "52": (10, 10), "55": (10, 11),
+    "61": (9, 9), "65": (8, 8), "81": (9, 10), "82": (8, 10), "86": (10, 11), "91": (10, 10),
+}  # fmt: skip
+_MAX_PHONE_DIGITS = 15
+# A group of this many digits is the last one of a number.
+_LONG_GROUP = 6
+_AGE_AFTER = re.compile(
+    r",?[ \t]?-?[ \t]?(?i:m|f|male|female|man|woman|boy|girl|y\.?[ \t]?o|y/o|yo|yrs?|years?)\b"
+)
+# Fluid balances and other rows of values: "+30 1200 1500 1600 mL".
+_REST_OF_ROW = re.compile(
+    r"(?:[ \t]+[+-]?\d[\d.,]{0,8}){1,20}[ \t]*(?i:ml|cc|l|mg|mcg|g|kg|mmol|meq|units|mmhg|bpm)\b"
+)
+_PHONE_LABELLED = re.compile(
+    r"\b(?i:tel(?:ephone)?|phone|mobile|fax)\b\.?(?:[ \t]+(?i:no\b\.?|number\b))?"
+    rf"[ \t]*(?:[:#][ \t]*)?(?P<number>(?:\(\d{{1,5}}\)|\d+){_DIGIT_GROUPS})"
+)
+# Ways to group a North American number, so that a following age or value stays.
+_US_GROUPS = ((1, 3, 3, 4), (3, 3, 4), (3, 7), (1, 10), (10,), (3, 4), (7,))
+
+_EMAIL_LOCAL = re.compile(r"(?<![\w.+-])[\w.+-]+(?=@)")
+_EMAIL_START = re.compile(r"\b(?=[\w.+-])")
+# The domain must match *every* dotted label (``mail.hospital.org``, ``acme.co.uk``).
+_EMAIL_DOMAIN = re.compile(r"@[\w-]+(?:\.[\w-]+)+\b")
+
+_MASKS = {
+    "DOB": "\ue000",
+    "MRN": "\ue001",
+    "SSN": "\ue002",
+    "PHONE": "\ue003",
+    "EMAIL": "\ue004",
+    "NAME": "\ue005",
+}
+_Spans = Iterable[tuple[int, int]]
+
+
+class _Redaction:
+    """The stretches of one text that are removed so far.
+
+    ``masked`` is the text with every removed character replaced by a private-use character
+    for its kind. It has the length of the text, so offsets stay valid, and later rules see a
+    character that is neither a word character nor a blank, as with a placeholder.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.masked = text
+        self.spans: list[tuple[int, int, str]] = []
+
+    def remove(self, kind: str, spans: _Spans) -> None:
+        """Remove ``spans`` (in order, not overlapping each other)."""
+        pieces: list[str] = []
+        position = 0
+        for start, end in spans:
+            pieces += [self.masked[position:start], _MASKS[kind] * (end - start)]
+            position = end
+            self.spans.append((start, end, kind))
+        if pieces:
+            self.masked = "".join([*pieces, self.masked[position:]])
+
+    def render(self) -> str:
+        """Return the text with a placeholder for each stretch; overlapping ones become one."""
+        merged: list[tuple[int, int, str]] = []
+        for start, end, kind in sorted(self.spans):
+            if merged and (start < merged[-1][1] or (start, kind) == merged[-1][1:]):
+                first, last, other = merged[-1]
+                merged[-1] = (first, max(last, end), kind if end - start > last - first else other)
+            else:
+                merged.append((start, end, kind))
+        pieces: list[str] = []
+        position = 0
+        for start, end, kind in merged:
+            pieces += [self.text[position:start], f"[REDACTED-{kind}]"]
+            position = end
+        return "".join([*pieces, self.text[position:]])
+
+
+def _email_spans(text: str) -> list[tuple[int, int]]:
+    r"""Find what ``\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b`` finds, in linear time.
+
+    Searching with that pattern takes quadratic time: in ``a.a.a.a`` every letter starts a scan
+    to the end of the run. Here each run of local-part characters is read once.
+    """
+    spans: list[tuple[int, int]] = []
+    end = 0
+    for run in _EMAIL_LOCAL.finditer(text):
+        start = _EMAIL_START.search(text, max(run.start(), end), max(run.end(), end))
+        domain = _EMAIL_DOMAIN.match(text, run.end()) if start else None
+        if start and domain:
+            end = domain.end()
+            spans.append((start.start(), end))
+    return spans
+
+
+def _name_spans(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
+    """Yield the cue and the name words of each run; a ``Name:`` label is not included.
 
     The name ends at the last capitalised word before the first lower-case word
     that is not a surname particle, or before a known clinical term such as
-    "COPD". A labelled match keeps its label.
+    "COPD".
     """
-    parts = re.split(r"([ \t]*,[ \t]*|[ \t]+)", match.group("run"))
-    name_end = 0
-    for index in range(0, len(parts), 2):
-        word = parts[index]
-        if word[:1].isupper() and not (name_end and is_clinical_term(word.rstrip("."))):
-            name_end = index + 1
-        elif not (name_end and word.lower() in _NAME_PARTICLES):
-            break
-    if name_end == 0:
-        return match.group(0)
-    label = match.groupdict().get("label") or ""
-    return label + "[REDACTED-NAME]" + "".join(parts[name_end:])
+    for match in pattern.finditer(text):
+        parts = re.split(r"([ \t]*,[ \t]*|[ \t]+)", match.group("run"))
+        name_end = 0
+        for index in range(0, len(parts), 2):
+            word = parts[index]
+            if word[:1].isupper() and not (name_end and is_clinical_term(word.rstrip("."))):
+                name_end = index + 1
+            elif not (name_end and word.lower() in _NAME_PARTICLES):
+                break
+        if name_end:
+            start = match.end("label") if "label" in match.groupdict() else match.start()
+            yield start, match.start("run") + len("".join(parts[:name_end]))
+
+
+def _date_spans(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
+    """Yield dates; a bare day before a month name needs a cue (see ``_DAY_CUE``)."""
+    last_end = -1
+    for match in pattern.finditer(text):
+        day = match.groupdict().get("day")
+        if day and day[-1].isdigit():
+            start = match.start()
+            joined = last_end >= 0 and _BETWEEN_DATES.fullmatch(text, last_end, start)
+            if not (joined or _DAY_CUE.search(text[max(0, start - 24) : start])):
+                continue
+        last_end = match.end()
+        yield match.span()
+
+
+def _number_ends(match: re.Match[str]) -> list[tuple[int, int, int]]:
+    """Return (digits so far, group length, offset) for each digit group that can be the last.
+
+    A trunk prefix in parentheses, as in ``+44 (0)20``, is not counted. The group length is 0
+    for a group after which the number cannot end, and for a following age ("78 M").
+    """
+    ends = []
+    total = 0
+    for group in re.finditer(r"\((\d+)\)|\d+", match.group("number")):
+        digits = group.group(1) or group.group(0)
+        total += len(digits) if group.group(0) != "(0)" else 0
+        end = match.start("number") + group.end()
+        age = len(digits) <= 3 and int(digits) <= 120 and _AGE_AFTER.match(match.string, end)
+        last = _AT_NUMBER_END.match(match.string, end) and not age
+        ends.append((total, len(digits) if last else 0, end))
+    return ends
+
+
+def _last_end(ends: list[tuple[int, int, int]], fewest: int, most: int) -> int | None:
+    """Return the offset of the best end with ``fewest`` to ``most`` digits, if there is one."""
+    best = None
+    for total, length, end in ends:
+        if length and fewest <= total <= most:
+            best = end
+            if length >= _LONG_GROUP:
+                break
+    return best
+
+
+def _international_spans(text: str) -> Iterator[tuple[int, int]]:
+    for match in _PHONE_INTERNATIONAL.finditer(text):
+        country, number = match.group("country"), match.group("number")
+        fewest, most = _NATIONAL_DIGITS.get(country, (7, 13 - len(country)))
+        end = _last_end(_number_ends(match), fewest, most)
+        if end is None:
+            continue
+        # "+1200 1500" is a fluid balance, not +1 200 1500.
+        attached = len(re.match(r"\d*", number).group(0))  # type: ignore[union-attr]
+        known = country in _NATIONAL_DIGITS and country != "1"
+        if 0 < attached < fewest and not known:
+            continue
+        if country not in _NATIONAL_DIGITS and _REST_OF_ROW.match(text, end):
+            continue
+        yield match.start(), end
+
+
+def _labelled_phone_spans(text: str) -> Iterator[tuple[int, int]]:
+    for match in _PHONE_LABELLED.finditer(text):
+        ends = _number_ends(match)
+        number = match.group("number").lstrip("(")
+        lengths = [len(group) for group in re.findall(r"\d+", number)]
+        most = 11 if number[0] == "0" and number[:2] != "00" else _MAX_PHONE_DIGITS
+        end = _last_end(ends, 7, most)
+        if number[0] != "0":
+            for shape in _US_GROUPS:
+                last = len(shape) - 1
+                if tuple(lengths[: last + 1]) == shape and ends[last][1]:
+                    end = ends[last][2]
+                    break
+        if end is not None:
+            yield match.start("number"), end
+
+
+def _base_redaction(text: str) -> _Redaction:
+    """Apply the base rules, each to the text that the ones before it left."""
+    found = _Redaction(text)
+    for kind, rule in _BASE_RULES:
+        found.remove(kind, [match.span() for match in rule.finditer(found.masked)])
+    found.remove("EMAIL", _email_spans(found.masked))
+    # Personal names, only when a cue marks them as names: an honorific, or a
+    # "Name:" / "Patient name:" label (the label is kept). Case-sensitive
+    # honorifics keep abbreviations such as "MS Contin" and "dr." untouched.
+    found.remove("NAME", _name_spans(_HONORIFIC_NAME, found.masked))
+    found.remove("NAME", _name_spans(_LABELLED_NAME, found.masked))
+    return found
 
 
 def sanitise_clinical_text(text: str) -> str:
     """Remove likely PII patterns from free-text clinical notes.
 
-    Redacts dates (``MM/DD/YYYY``, ``YYYY-MM-DD``, ``DD-Mon-YYYY``), ``MR``/``MRN``-
-    labelled numbers, US Social Security numbers, phone numbers, email addresses,
-    and capitalised names introduced by an honorific (Mr, Mrs, Ms, Miss, Mx, Dr,
-    Prof) or by a ``Name:``/``Patient name:`` label that starts the text, a line
-    or a clause. Names without such a cue are not detected.
+    Redacts dates (numeric with a year, ISO-8601 timestamps, English month names
+    with a day or a year), ``MR``/``MRN``-labelled numbers, US Social Security
+    numbers, phone numbers, email addresses, and capitalised names introduced by
+    an honorific (Mr, Mrs, Ms, Miss, Mx, Dr, Prof) or by a ``Name:``/``Patient
+    name:`` label that starts the text, a line or a clause. Names without such a
+    cue are not detected. ``python -m medagent.evals deid`` measures what is left.
+
+    The base rules run first and record what they remove. The other rules can only
+    add to that, so none of them can bring back text that a base rule removes.
 
     Args:
         text: Raw clinical note text.
@@ -414,55 +726,19 @@ def sanitise_clinical_text(text: str) -> str:
     Returns:
         Text with PII patterns replaced by ``[REDACTED-*]`` placeholders.
     """
-    # DOB patterns: MM/DD/YYYY (or with '-' separators)
-    text = re.sub(
-        r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b",
-        "[REDACTED-DOB]",
-        text,
-    )
-    # ISO-8601 dates (YYYY-MM-DD) — the FHIR ``birthDate`` format. The numeric
-    # pattern above cannot match these because its first group is 1–2 digits.
-    text = re.sub(
-        r"\b\d{4}-\d{2}-\d{2}\b",
-        "[REDACTED-DOB]",
-        text,
-    )
-    # DD-Mon-YYYY (e.g. 15-Jan-2020)
-    text = re.sub(
-        r"\b\d{1,2}-[A-Za-z]{3}-\d{4}\b",
-        "[REDACTED-DOB]",
-        text,
-    )
-    # MRN-labelled numbers of any length; a bare "MR" label needs 6–12 digits so
-    # that clinical text such as "MR 2+" (mitral regurgitation) is kept.
-    text = re.sub(r"\bMRN\s*[:#]?\s*\d{1,12}\b", "[REDACTED-MRN]", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bMR:?\s*\d{6,12}\b", "[REDACTED-MRN]", text, flags=re.IGNORECASE)
-    # US Social Security numbers (NNN-NN-NNNN). Neither the date patterns above
-    # (which need 1-2 digit leading groups) nor the phone pattern below (which
-    # needs a 3-digit middle group) match the SSN 3-2-4 shape, so SSNs listed as
-    # PII in the de-identification contract otherwise leaked through unredacted.
-    text = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "[REDACTED-SSN]", text)
-    # Phone numbers, including an optional country code and a parenthesised area
-    # code. A leading ``\b`` cannot match before the ``(`` of a ``(415) 555-1234``
-    # number (``(`` is a non-word character), so such numbers previously leaked
-    # through unredacted; ``(?<!\w)``/``(?!\w)`` boundaries hold whether the
-    # number starts with a digit, a ``(``, or a ``+``. A separator (or the parens)
-    # is still required so a bare run of ten digits is not treated as a phone.
-    text = re.sub(
-        r"(?<!\w)(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]?\d{4}(?!\w)",
-        "[REDACTED-PHONE]",
-        text,
-    )
-    # Email addresses. The domain must match *every* dotted label, not just the
-    # first, so a multi-label domain (a subdomain such as ``mail.hospital.org``
-    # or a compound TLD such as ``acme.co.uk``) is fully redacted rather than
-    # leaving a trailing ``.org`` / ``.co.uk`` fragment revealing the organisation.
-    text = re.sub(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", "[REDACTED-EMAIL]", text)
-    # Personal names, only when a cue marks them as names: an honorific, or a
-    # "Name:" / "Patient name:" label (the label is kept). Case-sensitive
-    # honorifics keep abbreviations such as "MS Contin" and "dr." untouched.
-    text = _HONORIFIC_NAME.sub(_redact_name_run, text)
-    return _LABELLED_NAME.sub(_redact_name_run, text)
+    found = _base_redaction(text)
+    # Whole addresses and record numbers, also where a base rule took a part of them.
+    found.remove("EMAIL", _email_spans(text))
+    found.remove("MRN", [match.span() for match in _MRN_CODE.finditer(text)])
+    for rule in _DATE_RULES:
+        found.remove("DOB", list(_date_spans(rule, found.masked)))
+    found.remove("SSN", [match.span("value") for match in _SSN_LABELLED.finditer(found.masked)])
+    for rule in (_US_PHONE_EXTENSION, _COUNTRY_CODE):
+        found.remove("PHONE", [match.span() for match in rule.finditer(found.masked)])
+    found.remove("PHONE", _international_spans(found.masked))
+    found.remove("PHONE", _labelled_phone_spans(found.masked))
+    found.remove("PHONE", [match.span() for match in _EXTENSION.finditer(found.masked)])
+    return found.render()
 
 
 _VITAL_NAME_HINTS: tuple[str, ...] = (

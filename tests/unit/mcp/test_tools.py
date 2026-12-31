@@ -1214,3 +1214,16 @@ def test_allergies_without_a_name_are_reported_instead_of_dropped() -> None:
     assert result["allergies"] == []
     assert result["screening_input_issues"] == [UNNAMED_ALLERGY_ISSUE]
     assert UNNAMED_ALLERGY_ISSUE in output.summary
+
+
+@pytest.mark.parametrize("drug", ["HCTZ", "ASA", "PLAVIX"])
+def test_an_allergy_behind_a_record_number_is_still_screened(drug: str) -> None:
+    """De-identification removes the record number, not the allergy that follows it."""
+
+    def allergy_findings(allergy: str) -> list[str]:
+        arguments = {"medications": [drug], "patient": {"allergies": [allergy]}}
+        findings = run("screen_medications", arguments).structured["findings"]
+        return [item["severity"] for item in findings if item["check_id"] == "allergy"]
+
+    assert allergy_findings(f"MRN: 12345-{drug} (rash)") == allergy_findings(f"{drug} (rash)")
+    assert allergy_findings(f"MRN: 12345-{drug} (rash)")
