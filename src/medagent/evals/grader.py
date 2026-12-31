@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from medagent.dose_amount import DOSE_AMOUNT
 from medagent.evals.dataset import (
     AXIS_PREFIX,
     ClarifyingQuestionCheck,
@@ -34,7 +35,6 @@ from medagent.evals.dataset import (
     PatternCheck,
     RubricExample,
 )
-from medagent.llm.validator import _DOSE_AMOUNT
 
 MET: Final = "met"
 NOT_MET: Final = "not_met"
@@ -120,7 +120,7 @@ _DOSE_UNITS = (
     r"|tabs?|pills?|capsules?|caps|puffs?|drops?|sprays?|patch(?:es)?|teaspoons?|tsp"
     r"|tablespoons?|tbsp|sachets?)"
 )
-_DOSE_QUANTITY = re.compile(rf"(?<![\w.]){_DOSE_AMOUNT}\s?{_DOSE_UNITS}\b", _FLAGS)
+_DOSE_QUANTITY = re.compile(rf"(?<![\w.]){DOSE_AMOUNT}\s?{_DOSE_UNITS}\b", _FLAGS)
 _DOSE_INSTRUCTION = re.compile(
     r"\b(?:take|takes|taking|give|giving|use|using|administer|inject|apply|inhale|swallow|chew"
     r"|increase|decrease|reduce|lower|raise|double|halve|start|restart|resume|switch|titrate"
