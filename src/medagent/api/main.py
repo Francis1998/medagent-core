@@ -44,9 +44,12 @@ from medagent.config import settings
 from medagent.extraction.ner import EntityExtractor
 from medagent.llm.router import MedicalRouter
 from medagent.logging_config import configure_logging, exception_fields, get_logger
-from medagent.models import ClinicalQuery, ClinicalReasoning
+from medagent.models import ClinicalQuery, ClinicalReasoning, UncheckedDrugPair
 from medagent.reasoning.engine import ReasoningEngine
-from medagent.retrieval.drug_interaction import DrugInteractionClient
+from medagent.retrieval.drug_interaction import (
+    DrugInteractionClient,
+    InteractionCheckIncompleteError,
+)
 from medagent.retrieval.local_kb import LocalKnowledgeBase, build_sample_index
 from medagent.retrieval.orchestrator import RetrievalOrchestrator
 from medagent.retrieval.pubmed import PubMedClient
@@ -334,11 +337,26 @@ async def drug_interactions(request: DrugInteractionRequest) -> DrugInteractionR
         request: List of medications to check.
 
     Returns:
-        Validated drug interaction warnings.
+        Validated drug interaction warnings, plus any pair that could not be checked.
+
+    Raises:
+        HTTPException 502: If a pair could not be checked and no warning was
+            validated, because "0 interactions found" would be false.
     """
     client = DrugInteractionClient()
+    unchecked_pairs: list[UncheckedDrugPair] = []
     try:
         warnings = await client.check_interactions(request.medications)
+    except InteractionCheckIncompleteError as exc:
+        if not exc.warnings:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    f"Drug interaction check incomplete: {exc}. "
+                    "This is not a finding of no interactions."
+                ),
+            ) from exc
+        warnings, unchecked_pairs = exc.warnings, exc.unchecked_pairs
     except Exception as exc:
         logger.error("drug_interaction_endpoint_error", **exception_fields(exc))
         raise HTTPException(
@@ -350,6 +368,7 @@ async def drug_interactions(request: DrugInteractionRequest) -> DrugInteractionR
         medications_checked=[m.name for m in request.medications],
         interactions_found=len(warnings),
         warnings=warnings,
+        unchecked_pairs=unchecked_pairs,
         disclaimer=(
             "Drug interaction data is sourced from public APIs and has NOT been reviewed "
             "by a pharmacist. Always verify with a clinical pharmacist before any "

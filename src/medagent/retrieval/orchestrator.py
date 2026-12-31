@@ -8,6 +8,7 @@ external API cannot block the others.
 from __future__ import annotations
 
 import asyncio
+from itertools import combinations
 
 from medagent.config import settings
 from medagent.logging_config import exception_fields, get_logger
@@ -16,12 +17,36 @@ from medagent.models import (
     DrugInteractionWarning,
     Medication,
     RetrievedDocument,
+    UncheckedDrugPair,
 )
-from medagent.retrieval.drug_interaction import DrugInteractionClient
+from medagent.retrieval.drug_interaction import (
+    DrugInteractionClient,
+    InteractionCheckIncompleteError,
+)
 from medagent.retrieval.local_kb import LocalKnowledgeBase
 from medagent.retrieval.pubmed import PubMedClient
 
 logger = get_logger(__name__)
+
+
+class InteractionsUncheckedError(Exception):
+    """Retrieval finished, but not every medication pair was checked for interactions.
+
+    Args:
+        docs: Retrieved documents.
+        interactions: Validated warnings for the pairs that were checked.
+        reason: Counts and source names only, safe to log and to report.
+    """
+
+    def __init__(
+        self,
+        docs: list[RetrievedDocument],
+        interactions: list[DrugInteractionWarning],
+        reason: str,
+    ) -> None:
+        super().__init__(reason)
+        self.docs = docs
+        self.interactions = interactions
 
 
 class RetrievalOrchestrator:
@@ -59,6 +84,11 @@ class RetrievalOrchestrator:
 
         Returns:
             Tuple of (deduped_docs, validated_drug_interactions).
+
+        Raises:
+            InteractionsUncheckedError: When a medication pair could not be checked,
+                so that an empty list always means "checked, none found". It
+                carries everything that was retrieved.
         """
         from medagent.extraction.ner import EntityExtractor
 
@@ -70,7 +100,7 @@ class RetrievalOrchestrator:
         interaction_task = asyncio.create_task(self._safe_interactions(medications))
         kb_task = asyncio.create_task(self._safe_local_kb(entities))
 
-        pubmed_docs, interaction_warnings, kb_docs = await asyncio.gather(
+        pubmed_docs, (interaction_warnings, incomplete), kb_docs = await asyncio.gather(
             pubmed_task, interaction_task, kb_task
         )
 
@@ -79,7 +109,10 @@ class RetrievalOrchestrator:
             "retrieval_orchestration_complete",
             total_docs=len(all_docs),
             interactions=len(interaction_warnings),
+            interactions_complete=incomplete is None,
         )
+        if incomplete is not None:
+            raise InteractionsUncheckedError(all_docs, interaction_warnings, str(incomplete))
         return all_docs, interaction_warnings
 
     async def _safe_pubmed(self, mesh_terms: list[str]) -> list[RetrievedDocument]:
@@ -95,19 +128,32 @@ class RetrievalOrchestrator:
 
     async def _safe_interactions(
         self, medications: list[Medication]
-    ) -> list[DrugInteractionWarning]:
-        """Run drug interaction check with timeout and error suppression."""
+    ) -> tuple[list[DrugInteractionWarning], InteractionCheckIncompleteError | None]:
+        """Run the drug interaction check with a timeout.
+
+        Returns:
+            The validated warnings, and what was left unchecked (``None`` if nothing).
+        """
+        if len(medications) < 2:
+            return [], None
         try:
-            return await asyncio.wait_for(
+            warnings = await asyncio.wait_for(
                 self._drug_client.check_interactions(medications),
                 timeout=self._timeout,
             )
+            return warnings, None
+        except InteractionCheckIncompleteError as exc:
+            return exc.warnings, exc
         except asyncio.TimeoutError:
             logger.warning("drug_interaction_timeout")
-            return []
         except Exception as exc:
             logger.warning("drug_interaction_error", **exception_fields(exc))
-            return []
+        unchecked = [
+            UncheckedDrugPair(drug_a=a.name, drug_b=b.name) for a, b in combinations(medications, 2)
+        ]
+        return [], InteractionCheckIncompleteError(
+            warnings=[], unchecked_pairs=unchecked, total_pairs=len(unchecked)
+        )
 
     async def _safe_local_kb(self, entities: list[ClinicalEntity]) -> list[RetrievedDocument]:
         """Run local KB search with timeout and error suppression."""

@@ -321,7 +321,9 @@ async def test_retrieval_errors_log_only_metadata(rendered_logs: io.StringIO) ->
     medications = [Medication(name="warfarin"), Medication(name="amiodarone")]
 
     assert await retrieval._safe_pubmed(["Chest Pain"]) == []
-    assert await retrieval._safe_interactions(medications) == []
+    warnings, incomplete = await retrieval._safe_interactions(medications)
+    assert warnings == []
+    assert str(incomplete) == "1 of 1 medication pairs could not be checked"
     assert await retrieval._safe_local_kb([]) == []
 
     for event in ("pubmed_retrieval_error", "drug_interaction_error", "local_kb_error"):
@@ -351,13 +353,21 @@ async def test_drug_interaction_client_errors_log_only_metadata(
     client = drug_interaction.DrugInteractionClient()
     monkeypatch.setattr(drug_interaction.aiohttp, "ClientSession", _ExplodingSession)
 
-    assert await client._query_rxnorm("warfarin", "amiodarone") is None
-    assert await client._query_openfda("warfarin", "amiodarone") is None
+    medications = [Medication(name=f"warfarin ({CANARY})"), Medication(name="amiodarone")]
+    with pytest.raises(drug_interaction.InteractionCheckIncompleteError) as unanswered:
+        await client.check_interactions(medications)
     monkeypatch.setattr(client, "_check_pair", AsyncMock(side_effect=RuntimeError(CANARY)))
-    medications = [Medication(name="warfarin"), Medication(name="amiodarone")]
-    assert await client.check_interactions(medications) == []
+    with pytest.raises(drug_interaction.InteractionCheckIncompleteError) as failed:
+        await client.check_interactions(medications)
 
-    for event in ("rxnorm_query_failed", "openfda_query_failed", "interaction_check_error"):
+    assert str(unanswered.value).endswith("(no answer from rxnorm, openfda)")
+    assert CANARY not in str(unanswered.value) + str(failed.value)
+    for event in (
+        "rxnorm_query_failed",
+        "openfda_query_failed",
+        "interaction_check_error",
+        "interaction_check_incomplete",
+    ):
         assert_logged_without_canary(rendered_logs, event)
 
 

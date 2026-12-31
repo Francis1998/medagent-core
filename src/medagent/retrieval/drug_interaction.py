@@ -4,11 +4,15 @@ Safety invariant: every DrugInteractionWarning surfaced to the caller must
 be validated against AT LEAST 2 independent data sources. Warnings that
 cannot be cross-validated are logged and suppressed — never surfaced as
 validated=True.
+
+A source that does not answer is not a source that reports no interaction: such
+a pair is unchecked, and the check raises instead of returning a short list.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from itertools import combinations
 from typing import Any
 
@@ -22,12 +26,58 @@ from tenacity import (
 
 from medagent.config import settings
 from medagent.logging_config import exception_fields, get_logger
-from medagent.models import DrugInteractionWarning, Medication, Severity
+from medagent.models import DrugInteractionWarning, Medication, Severity, UncheckedDrugPair
 
 logger = get_logger(__name__)
 
 _OPENFDA_BASE = "https://api.fda.gov/drug/label.json"
+# NLM discontinued this API on 2024-01-02, so it answers 404 for every request
+# (https://lhncbc.nlm.nih.gov/RxNav/information/FAQs.html). Until another second
+# source replaces it, no pair can be cross-validated and every check is incomplete.
 _RXNORM_INTERACTION_BASE = "https://rxnav.nlm.nih.gov/REST/interaction"
+
+
+class SourceUnavailableError(Exception):
+    """One or more sources gave no usable answer for a drug pair.
+
+    Args:
+        sources: Identifiers of the sources that did not answer.
+        status_code: HTTP status of the unusable response, when there was one.
+    """
+
+    def __init__(self, *sources: str, status_code: int | None = None) -> None:
+        super().__init__(f"no answer from {', '.join(sources)}")
+        self.sources = sources
+        self.status_code = status_code
+
+
+class InteractionCheckIncompleteError(Exception):
+    """At least one medication pair could not be checked against both sources.
+
+    The message holds counts and source names only, never a medication name, so
+    it is safe to log and to return to a client.
+
+    Args:
+        warnings: Validated warnings for the pairs that were checked.
+        unchecked_pairs: Pairs without an answer from every source.
+        total_pairs: Number of pairs in the medication list.
+        unavailable_sources: Sources that did not answer, when known.
+    """
+
+    def __init__(
+        self,
+        *,
+        warnings: Sequence[DrugInteractionWarning],
+        unchecked_pairs: Sequence[UncheckedDrugPair],
+        total_pairs: int,
+        unavailable_sources: Sequence[str] = (),
+    ) -> None:
+        message = f"{len(unchecked_pairs)} of {total_pairs} medication pairs could not be checked"
+        if unavailable_sources:
+            message += f" (no answer from {', '.join(unavailable_sources)})"
+        super().__init__(message)
+        self.warnings = list(warnings)
+        self.unchecked_pairs = list(unchecked_pairs)
 
 
 class DrugInteractionClient:
@@ -59,6 +109,11 @@ class DrugInteractionClient:
 
         Returns:
             List of DrugInteractionWarning objects, each validated by ≥2 sources.
+            An empty list means that both sources answered for every pair.
+
+        Raises:
+            InteractionCheckIncompleteError: When any pair could not be checked. It
+                carries the validated warnings and the unchecked pairs.
         """
         if len(medications) < 2:
             return []
@@ -68,33 +123,60 @@ class DrugInteractionClient:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         warnings: list[DrugInteractionWarning] = []
-        for result in results:
+        unchecked: list[UncheckedDrugPair] = []
+        unavailable: dict[str, None] = {}
+        for (drug_a, drug_b), result in zip(pairs, results, strict=True):
             if isinstance(result, list):
                 warnings.extend(result)
-            elif isinstance(result, Exception):
+                continue
+            unchecked.append(UncheckedDrugPair(drug_a=drug_a.name, drug_b=drug_b.name))
+            if isinstance(result, SourceUnavailableError):
+                unavailable.update(dict.fromkeys(result.sources))
+            else:
                 logger.warning("interaction_check_error", **exception_fields(result))
 
         logger.info("drug_interactions_found", count=len(warnings))
+        if unchecked:
+            logger.warning(
+                "interaction_check_incomplete",
+                unchecked_pairs=len(unchecked),
+                total_pairs=len(pairs),
+                unavailable_sources=list(unavailable),
+            )
+            raise InteractionCheckIncompleteError(
+                warnings=warnings,
+                unchecked_pairs=unchecked,
+                total_pairs=len(pairs),
+                unavailable_sources=list(unavailable),
+            )
         return warnings
 
     async def _check_pair(
         self, drug_a: Medication, drug_b: Medication
     ) -> list[DrugInteractionWarning]:
-        """Query both sources for a single drug pair and cross-validate."""
+        """Query both sources for a single drug pair and cross-validate.
+
+        Raises:
+            SourceUnavailableError: When a source did not answer, whatever the
+                other one reported.
+        """
         sources_found: list[str] = []
+        unavailable: list[str] = []
         interaction_data: list[dict[str, Any]] = []
 
-        # Source 1: RxNorm Interaction API (open, no key required)
-        rxnorm_result = await self._query_rxnorm(drug_a.name, drug_b.name)
-        if rxnorm_result:
-            sources_found.append("rxnorm")
-            interaction_data.extend(rxnorm_result)
+        # RxNorm Interaction API (no key required), then OpenFDA label search
+        for source, query in (("rxnorm", self._query_rxnorm), ("openfda", self._query_openfda)):
+            try:
+                records = await query(drug_a.name, drug_b.name)
+            except SourceUnavailableError:
+                unavailable.append(source)
+                continue
+            if records:
+                sources_found.append(source)
+                interaction_data.extend(records)
 
-        # Source 2: OpenFDA label search
-        openfda_result = await self._query_openfda(drug_a.name, drug_b.name)
-        if openfda_result:
-            sources_found.append("openfda")
-            interaction_data.extend(openfda_result)
+        if unavailable:
+            raise SourceUnavailableError(*unavailable)
 
         if len(sources_found) < 2:
             # Cannot validate with <2 sources — suppress per safety invariant
@@ -112,8 +194,8 @@ class DrugInteractionClient:
         )
         severity = _most_severe(interaction_data)
 
-        try:
-            warning = DrugInteractionWarning(
+        return [
+            DrugInteractionWarning(
                 drug_a=drug_a.name,
                 drug_b=drug_b.name,
                 severity=severity,
@@ -122,11 +204,7 @@ class DrugInteractionClient:
                 sources=sources_found,
                 validated=True,
             )
-        except Exception as exc:
-            logger.warning("interaction_build_error", **exception_fields(exc))
-            return []
-
-        return [warning]
+        ]
 
     @retry(
         retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
@@ -135,15 +213,24 @@ class DrugInteractionClient:
         reraise=False,
     )
     async def _query_rxnorm(self, drug_a: str, drug_b: str) -> list[dict[str, Any]] | None:
-        """Query the NLM RxNorm Interaction API for a drug pair."""
+        """Query the NLM RxNorm Interaction API for a drug pair.
+
+        Returns:
+            Interaction records, or ``None`` when the API reports none.
+
+        Raises:
+            SourceUnavailableError: When the API gives no usable answer.
+        """
         url = f"{_RXNORM_INTERACTION_BASE}/list.json"
         params = {"drugList": f"{drug_a};{drug_b}"}
 
         try:
             async with aiohttp.ClientSession(timeout=self._timeout) as session:
                 async with session.get(url, params=params) as resp:
+                    # A pair without interactions is a 200 with no groups, so a 404
+                    # is a missing API, not an empty answer.
                     if resp.status != 200:
-                        return None
+                        raise SourceUnavailableError("rxnorm", status_code=resp.status)
                     data: dict[str, Any] = await resp.json(content_type=None)
 
             full_result = data.get("fullInteractionTypeGroup", [])
@@ -164,7 +251,7 @@ class DrugInteractionClient:
             return interactions or None
         except Exception as exc:
             logger.debug("rxnorm_query_failed", **exception_fields(exc))
-            return None
+            raise SourceUnavailableError("rxnorm") from None
 
     async def _query_openfda(self, drug_a: str, drug_b: str) -> list[dict[str, Any]] | None:
         """Query OpenFDA labels in both directions for a drug pair.
@@ -175,11 +262,23 @@ class DrugInteractionClient:
         ``drug_b``'s label, dropping OpenFDA as a confirming source and
         suppressing an otherwise cross-validated warning. Search both
         orientations; the first label that mentions the other drug confirms it.
+
+        Raises:
+            SourceUnavailableError: When no label confirms the pair and at least
+                one of the two searches got no usable answer.
         """
-        forward = await self._query_openfda_label(drug_a, drug_b)
-        if forward:
-            return forward
-        return await self._query_openfda_label(drug_b, drug_a)
+        unavailable: SourceUnavailableError | None = None
+        for label_drug, mentioned_drug in ((drug_a, drug_b), (drug_b, drug_a)):
+            try:
+                records = await self._query_openfda_label(label_drug, mentioned_drug)
+            except SourceUnavailableError as exc:
+                unavailable = exc
+                continue
+            if records:
+                return records
+        if unavailable is not None:
+            raise unavailable
+        return None
 
     @retry(
         retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
@@ -190,7 +289,14 @@ class DrugInteractionClient:
     async def _query_openfda_label(
         self, label_drug: str, mentioned_drug: str
     ) -> list[dict[str, Any]] | None:
-        """Search one drug's OpenFDA label for a warning mentioning another drug."""
+        """Search one drug's OpenFDA label for a warning mentioning another drug.
+
+        Returns:
+            One record, or ``None`` when no label matches.
+
+        Raises:
+            SourceUnavailableError: When OpenFDA gives no usable answer.
+        """
         search_query = f'openfda.brand_name:"{label_drug}" AND warnings:"{mentioned_drug}"'
         params: dict[str, str] = {
             "search": search_query,
@@ -202,11 +308,15 @@ class DrugInteractionClient:
         try:
             async with aiohttp.ClientSession(timeout=self._timeout) as session:
                 async with session.get(_OPENFDA_BASE, params=params) as resp:
-                    if resp.status == 404:
-                        return None
-                    if resp.status != 200:
-                        return None
+                    if resp.status not in (200, 404):
+                        raise SourceUnavailableError("openfda", status_code=resp.status)
                     data: dict[str, Any] = await resp.json(content_type=None)
+
+            if resp.status == 404:
+                # OpenFDA answers "no label matches" with a 404 and this error code.
+                if data["error"]["code"] == "NOT_FOUND":
+                    return None
+                raise SourceUnavailableError("openfda", status_code=resp.status)
 
             results = data.get("results", [])
             if not results:
@@ -226,7 +336,7 @@ class DrugInteractionClient:
             ]
         except Exception as exc:
             logger.debug("openfda_query_failed", **exception_fields(exc))
-            return None
+            raise SourceUnavailableError("openfda") from None
 
 
 def _record_severity(record: dict[str, Any]) -> Severity:

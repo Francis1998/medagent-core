@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from medagent.logging_config import describe_exception, exception_fields, get_logger
 from medagent.models import AgentState, ClinicalQuery, ClinicalReasoning
 from medagent.reasoning.bayesian import calibrate_confidence
+from medagent.retrieval.orchestrator import InteractionsUncheckedError
 from medagent.safety.deidentify import deidentify_query
 
 if TYPE_CHECKING:
@@ -199,10 +200,14 @@ class ClinicalAgentStateMachine:
         """KNOWLEDGE_RETRIEVAL: fetch relevant docs from PubMed, OpenFDA, local KB."""
         entities = ctx.intermediate.get("entities", [])
         medications = ctx.query.patient_context.medications
-        docs, interactions = await self._retriever.retrieve(
-            entities=entities,
-            medications=medications,
-        )
+        try:
+            docs, interactions = await self._retriever.retrieve(
+                entities=entities,
+                medications=medications,
+            )
+        except InteractionsUncheckedError as exc:
+            docs, interactions = exc.docs, exc.interactions
+            ctx.intermediate["interactions_unchecked"] = str(exc)
         ctx.intermediate["docs"] = docs
         ctx.intermediate["interactions"] = interactions
         logger.info(
@@ -237,6 +242,7 @@ class ClinicalAgentStateMachine:
         docs = ctx.intermediate.get("docs", [])
         entities = ctx.intermediate.get("entities", [])
         interactions = ctx.intermediate.get("interactions", [])
+        interactions_unchecked = ctx.intermediate.get("interactions_unchecked")
 
         # Compute overall confidence with entropy-penalized calibration
         top_scores = sorted([h.bayesian_score for h in hypotheses], reverse=True)[:3]
@@ -259,6 +265,13 @@ class ClinicalAgentStateMachine:
             uncertainty_flags.append("Contradictory evidence detected — automatic escalation")
             escalated = True
 
+        if interactions_unchecked:
+            uncertainty_flags.append(
+                f"Drug interaction check incomplete: {interactions_unchecked} — "
+                "human review required"
+            )
+            escalated = True
+
         next_state = AgentState.ESCALATE if escalated else AgentState.OUTPUT
 
         next_steps: list[str] = []
@@ -272,6 +285,11 @@ class ClinicalAgentStateMachine:
                 "Review ranked hypotheses with the clinical team.",
                 "Validate drug interaction warnings against the patient's current medication list.",
             ]
+        if interactions_unchecked:
+            next_steps.append(
+                "Check the medication list for drug interactions with another source; "
+                "missing warnings here are not a finding of no interactions."
+            )
 
         result = ClinicalReasoning(
             session_id=ctx.query.session_id,

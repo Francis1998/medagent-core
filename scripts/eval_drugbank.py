@@ -21,6 +21,10 @@ Test file format (JSON array):
 
 If the test file is not found, the script runs in DEMO mode with a
 small synthetic test set.
+
+A pair that a data source gave no answer for is reported as not checked and
+left out of the metrics. The script exits with status 1 when no pair at all
+could be checked.
 """
 
 from __future__ import annotations
@@ -59,7 +63,8 @@ async def evaluate_pair(
         expected_interaction: True if an interaction is expected.
 
     Returns:
-        Dict with drug_a, drug_b, expected, predicted, correct, elapsed.
+        Dict with drug_a, drug_b, expected, predicted, correct, elapsed;
+        ``predicted`` and ``correct`` are None when the pair was not checked.
     """
     meds = [
         Medication(name=drug_a),
@@ -67,12 +72,13 @@ async def evaluate_pair(
     ]
 
     start = time.monotonic()
+    predicted: bool | None
     try:
         warnings = await client.check_interactions(meds)
         predicted = len(warnings) > 0
     except Exception as exc:
         logger.warning("pair_eval_error", drug_a=drug_a, drug_b=drug_b, error=str(exc))
-        predicted = False
+        predicted = None
     elapsed = time.monotonic() - start
 
     return {
@@ -80,7 +86,7 @@ async def evaluate_pair(
         "drug_b": drug_b,
         "expected": expected_interaction,
         "predicted": predicted,
-        "correct": predicted == expected_interaction,
+        "correct": None if predicted is None else predicted == expected_interaction,
         "elapsed_seconds": round(elapsed, 3),
     }
 
@@ -149,9 +155,11 @@ async def main(data_path: str, output_path: str) -> None:
     ]
     results = await asyncio.gather(*tasks)
 
-    metrics = compute_metrics(list(results))
+    checked = [r for r in results if r["predicted"] is not None]
+    metrics = compute_metrics(checked) if checked else None
     output = {
         "total_pairs": len(results),
+        "pairs_not_checked": len(results) - len(checked),
         "metrics": metrics,
         "results": list(results),
     }
@@ -164,12 +172,16 @@ async def main(data_path: str, output_path: str) -> None:
     print("DrugBank Interaction Detection Results")
     print(f"{'=' * 60}")
     print(f"Total pairs    : {len(results)}")
-    print(f"Precision      : {metrics['precision']:.4f}")
-    print(f"Recall         : {metrics['recall']:.4f}")
-    print(f"F1 Score       : {metrics['f1']:.4f}")
-    print(f"Accuracy       : {metrics['accuracy']:.4f}")
+    print(f"Not checked    : {len(results) - len(checked)}")
+    if metrics is not None:
+        print(f"Precision      : {metrics['precision']:.4f}")
+        print(f"Recall         : {metrics['recall']:.4f}")
+        print(f"F1 Score       : {metrics['f1']:.4f}")
+        print(f"Accuracy       : {metrics['accuracy']:.4f}")
     print(f"Results saved  : {output_path}")
     print(f"{'=' * 60}\n")
+    if metrics is None:
+        sys.exit("No pair could be checked: a data source did not answer. There is no score.")
 
 
 def _synthetic_test_pairs() -> list[dict[str, Any]]:
