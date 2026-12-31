@@ -240,6 +240,14 @@ def test_leaked_text_is_printed_only_on_request(
     assert "warning" in captured.err
 
 
+def test_the_report_never_replaces_the_notes(tmp_path: Path) -> None:
+    note = _note("Mr Finch", [_span("Mr Finch", "Finch", "name")])
+    path = _file(tmp_path, note).rename(tmp_path / "notes.json")
+    before = path.read_bytes()
+    assert main(["deid", str(path), "--output", str(tmp_path / "notes")]) == 2
+    assert path.read_bytes() == before
+
+
 def test_gates_read_covered_categories_only(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

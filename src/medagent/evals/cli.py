@@ -346,6 +346,8 @@ def _calibration(args: argparse.Namespace) -> int:
 def _deid(args: argparse.Namespace) -> int:
     from medagent.evals.deid import evaluate, load_notes
 
+    if args.output is not None:
+        _keep_inputs([f"{args.output}.json", f"{args.output}.md"], [args.dataset])
     report = evaluate(load_notes(args.dataset))
     if args.show_text:
         print("warning: --show-text prints identifiers from the notes", file=sys.stderr)
